@@ -2235,6 +2235,118 @@ fn resolve_multipart_for_report(
     resolved
 }
 
+/// Dry-run result for an HTTP step. Captures come from responses, which
+/// a dry run never receives, so `{{ capture.* }}` references stay as
+/// placeholders and are listed; any other unresolved reference (a
+/// missing env key, an unknown builtin) fails the step the same way a
+/// real run would. Prints the request that would be sent to stderr with
+/// secrets redacted.
+fn dry_run_step(
+    step: &Step,
+    request: &PreparedRequest,
+    request_info: RequestInfo,
+    redaction: &RedactionConfig,
+    redacted_values: &BTreeSet<String>,
+) -> StepResult {
+    let refs = unresolved_request_refs(request);
+    let (pending_captures, unresolved): (Vec<String>, Vec<String>) =
+        refs.into_iter().partition(|r| r.starts_with("capture."));
+    if !unresolved.is_empty() {
+        if let Some(failed) = unresolved_template_step(step, request, &request_info, &request.ctx) {
+            return failed;
+        }
+    }
+    let secrets: Vec<String> = redacted_values.iter().cloned().collect();
+    eprint!(
+        "{}",
+        render_dry_run_request(
+            step,
+            request,
+            &request_info,
+            redaction,
+            &secrets,
+            &pending_captures
+        )
+    );
+    StepResult {
+        name: step.name.clone(),
+        description: step.description.clone(),
+        debug: step.debug,
+        passed: true,
+        request_info: Some(request_info),
+        location: step.location.clone(),
+        ..Default::default()
+    }
+}
+
+fn render_dry_run_request(
+    step: &Step,
+    request: &PreparedRequest,
+    request_info: &RequestInfo,
+    redaction: &RedactionConfig,
+    secrets: &[String],
+    pending_captures: &[String],
+) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
+    let url = crate::report::redaction::sanitize_string(
+        &request_info.url,
+        &redaction.replacement,
+        secrets,
+    );
+    let _ = writeln!(out, "  [dry-run] {}", step.name);
+    let _ = writeln!(out, "    {} {}", request_info.method, url);
+    if let Some(poll) = &step.poll {
+        let _ = writeln!(
+            out,
+            "    (poll: up to {} attempts, every {})",
+            poll.max_attempts, poll.interval
+        );
+    }
+    for (name, value) in
+        crate::report::redaction::redact_headers(&request_info.headers, redaction, secrets)
+    {
+        let _ = writeln!(out, "    {}: {}", name, value);
+    }
+    if let Some(body) = &request_info.body {
+        let body = crate::report::redaction::sanitize_json(body, &redaction.replacement, secrets);
+        let rendered = serde_json::to_string_pretty(&body).unwrap_or_default();
+        let _ = writeln!(out, "    body:");
+        for line in rendered.lines() {
+            let _ = writeln!(out, "      {}", line);
+        }
+    }
+    if let Some(form) = &request.form {
+        let _ = writeln!(out, "    form:");
+        for (key, value) in form {
+            let value =
+                crate::report::redaction::sanitize_string(value, &redaction.replacement, secrets);
+            let _ = writeln!(out, "      {}={}", key, value);
+        }
+    }
+    if let Some(multipart) = &request_info.multipart {
+        let _ = writeln!(out, "    multipart:");
+        for field in &multipart.fields {
+            let value = crate::report::redaction::sanitize_string(
+                &field.value,
+                &redaction.replacement,
+                secrets,
+            );
+            let _ = writeln!(out, "      {}={}", field.name, value);
+        }
+        for file in &multipart.files {
+            let _ = writeln!(out, "      {}=@{}", file.name, file.path);
+        }
+    }
+    if !pending_captures.is_empty() {
+        let mut names: Vec<&str> = pending_captures.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let _ = writeln!(out, "    (set at run time: {})", names.join(", "));
+    }
+    out
+}
+
 fn build_request_info(step: &Step, request: &PreparedRequest, base_dir: &Path) -> RequestInfo {
     let req = step.request();
     let multipart = request
@@ -2623,7 +2735,10 @@ fn run_step_inner(
         .or_else(|| test_file.defaults.as_ref().and_then(|d| d.delay.as_ref()));
     if let Some(delay_spec) = delay_spec {
         if let Some(delay_ms) = parse_delay(delay_spec) {
-            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            // A dry run sends nothing, so there is nothing to wait for.
+            if !opts.dry_run {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
         }
     }
 
@@ -2648,6 +2763,33 @@ fn run_step_inner(
     } else {
         None
     };
+
+    // Dry run: show what would be sent and stop. Handled before poll
+    // dispatch so polling steps never send real requests either.
+    if opts.dry_run {
+        let mut request = prepare_request(
+            step,
+            env,
+            captures,
+            optional_unset,
+            test_file,
+            jar_name
+                .as_ref()
+                .and_then(|name| cookie_jars.get(name.as_str())),
+            base_dir,
+        );
+        let request_info = build_request_info(step, &request, base_dir);
+        if let Some(error) = request.body_error.take() {
+            return Ok(runtime_failure_step(step, 0, request_info, error));
+        }
+        return Ok(dry_run_step(
+            step,
+            &request,
+            request_info,
+            redaction,
+            redacted_values,
+        ));
+    }
 
     // Dispatch to poll mode if configured
     if let Some(ref poll) = step.poll {
@@ -2706,33 +2848,6 @@ fn run_step_inner(
             request.url,
             format_transport(request.transport)
         );
-    }
-
-    // Dry-run: show what would be sent, return a pass result
-    if opts.dry_run {
-        eprintln!(
-            "  [dry-run] {} {} {}",
-            step.name,
-            step.request().method,
-            request.url
-        );
-        return Ok(StepResult {
-            name: step.name.clone(),
-            description: step.description.clone(),
-            debug: step.debug,
-            passed: true,
-            duration_ms: 0,
-            assertion_results: vec![],
-            request_info: Some(request_info.clone()),
-            response_info: None,
-            error_category: None,
-            response_status: None,
-            response_summary: None,
-            captures_set: vec![],
-            location: step.location.clone(),
-            response_shape_mismatch: None,
-            ..Default::default()
-        });
     }
 
     // Resolve retries: step-level > defaults > 0
@@ -5457,6 +5572,125 @@ steps:
     // no HTTP server is needed. The callback interception runs on every
     // step regardless of whether it actually hit the network; dry-run
     // short-circuits inside `run_step` but still produces a StepResult.
+
+    /// B8: a dry run must not fail on captures (they only exist after a
+    /// real response), must not send poll requests, must not sleep for
+    /// `delay:`, and must still catch a misspelled env key.
+    #[test]
+    fn dry_run_handles_chains_polls_and_delays_without_sending() {
+        let yaml = r#"
+name: dry
+steps:
+  - name: login
+    delay: 5s
+    request:
+      method: POST
+      url: "http://127.0.0.1:1/login"
+    capture:
+      token: "$.token"
+  - name: use token
+    request:
+      method: GET
+      url: "http://127.0.0.1:1/me"
+      headers:
+        Authorization: "Bearer {{ capture.token }}"
+  - name: poll
+    poll:
+      until: { status: 200 }
+      interval: 1s
+      max_attempts: 5
+    request:
+      method: GET
+      url: "http://127.0.0.1:1/jobs"
+  - name: typo
+    request:
+      method: GET
+      url: "{{ env.bae_url }}/x"
+"#;
+        let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
+        let started = std::time::Instant::now();
+        let result = run_file(
+            &tf,
+            "dry.tarn.yaml",
+            &HashMap::new(),
+            &[],
+            &RunOptions {
+                dry_run: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "delay and poll interval must not run in a dry run"
+        );
+        let steps = &result.test_results[0].step_results;
+        let names: Vec<(&str, bool)> = steps.iter().map(|s| (s.name.as_str(), s.passed)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("login", true),
+                ("use token", true),
+                ("poll", true),
+                ("typo", false)
+            ]
+        );
+        // Port 1 is closed: a sent request would have been a connection error.
+        assert!(steps[..3].iter().all(|s| s.error_category.is_none()));
+        assert_eq!(
+            steps[1].request_info.as_ref().unwrap().headers["Authorization"],
+            "Bearer {{ capture.token }}"
+        );
+        assert_eq!(
+            steps[3].error_category,
+            Some(FailureCategory::UnresolvedTemplate)
+        );
+    }
+
+    #[test]
+    fn render_dry_run_request_redacts_and_lists_pending_captures() {
+        let yaml = r#"
+name: dry
+steps:
+  - name: create
+    request:
+      method: POST
+      url: "http://api/users?key=s3cret"
+      headers:
+        Authorization: "Bearer abc"
+        X-Trace: "t-1"
+      body: { password: "s3cret", name: "{{ capture.name }}" }
+"#;
+        let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
+        let request = prepare_request(
+            &tf.steps[0],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &tf,
+            None,
+            Path::new("."),
+        );
+        let info = build_request_info(&tf.steps[0], &request, Path::new("."));
+        let redaction = RedactionConfig {
+            headers: vec!["authorization".into()],
+            ..RedactionConfig::default()
+        };
+        let out = render_dry_run_request(
+            &tf.steps[0],
+            &request,
+            &info,
+            &redaction,
+            &["s3cret".to_string()],
+            &["capture.name".to_string(), "capture.name".to_string()],
+        );
+        assert!(out.contains("POST http://api/users?key=***"), "{out}");
+        assert!(out.contains("Authorization: ***"), "{out}");
+        assert!(out.contains("X-Trace: t-1"), "{out}");
+        assert!(out.contains("\"password\": \"***\""), "{out}");
+        assert!(!out.contains("s3cret"), "{out}");
+        assert!(out.contains("(set at run time: capture.name)\n"), "{out}");
+    }
 
     fn dry_run_test_file() -> crate::model::TestFile {
         let yaml = r#"
