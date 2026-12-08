@@ -936,7 +936,7 @@ fn emit_step_events(
                         &missing,
                     );
                 }
-                FailureCategory::Timeout if is_poll_timeout(result) => {
+                FailureCategory::Timeout if result.is_poll_timeout() => {
                     let (attempts, last_status) = poll_metadata(result);
                     events.emit_polling_timeout(
                         crate::report::event_stream::StepCoords {
@@ -1010,16 +1010,6 @@ fn parse_cascade_missing_names(actual: &str) -> Option<Vec<String>> {
     } else {
         Some(names)
     }
-}
-
-/// A step's `Timeout` category covers both polling timeouts (at least
-/// one assertion is `"poll"`) and transport-level request timeouts.
-/// Only the former maps onto the `polling_timeout` event.
-fn is_poll_timeout(result: &StepResult) -> bool {
-    result
-        .assertion_results
-        .iter()
-        .any(|a| a.assertion == "poll")
 }
 
 /// Recover the attempt count and last observed response status for a
@@ -3133,6 +3123,7 @@ fn run_step_poll(
     // (`"pending" → "ready"`, changing) or actually stuck.
     let mut first_snapshot: Option<PollSnapshot> = None;
     let mut last_snapshot: Option<PollSnapshot> = None;
+    let poll_started = std::time::Instant::now();
 
     for attempt in 0..poll.max_attempts {
         if attempt > 0 {
@@ -3342,6 +3333,9 @@ fn run_step_poll(
         }
     }
 
+    // Wall-clock time spent polling, attempts and intervals included.
+    let elapsed_ms = poll_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+
     // Polling timed out. Build a diagnostic that captures the final
     // observed state plus a first-vs-last progress comparison so users
     // can tell an actually-stuck system apart from a brittle assertion
@@ -3356,7 +3350,7 @@ fn run_step_poll(
                 description: step.description.clone(),
                 debug: step.debug,
                 passed: false,
-                duration_ms: 0,
+                duration_ms: elapsed_ms,
                 assertion_results: vec![AssertionResult::fail(
                     "poll",
                     "condition met",
@@ -3443,7 +3437,7 @@ fn run_step_poll(
         description: step.description.clone(),
         debug: step.debug,
         passed: false,
-        duration_ms: 0,
+        duration_ms: elapsed_ms,
         assertion_results,
         request_info: Some(last.request_info),
         response_info: Some(last.response_info),

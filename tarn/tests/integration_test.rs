@@ -4532,9 +4532,9 @@ steps:
         );
     }
 
-    // Exit code stays at 3 because the root cause is a CaptureError —
-    // the cascade skips must not escalate the run further.
-    assert_eq!(output.status.code(), Some(3));
+    // A capture miss is a test failure (exit 1); the cascade skips must
+    // not escalate the run further.
+    assert_eq!(output.status.code(), Some(1));
 }
 
 #[test]
@@ -4647,8 +4647,8 @@ steps:
     poll:
       until:
         status: 200
-      interval: 10ms
-      max_attempts: 2
+      interval: 50ms
+      max_attempts: 3
     assert:
       status: 200
 "#,
@@ -4661,16 +4661,19 @@ steps:
         .output()
         .unwrap();
 
-    // Polling timeouts are classified as runtime failures (exit code 3)
-    // to match how CI systems surface "the endpoint never reached the
-    // expected state" vs. a plain assertion mismatch.
-    assert_eq!(output.status.code(), Some(3));
+    // The endpoint answered every attempt, so an unmet condition is a
+    // test failure (exit 1), not a transport error (exit 3).
+    assert_eq!(output.status.code(), Some(1));
 
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let step = &report["files"][0]["tests"][0]["steps"][0];
 
     assert_eq!(step["failure_category"], "timeout");
     assert_eq!(step["error_code"], "poll_condition_not_met");
+    // The step reports the time spent polling: two 50 ms intervals at
+    // least (it used to report 0).
+    let duration = step["duration_ms"].as_u64().unwrap();
+    assert!(duration >= 100, "poll duration_ms = {duration}");
     // Richer diagnostic must carry the final response's status/summary so
     // the JSON consumer (and the human renderer) can tell stuck from
     // brittle. Prior behavior left both fields null on timeout.
@@ -6051,8 +6054,8 @@ steps:
         .current_dir(dir.path())
         .output()
         .unwrap();
-    // Capture error exits with 3; cascade skips do not escalate further.
-    assert_eq!(run.status.code(), Some(3));
+    // Capture error exits with 1; cascade skips do not escalate further.
+    assert_eq!(run.status.code(), Some(1));
 
     let output = tarn()
         .args(["failures", "--format", "json"])

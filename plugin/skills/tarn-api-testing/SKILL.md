@@ -570,9 +570,9 @@ Each entry under `command.capture:` must use exactly one of:
 ## Exit Codes
 
 - **0** — all tests passed
-- **1** — one or more tests failed
+- **1** — one or more tests failed (assertions, captures, unmet `poll:` conditions, `script:` / `command:` failures)
 - **2** — configuration or parse error
-- **3** — runtime error (network failure, timeout)
+- **3** — a request got no response (connection refused, DNS, TLS, request timeout, too many redirects)
 
 ## MCP Integration
 

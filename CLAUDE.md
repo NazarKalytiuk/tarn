@@ -111,7 +111,7 @@ Full format supports: `env`, `defaults`, `setup`, `teardown`, `tests` (with `ste
 - 0: all tests passed
 - 1: one or more tests failed
 - 2: configuration/parse error
-- 3: runtime error (network failure, timeout)
+- 3: a request got no response (connection refused, DNS, TLS, request timeout, too many redirects); capture misses and unmet `poll:` conditions are 1
 
 ## Project Status
 
