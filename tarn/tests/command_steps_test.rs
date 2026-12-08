@@ -397,3 +397,80 @@ steps:
         "request kind missing in JSON list output: {stdout}"
     );
 }
+
+#[test]
+fn step_timeout_kills_a_hanging_command_and_fails_the_step() {
+    let dir = TempDir::new().unwrap();
+    let path = write_test(
+        dir.path(),
+        "hang.tarn.yaml",
+        r#"
+name: Hanging command
+steps:
+  - name: hangs
+    timeout: 300
+    command:
+      run: "sleep 30; echo never"
+"#,
+    );
+
+    let started = std::time::Instant::now();
+    let assertion = tarn()
+        .arg("run")
+        .arg(&path)
+        .arg("--allow-exec")
+        .arg("--format")
+        .arg("json")
+        .assert()
+        .failure()
+        .code(1);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "the step timeout must stop the command, took {:?}",
+        started.elapsed()
+    );
+
+    let stdout = String::from_utf8_lossy(&assertion.get_output().stdout).into_owned();
+    assert!(
+        stdout.contains("\"failure_category\": \"command_failed\""),
+        "{stdout}"
+    );
+    assert!(stdout.contains("was killed"), "{stdout}");
+}
+
+#[test]
+fn command_runs_in_the_project_root_by_default_and_workdir_is_relative_to_it() {
+    let root = TempDir::new().unwrap();
+    fs::write(root.path().join("tarn.config.yaml"), "test_dir: tests\n").unwrap();
+    fs::create_dir_all(root.path().join("tests")).unwrap();
+    fs::create_dir_all(root.path().join("scripts")).unwrap();
+    let canonical = root.path().canonicalize().unwrap();
+    // Each step exits non-zero (and fails the run) unless the shell
+    // starts in the expected directory.
+    let path = write_test(
+        &root.path().join("tests"),
+        "cwd.tarn.yaml",
+        &format!(
+            r#"
+name: Working directory
+steps:
+  - name: default cwd is the project root
+    command:
+      run: "test \"$(pwd -P)\" = '{root}'"
+  - name: workdir is relative to the project root
+    command:
+      run: "test \"$(pwd -P)\" = '{scripts}'"
+      workdir: "scripts"
+"#,
+            root = canonical.display(),
+            scripts = canonical.join("scripts").display()
+        ),
+    );
+
+    tarn()
+        .arg("run")
+        .arg(&path)
+        .arg("--allow-exec")
+        .assert()
+        .success();
+}

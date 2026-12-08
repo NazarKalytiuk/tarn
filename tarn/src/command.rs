@@ -78,17 +78,26 @@ pub enum CommandFailureReason {
     /// User-supplied regex did not compile. Caught here rather than at
     /// parse time so the diagnostic carries the step's location.
     InvalidRegex { name: String, error: String },
+    /// The command ran longer than the step's `timeout:` and was killed
+    /// together with every process it started.
+    TimedOut { after_ms: u64 },
 }
 
 /// Top-level executor entry point. Interpolates the command spec
 /// against `ctx`, spawns the child via the platform shell, applies
 /// captures, and returns either a success result or a structured
 /// failure.
+///
+/// `base_dir` is the default working directory and the base for a
+/// relative `workdir:` (the runner passes the project root). With a
+/// `timeout`, a child still running when it expires is killed along
+/// with everything it started, and the step fails as timed out.
 pub fn run_command(
     spec: &CommandStep,
     ctx: &Context,
     base_dir: &Path,
     parent_env: &dyn ParentEnv,
+    timeout: Option<std::time::Duration>,
 ) -> Result<CommandRunResult, CommandFailureReason> {
     let interpolated_run = interpolation::interpolate(&spec.run, ctx);
 
@@ -124,22 +133,27 @@ pub fn run_command(
 
     let (program, shell_arg) = shell_invocation();
     let started = std::time::Instant::now();
-    let output = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .arg(shell_arg)
         .arg(&interpolated_run)
         .current_dir(&workdir)
         .env_clear()
-        .envs(scrubbed_env)
-        .output()
-        .map_err(|err| CommandFailureReason::SpawnFailed {
-            message: err.to_string(),
-        })?;
+        .envs(scrubbed_env);
+    let output = run_child(command, timeout).map_err(|err| CommandFailureReason::SpawnFailed {
+        message: err.to_string(),
+    })?;
     let duration_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
+    let Some(status) = output.status else {
+        return Err(CommandFailureReason::TimedOut {
+            after_ms: duration_ms,
+        });
+    };
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
 
-    let (exit_code, signal_terminated) = decode_exit_status(&output.status);
+    let (exit_code, signal_terminated) = decode_exit_status(&status);
 
     let mut captures: IndexMap<String, Option<serde_json::Value>> = IndexMap::new();
     let mut optional_unset: Vec<String> = Vec::new();
@@ -186,6 +200,127 @@ pub fn run_command(
         optional_unset,
         duration_ms,
     })
+}
+
+/// Output of a child process; `status` is `None` when it was killed for
+/// exceeding the timeout.
+struct ChildOutput {
+    status: Option<std::process::ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// Run `command` to completion or until `timeout`. Output is read on
+/// background threads so a chatty child cannot block on a full pipe.
+fn run_child(
+    mut command: Command,
+    timeout: Option<std::time::Duration>,
+) -> std::io::Result<ChildOutput> {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Own process group, so a timeout can kill the shell *and* whatever
+    // it started (`sh -c "a; b"` forks `a`).
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+
+    let mut child = command.spawn()?;
+    let stdout = PipeReader::spawn(child.stdout.take());
+    let stderr = PipeReader::spawn(child.stderr.take());
+
+    let status = match timeout {
+        None => Some(child.wait()?),
+        Some(limit) => {
+            let deadline = std::time::Instant::now() + limit;
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    break Some(status);
+                }
+                if std::time::Instant::now() >= deadline {
+                    kill_process_tree(&mut child);
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    };
+    let timed_out = status.is_none();
+    Ok(ChildOutput {
+        status,
+        stdout: stdout.finish(timed_out),
+        stderr: stderr.finish(timed_out),
+    })
+}
+
+/// Collects one pipe of a child process on a background thread.
+struct PipeReader {
+    buffer: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl PipeReader {
+    fn spawn<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> Self {
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handle = pipe.map(|mut pipe| {
+            let buffer = buffer.clone();
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 8192];
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    buffer
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .extend_from_slice(&chunk[..n]);
+                }
+            })
+        });
+        Self { buffer, handle }
+    }
+
+    /// Everything read so far. After a normal exit the reader runs to
+    /// EOF. After a timeout it gets a short grace period: a process
+    /// outside the killed tree (Windows has no process groups here) may
+    /// still hold the pipe open, and the step must not hang on it.
+    fn finish(mut self, timed_out: bool) -> Vec<u8> {
+        if let Some(handle) = self.handle.take() {
+            if timed_out {
+                let grace = std::time::Instant::now() + std::time::Duration::from_millis(500);
+                while !handle.is_finished() && std::time::Instant::now() < grace {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                if handle.is_finished() {
+                    let _ = handle.join();
+                }
+            } else {
+                let _ = handle.join();
+            }
+        }
+        std::mem::take(&mut *self.buffer.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+#[cfg(unix)]
+fn kill_process_tree(child: &mut std::process::Child) {
+    // The child leads its own process group (see `run_child`); a
+    // negative pid signals the whole group.
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: `kill` takes plain integers and has no memory-safety
+        // preconditions; the worst case is an ESRCH error we ignore.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
+#[cfg(windows)]
+fn kill_process_tree(child: &mut std::process::Child) {
+    let _ = child.kill();
 }
 
 /// Abstraction over the parent process environment so tests can swap
@@ -409,6 +544,84 @@ mod tests {
         assert!(env.iter().all(|(k, _)| k != "DOES_NOT_EXIST"));
     }
 
+    fn plain(run: &str) -> CommandStep {
+        CommandStep {
+            run: run.into(),
+            pass_env: Vec::new(),
+            workdir: None,
+            capture: IndexMap::new(),
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn timeout_kills_the_command_and_everything_it_started() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let marker = dir.path().join("survived");
+        // `sleep` runs as a child of `sh` (not exec'd: a command follows),
+        // so killing only `sh` would leave it running to write the marker.
+        let spec = plain(&format!("sleep 2; touch {}", marker.display()));
+        let started = std::time::Instant::now();
+        let err = run_command(
+            &spec,
+            &ctx_empty(),
+            Path::new("."),
+            &ProcessEnv,
+            Some(std::time::Duration::from_millis(200)),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CommandFailureReason::TimedOut { .. }),
+            "{err:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+        std::thread::sleep(std::time::Duration::from_millis(2300));
+        assert!(!marker.exists(), "the whole process group must be killed");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn command_within_timeout_succeeds_with_full_output() {
+        let spec = plain("printf 'a%.0s' $(seq 1 20000)");
+        let result = run_command(
+            &spec,
+            &ctx_empty(),
+            Path::new("."),
+            &ProcessEnv,
+            Some(std::time::Duration::from_secs(10)),
+        )
+        .unwrap();
+        // More than a pipe buffer (64 KiB on Linux is larger, but this
+        // still checks the background readers collect everything).
+        assert_eq!(result.stdout.len(), 20000);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn default_and_relative_workdir_resolve_from_base_dir() {
+        let root = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(root.path().join("scripts")).unwrap();
+        let canonical_root = root.path().canonicalize().unwrap();
+
+        let result = run_command(
+            &plain("pwd -P"),
+            &ctx_empty(),
+            root.path(),
+            &ProcessEnv,
+            None,
+        )
+        .unwrap();
+        assert_eq!(result.stdout.trim(), canonical_root.display().to_string());
+
+        let mut spec = plain("pwd -P");
+        spec.workdir = Some("scripts".into());
+        let result = run_command(&spec, &ctx_empty(), root.path(), &ProcessEnv, None).unwrap();
+        assert_eq!(
+            result.stdout.trim(),
+            canonical_root.join("scripts").display().to_string()
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn run_echo_succeeds_and_captures_stdout() {
@@ -429,7 +642,7 @@ mod tests {
                 c
             },
         };
-        let result = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv).unwrap();
+        let result = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv, None).unwrap();
         assert_eq!(result.exit_code, Some(0));
         assert_eq!(
             result.captures.get("greeting").cloned().flatten(),
@@ -446,7 +659,7 @@ mod tests {
             workdir: None,
             capture: IndexMap::new(),
         };
-        let err = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv).unwrap_err();
+        let err = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv, None).unwrap_err();
         assert!(matches!(err, CommandFailureReason::NonZeroExit { code: 7 }));
     }
 
@@ -470,7 +683,7 @@ mod tests {
                 c
             },
         };
-        let err = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv).unwrap_err();
+        let err = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv, None).unwrap_err();
         match err {
             CommandFailureReason::CaptureMissed { name, .. } => assert_eq!(name, "value"),
             other => panic!("unexpected: {:?}", other),
@@ -497,7 +710,7 @@ mod tests {
                 c
             },
         };
-        let result = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv).unwrap();
+        let result = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv, None).unwrap();
         assert_eq!(result.captures.get("value").cloned().flatten(), None);
         assert_eq!(result.optional_unset, vec!["value".to_string()]);
     }
@@ -522,7 +735,7 @@ mod tests {
                 c
             },
         };
-        let result = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv).unwrap();
+        let result = run_command(&spec, &ctx_empty(), Path::new("."), &ProcessEnv, None).unwrap();
         assert_eq!(
             result.captures.get("code").cloned().flatten(),
             Some(serde_json::Value::from(0_i64))

@@ -2482,6 +2482,7 @@ dependencies = [
  "glob",
  "indexmap",
  "jsonschema",
+ "libc",
  "md5",
  "mime_guess",
  "mlua",
