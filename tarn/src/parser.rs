@@ -876,7 +876,7 @@ fn validate_command(
         )));
     }
 
-    if let Some(pass_env) = mapping_value(command, "pass_env") {
+    if let Some(pass_env) = field_value(command, "pass_env") {
         let names = as_sequence(pass_env, path, &format!("{context}.pass_env"))?;
         for (i, name) in names.iter().enumerate() {
             if !name.is_string() {
@@ -897,8 +897,8 @@ fn validate_command(
             let spec = as_mapping(capture_spec, path, &spec_context)?;
             validate_mapping_keys(spec, COMMAND_CAPTURE_FIELDS, &spec_context, path)?;
 
-            let has_regex = mapping_value(spec, "stdout_regex").is_some();
-            let exit_code = mapping_value(spec, "exit_code")
+            let has_regex = field_value(spec, "stdout_regex").is_some();
+            let exit_code = field_value(spec, "exit_code")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if has_regex && exit_code {
@@ -931,7 +931,7 @@ fn validate_request(
 
     // `body` and `body_file` are two sources for the same JSON body slot;
     // accepting both would silently drop one, so reject the combination.
-    if mapping_value(request, "body").is_some() && mapping_value(request, "body_file").is_some() {
+    if mapping_value(request, "body").is_some() && field_value(request, "body_file").is_some() {
         return Err(TarnError::Validation(format!(
             "{}: {} sets both `body` and `body_file` — use only one",
             path.display(),
@@ -1194,6 +1194,15 @@ fn as_sequence<'a>(
 
 fn mapping_value<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a serde_yaml::Value> {
     map.get(serde_yaml::Value::String(key.to_string()))
+}
+
+/// Value of the field `snake_name` under either spelling the parser
+/// accepts: `pass_env` or its kebab-case alias `pass-env`.
+fn field_value<'a>(
+    map: &'a serde_yaml::Mapping,
+    snake_name: &str,
+) -> Option<&'a serde_yaml::Value> {
+    mapping_value(map, snake_name).or_else(|| mapping_value(map, &snake_name.replace('_', "-")))
 }
 
 fn yaml_key_as_string(value: &serde_yaml::Value) -> Option<&str> {
@@ -1585,6 +1594,64 @@ fn enhance_parse_error(raw: &str, err: &serde_yaml::Error, path: &Path) -> Strin
     base_msg
 }
 
+/// Values the runner would only reject (or silently replace) mid-run:
+/// durations and status shorthands.
+fn check_step_values(step: &crate::model::Step, path: &Path) -> Result<(), TarnError> {
+    let field = |name: &str| format!("step '{}' {}", step.name, name);
+    if let Some(delay) = step.delay.as_deref() {
+        check_duration(delay, &field("delay"), path)?;
+    }
+    if let Some(poll) = &step.poll {
+        check_duration(&poll.interval, &field("poll.interval"), path)?;
+        check_status(
+            poll.until.status.as_ref(),
+            &field("poll.until.status"),
+            path,
+        )?;
+    }
+    if let Some(assertions) = &step.assertions {
+        check_status(assertions.status.as_ref(), &field("assert.status"), path)?;
+    }
+    for (name, capture) in &step.capture {
+        if let crate::model::CaptureSpec::Extended(extended) = capture {
+            let status = extended.when.as_ref().and_then(|w| w.status.as_ref());
+            check_status(status, &field(&format!("capture.{name}.when.status")), path)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_duration(spec: &str, field: &str, path: &Path) -> Result<(), TarnError> {
+    crate::duration::parse_duration_ms(spec)
+        .map(|_| ())
+        .map_err(|e| TarnError::Validation(format!("{}: {}: {}", path.display(), field, e)))
+}
+
+/// A status shorthand is a class `1xx`–`5xx` (`x` in either case).
+fn check_status(
+    status: Option<&crate::model::StatusAssertion>,
+    field: &str,
+    path: &Path,
+) -> Result<(), TarnError> {
+    let Some(crate::model::StatusAssertion::Shorthand(shorthand)) = status else {
+        return Ok(());
+    };
+    let bytes = shorthand.as_bytes();
+    let valid = bytes.len() == 3
+        && (b'1'..=b'5').contains(&bytes[0])
+        && bytes[1..].eq_ignore_ascii_case(b"xx");
+    if valid {
+        Ok(())
+    } else {
+        Err(TarnError::Validation(format!(
+            "{}: {}: invalid status shorthand '{}': use a class from 1xx to 5xx, e.g. \"2xx\", or a number",
+            path.display(),
+            field,
+            shorthand
+        )))
+    }
+}
+
 /// Validate semantic constraints on a parsed TestFile.
 fn validate_test_file(tf: &TestFile, path: &Path) -> Result<(), TarnError> {
     // Must have either steps or tests (or both for setup+tests pattern)
@@ -1603,6 +1670,10 @@ fn validate_test_file(tf: &TestFile, path: &Path) -> Result<(), TarnError> {
         .chain(tf.steps.iter())
         .chain(tf.tests.values().flat_map(|t| t.steps.iter()));
 
+    if let Some(delay) = tf.defaults.as_ref().and_then(|d| d.delay.as_deref()) {
+        check_duration(delay, "defaults.delay", path)?;
+    }
+
     for step in all_steps {
         if step.name.trim().is_empty() {
             return Err(TarnError::Parse(format!(
@@ -1610,6 +1681,7 @@ fn validate_test_file(tf: &TestFile, path: &Path) -> Result<(), TarnError> {
                 path.display()
             )));
         }
+        check_step_values(step, path)?;
         // Reject steps with both poll and retries (applies to both
         // request and command steps, though `poll` only makes sense on
         // requests — that conflict is caught at deserialization).
@@ -1784,6 +1856,97 @@ mod tests {
 
     fn format_yaml(yaml: &str) -> Result<String, TarnError> {
         format_str(yaml, Path::new("test.tarn.yaml"))
+    }
+
+    #[test]
+    fn kebab_case_command_fields_reach_the_model() {
+        let tf = parse_yaml(
+            r#"
+name: kebab
+steps:
+  - name: c
+    command:
+      run: "echo v=1"
+      pass-env: [HOME]
+      capture:
+        v:
+          stdout-regex: "v=(\\d)"
+        code:
+          exit-code: true
+"#,
+        )
+        .unwrap();
+        let command = tf.steps[0].command.as_ref().unwrap();
+        assert_eq!(command.pass_env, vec!["HOME".to_string()]);
+        assert_eq!(
+            command.capture["v"].stdout_regex.as_deref(),
+            Some("v=(\\d)")
+        );
+        assert!(command.capture["code"].exit_code);
+    }
+
+    #[test]
+    fn body_with_kebab_body_file_is_rejected() {
+        let err = parse_yaml(
+            "name: f\nsteps:\n  - name: s\n    request:\n      method: POST\n      url: http://x\n      body: {a: 1}\n      body-file: ./b.json\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("sets both `body` and `body_file`"), "{err}");
+    }
+
+    #[test]
+    fn malformed_durations_and_status_shorthands_fail_validation() {
+        let step = |extra: &str| {
+            format!(
+                "name: f\nsteps:\n  - name: s\n    request: {{ method: GET, url: http://x }}\n{extra}"
+            )
+        };
+        for (yaml, expected) in [
+            (step("    delay: abc\n"), "step 's' delay: invalid duration 'abc'"),
+            (
+                step("    poll:\n      until: { status: 200 }\n      interval: 2h\n      max_attempts: 2\n"),
+                "step 's' poll.interval: invalid duration '2h'",
+            ),
+            (
+                step("    assert:\n      status: \"2x\"\n"),
+                "step 's' assert.status: invalid status shorthand '2x'",
+            ),
+            (
+                step("    assert:\n      status: \"6xx\"\n"),
+                "invalid status shorthand '6xx'",
+            ),
+            (
+                step("    poll:\n      until: { status: ok }\n      interval: 1s\n      max_attempts: 2\n"),
+                "step 's' poll.until.status: invalid status shorthand 'ok'",
+            ),
+            (
+                step("    capture:\n      id:\n        jsonpath: $.id\n        when: { status: abc }\n"),
+                "step 's' capture.id.when.status: invalid status shorthand 'abc'",
+            ),
+            (
+                "name: f\ndefaults:\n  delay: soon\nsteps:\n  - name: s\n    request: { method: GET, url: http://x }\n".to_string(),
+                "defaults.delay: invalid duration 'soon'",
+            ),
+        ] {
+            let err = parse_yaml(&yaml).unwrap_err().to_string();
+            assert!(err.contains(expected), "{expected}: {err}");
+        }
+    }
+
+    #[test]
+    fn every_accepted_duration_and_status_form_validates() {
+        for (delay, status) in [
+            ("500", "2xx"),
+            ("500ms", "2XX"),
+            ("1.5s", "4xx"),
+            ("1m", "5Xx"),
+        ] {
+            let yaml = format!(
+                "name: f\nsteps:\n  - name: s\n    delay: \"{delay}\"\n    request: {{ method: GET, url: http://x }}\n    assert:\n      status: \"{status}\"\n"
+            );
+            parse_yaml(&yaml).unwrap_or_else(|e| panic!("{delay} / {status}: {e}"));
+        }
     }
 
     #[test]
@@ -2296,6 +2459,107 @@ steps:
             count >= 18,
             "Expected at least 18 example files, found {count}"
         );
+    }
+
+    /// Every spelling the parser accepts must also pass the published
+    /// schema, or editors flag valid files.
+    #[test]
+    fn schema_accepts_everything_the_parser_accepts() {
+        let schema_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../schemas/v1/testfile.json");
+        let schema_value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(schema_path).unwrap()).unwrap();
+        let schema = jsonschema::validator_for(&schema_value).expect("Invalid JSON Schema");
+
+        let documents = [
+            (
+                "kebab-case transport fields",
+                r#"
+name: kebab
+defaults:
+  connect-timeout: 500
+  follow-redirects: false
+  max-redirs: 3
+  delay: "1.5s"
+steps:
+  - name: s
+    connect-timeout: 500
+    follow-redirects: true
+    max-redirs: 2
+    delay: "500"
+    request:
+      method: POST
+      url: http://x
+      body-file: ./body.json
+"#,
+            ),
+            (
+                "root redact alias",
+                "name: r\nredact:\n  headers: [x-token]\nsteps:\n  - name: s\n    request: { method: GET, url: http://x }\n",
+            ),
+            (
+                "kebab-case command fields",
+                r#"
+name: c
+steps:
+  - name: c
+    command:
+      run: "echo v=1"
+      pass-env: [HOME]
+      capture:
+        v:
+          stdout-regex: "v=(\\d)"
+        code:
+          exit-code: true
+"#,
+            ),
+            (
+                "steps and tests together",
+                r#"
+name: both
+steps:
+  - name: flat
+    request: { method: GET, url: http://x }
+tests:
+  t:
+    steps:
+      - name: grouped
+        request: { method: GET, url: http://x }
+"#,
+            ),
+            (
+                "duration and status forms",
+                r#"
+name: forms
+steps:
+  - name: s
+    delay: "1m"
+    request: { method: GET, url: http://x }
+    capture:
+      id:
+        jsonpath: $.id
+        when: { status: "2XX" }
+    poll:
+      until: { status: "2Xx" }
+      interval: "250"
+      max_attempts: 3
+    assert:
+      status: "4XX"
+"#,
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (label, yaml) in documents {
+            parse_yaml(yaml).unwrap_or_else(|e| panic!("{label}: parser rejects it: {e}"));
+            let value: serde_json::Value = serde_yaml::from_str(yaml).unwrap();
+            let errors: Vec<String> = schema
+                .iter_errors(&value)
+                .map(|e| format!("{} at {}", e, e.instance_path))
+                .collect();
+            if !errors.is_empty() {
+                failures.push(format!("{label}:\n  {}", errors.join("\n  ")));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
     #[test]

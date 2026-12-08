@@ -572,7 +572,7 @@ pub struct CommandStep {
     /// `{{ capture.x }}`) is *never* implicitly mapped to shell env —
     /// secrets in `tarn.env.local.yaml` stay scoped to template
     /// interpolation.
-    #[serde(default)]
+    #[serde(default, alias = "pass-env")]
     pub pass_env: Vec<String>,
 
     /// Working directory for the child process, relative to the project
@@ -598,11 +598,12 @@ pub struct CommandCaptureSpec {
     /// when no group is declared the full match is captured. A miss
     /// fails the step under `failure_category: command_failed` unless
     /// `optional: true` is set.
+    #[serde(alias = "stdout-regex")]
     pub stdout_regex: Option<String>,
 
     /// Capture the child process exit code (i32). Mutually exclusive
     /// with `stdout_regex`.
-    #[serde(default)]
+    #[serde(default, alias = "exit-code")]
     pub exit_code: bool,
 
     /// When true, a missing source (regex with no match) leaves the

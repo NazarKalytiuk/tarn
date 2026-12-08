@@ -79,6 +79,8 @@
                   <tr><td><code>summary.passed</code></td><td>integer</td><td>Passed test count</td></tr>
                   <tr><td><code>summary.failed</code></td><td>integer</td><td>Failed test count</td></tr>
                   <tr><td><code>files</code></td><td>array</td><td>Array of file results</td></tr>
+                  <tr><td><code>rerun_source</code></td><td>object</td><td><code>tarn rerun --failed</code> only: <code>run_id</code> of the source run, <code>source_path</code> of its <code>failures.json</code>, <code>selected_count</code></td></tr>
+                  <tr><td><code>run_id</code>, <code>args</code>, <code>env_name</code>, <code>working_directory</code>, <code>start_time</code>, <code>end_time</code></td><td>various</td><td>Only in the archived <code>.tarn/runs/&lt;run_id&gt;/report.json</code> and <code>.tarn/last-run.json</code></td></tr>
                 </tbody>
               </table>
             </div>
@@ -154,6 +156,7 @@
                 <tbody>
                   <tr><td><code>name</code></td><td>string</td><td>Step name</td></tr>
                   <tr><td><code>status</code></td><td>string</td><td><code>"PASSED"</code> or <code>"FAILED"</code></td></tr>
+                  <tr><td><code>progress</code></td><td>object</td><td><code>{ "index": n, "total": m }</code>: position among the steps the run executes</td></tr>
                   <tr><td><code>failure_category</code></td><td>string</td><td>Category of failure (see <a href="./failure-categories.html">Failure Categories</a>)</td></tr>
                   <tr><td><code>error_code</code></td><td>string</td><td>Stable machine-readable subtype for routing</td></tr>
                   <tr><td><code>remediation_hints</code></td><td>array</td><td>Next-step guidance hints</td></tr>
@@ -162,7 +165,7 @@
                   <tr><td><code>assertions.failures[].expected</code></td><td>string</td><td>Expected value</td></tr>
                   <tr><td><code>assertions.failures[].actual</code></td><td>string</td><td>Actual value</td></tr>
                   <tr><td><code>assertions.failures[].message</code></td><td>string</td><td>Human-readable failure description</td></tr>
-                  <tr><td><code>request</code></td><td>object</td><td>Request details (included for failed executed steps)</td></tr>
+                  <tr><td><code>request</code></td><td>object</td><td>Request details (included for failed executed steps): <code>method</code>, <code>url</code>, <code>headers</code>, <code>body</code>, and for a <code>multipart:</code> request a <code>multipart</code> object with its text <code>fields</code> and uploaded <code>files</code> (name, resolved path, content type, filename)</td></tr>
                   <tr><td><code>response</code></td><td>object|null</td><td>Response details (omitted when no HTTP response exists)</td></tr>
                 </tbody>
               </table>

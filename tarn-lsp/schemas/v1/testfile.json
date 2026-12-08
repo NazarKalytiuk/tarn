@@ -57,6 +57,10 @@
       "$ref": "#/$defs/RedactionConfig",
       "description": "Report-time redaction policy for sensitive headers"
     },
+    "redact": {
+      "$ref": "#/$defs/RedactionConfig",
+      "description": "Alias of `redaction`."
+    },
     "defaults": { "$ref": "#/$defs/Defaults" },
     "setup": {
       "type": "array",
@@ -116,6 +120,18 @@
           "description": "Default maximum redirects to follow",
           "minimum": 0
         },
+        "connect-timeout": {
+          "$ref": "#/$defs/Defaults/properties/connect_timeout",
+          "description": "Kebab-case spelling of `connect_timeout`."
+        },
+        "follow-redirects": {
+          "$ref": "#/$defs/Defaults/properties/follow_redirects",
+          "description": "Kebab-case spelling of `follow_redirects`."
+        },
+        "max-redirs": {
+          "$ref": "#/$defs/Defaults/properties/max_redirs",
+          "description": "Kebab-case spelling of `max_redirs`."
+        },
         "retries": {
           "type": "integer",
           "description": "Default retry count for all steps",
@@ -123,8 +139,8 @@
         },
         "delay": {
           "type": "string",
-          "description": "Default delay before each request (e.g., '100ms', '2s')",
-          "pattern": "^\\d+(ms|s)$",
+          "description": "Default delay before each request: milliseconds (500 or 500ms), seconds (2s, 1.5s) or minutes (1m)",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
           "examples": ["100ms", "1s"]
         }
       },
@@ -280,10 +296,22 @@
           "description": "Maximum redirects to follow for this step (overrides defaults.max_redirs)",
           "minimum": 0
         },
+        "connect-timeout": {
+          "$ref": "#/$defs/Step/properties/connect_timeout",
+          "description": "Kebab-case spelling of `connect_timeout`."
+        },
+        "follow-redirects": {
+          "$ref": "#/$defs/Step/properties/follow_redirects",
+          "description": "Kebab-case spelling of `follow_redirects`."
+        },
+        "max-redirs": {
+          "$ref": "#/$defs/Step/properties/max_redirs",
+          "description": "Kebab-case spelling of `max_redirs`."
+        },
         "delay": {
           "type": "string",
           "description": "Delay before executing this step (overrides defaults.delay)",
-          "pattern": "^\\d+(ms|s)$",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
           "examples": ["500ms", "2s"]
         },
         "poll": { "$ref": "#/$defs/PollConfig" },
@@ -393,6 +421,10 @@
           "items": { "type": "string", "minLength": 1 },
           "examples": [["PATH", "PYTHON"]]
         },
+        "pass-env": {
+          "$ref": "#/$defs/CommandStep/properties/pass_env",
+          "description": "Kebab-case spelling of `pass_env`."
+        },
         "workdir": {
           "type": "string",
           "description": "Working directory for the child process. Defaults to the project root (the nearest directory above the test file with tarn.config.yaml or tarn.env.yaml, else the test file's directory). Relative paths resolve from that root; absolute paths are used verbatim. Templates interpolate before path resolution."
@@ -417,6 +449,14 @@
           "type": "boolean",
           "description": "When true, the captured value is the child process exit code (an integer). Mutually exclusive with `stdout_regex`."
         },
+        "stdout-regex": {
+          "$ref": "#/$defs/CommandCapture/properties/stdout_regex",
+          "description": "Kebab-case spelling of `stdout_regex`."
+        },
+        "exit-code": {
+          "$ref": "#/$defs/CommandCapture/properties/exit_code",
+          "description": "Kebab-case spelling of `exit_code`."
+        },
         "optional": {
           "type": "boolean",
           "description": "When true, a missing source (regex with no match) leaves the capture unset instead of failing the step. Downstream {{ capture.X }} references for X surface a precise optional-unset diagnostic.",
@@ -424,8 +464,11 @@
         }
       },
       "oneOf": [
-        { "required": ["stdout_regex"], "not": { "required": ["exit_code"] } },
-        { "required": ["exit_code"] }
+        {
+          "anyOf": [{ "required": ["stdout_regex"] }, { "required": ["stdout-regex"] }],
+          "not": { "anyOf": [{ "required": ["exit_code"] }, { "required": ["exit-code"] }] }
+        },
+        { "anyOf": [{ "required": ["exit_code"] }, { "required": ["exit-code"] }] }
       ],
       "additionalProperties": false
     },
@@ -437,7 +480,7 @@
           "description": "Status matcher: exact code, shorthand range ('2xx'), or complex spec.",
           "oneOf": [
             { "type": "integer", "minimum": 100, "maximum": 599 },
-            { "type": "string", "pattern": "^[1-5]xx$" },
+            { "type": "string", "pattern": "^[1-5][xX][xX]$" },
             {
               "type": "object",
               "properties": {
@@ -469,7 +512,7 @@
         "interval": {
           "type": "string",
           "description": "Time between attempts",
-          "pattern": "^\\d+(ms|s)$",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
           "examples": ["2s", "500ms"]
         },
         "max_attempts": {
@@ -507,6 +550,15 @@
         "body": {
           "description": "Request body sent as JSON. Can be any valid JSON value (object, array, string, number, boolean, null)"
         },
+        "body_file": {
+          "type": "string",
+          "description": "Path to an external JSON file (relative to the test file) used as the request body. Parsed as JSON and interpolated like an inline body. Mutually exclusive with `body`.",
+          "examples": ["./payloads/create-user.json"]
+        },
+        "body-file": {
+          "$ref": "#/$defs/Request/properties/body_file",
+          "description": "Kebab-case spelling of `body_file`."
+        },
         "form": {
           "$ref": "#/$defs/FormBody",
           "description": "URL-encoded form body sent as application/x-www-form-urlencoded"
@@ -514,6 +566,7 @@
         "graphql": { "$ref": "#/$defs/GraphqlRequest" },
         "multipart": { "$ref": "#/$defs/MultipartBody" }
       },
+      "not": { "anyOf": [{ "required": ["body", "body_file"] }, { "required": ["body", "body-file"] }] },
       "additionalProperties": false
     },
     "AuthConfig": {
@@ -618,7 +671,7 @@
             {
               "type": "string",
               "description": "Shorthand range (e.g., '2xx', '4xx', '5xx')",
-              "pattern": "^[1-5]xx$"
+              "pattern": "^[1-5][xX][xX]$"
             },
             {
               "type": "object",

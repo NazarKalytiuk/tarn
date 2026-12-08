@@ -964,9 +964,13 @@ mod tests {
         // in sync with the authoritative copy at schemas/v1/testfile.json
         // (repo root). This test catches drift — if it fails, copy the
         // updated schema into tarn-lsp/schemas/v1/.
+        // `cargo test` runs in the crate directory, so a relative
+        // "schemas/v1/testfile.json" would be the bundled copy itself.
         let bundled = include_str!("../schemas/v1/testfile.json");
-        let authoritative = std::fs::read_to_string("schemas/v1/testfile.json")
-            .expect("Cannot read schemas/v1/testfile.json — run tests from the workspace root");
+        let authoritative_path =
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../schemas/v1/testfile.json");
+        let authoritative = std::fs::read_to_string(authoritative_path)
+            .unwrap_or_else(|e| panic!("cannot read {authoritative_path}: {e}"));
         assert_eq!(
             bundled, authoritative,
             "tarn-lsp/schemas/v1/testfile.json is out of sync with schemas/v1/testfile.json"

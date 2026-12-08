@@ -55,6 +55,40 @@ pub fn render_with_options(
     render_full(result, mode, opts, None)
 }
 
+/// A multipart request as reported: text fields (values sanitized like
+/// any other request text) and the files by path, not content.
+fn multipart_json(
+    multipart: &crate::model::MultipartBody,
+    replacement: &str,
+    secret_values: &[String],
+) -> Value {
+    let fields: Vec<Value> = multipart
+        .fields
+        .iter()
+        .map(|field| {
+            json!({
+                "name": field.name,
+                "value": sanitize_string(&field.value, replacement, secret_values),
+            })
+        })
+        .collect();
+    let files: Vec<Value> = multipart
+        .files
+        .iter()
+        .map(|file| {
+            let mut entry = json!({ "name": file.name, "path": file.path });
+            if let Some(content_type) = &file.content_type {
+                entry["content_type"] = json!(content_type);
+            }
+            if let Some(filename) = &file.filename {
+                entry["filename"] = json!(filename);
+            }
+            entry
+        })
+        .collect();
+    json!({ "fields": fields, "files": files })
+}
+
 /// Render with all rendering options and an optional `rerun_source`
 /// (NAZ-403) stamped onto the top-level document. Regular runs pass
 /// `None` and the field is omitted, so the artifact stays byte-identical
@@ -309,6 +343,10 @@ fn render_step(
                 "headers": redact_headers(&req.headers, redaction, secret_values),
                 "body": req.body.as_ref().map(|body| sanitize_json(body, &redaction.replacement, secret_values)),
             });
+            if let Some(multipart) = &req.multipart {
+                obj["request"]["multipart"] =
+                    multipart_json(multipart, &redaction.replacement, secret_values);
+            }
         }
         if let Some(ref resp) = step.response_info {
             let body = resp.body.as_ref().map(|body| {
@@ -992,17 +1030,41 @@ mod tests {
         ));
     }
 
+    /// Validate `output` against `schemas/v1/report.json` made strict:
+    /// the published schema leaves objects open so older copies keep
+    /// accepting newer reports, but every field Tarn emits must be
+    /// documented there.
     fn validate_against_schema(output: &str) {
-        let schema: Value =
+        let mut schema: Value =
             serde_json::from_str(include_str!("../../../schemas/v1/report.json")).unwrap();
+        close_objects(&mut schema);
         let instance: Value = serde_json::from_str(output).unwrap();
         let validator = validator_for(&schema).unwrap();
-        let result = validator.validate(&instance);
+        let errors: Vec<String> = validator
+            .iter_errors(&instance)
+            .map(|e| format!("{} at {}", e, e.instance_path))
+            .collect();
         assert!(
-            result.is_ok(),
-            "schema validation failed: {:?}",
-            result.err()
+            errors.is_empty(),
+            "schema validation failed:\n{}",
+            errors.join("\n")
         );
+    }
+
+    /// Forbid properties a schema object does not list.
+    fn close_objects(node: &mut Value) {
+        match node {
+            Value::Object(map) => {
+                if map.contains_key("properties") && !map.contains_key("additionalProperties") {
+                    map.insert("additionalProperties".into(), Value::Bool(false));
+                }
+                for child in map.values_mut() {
+                    close_objects(child);
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(close_objects),
+            _ => {}
+        }
     }
 
     // --- Step-level descriptions in JSON report (NAZ-243) ---
