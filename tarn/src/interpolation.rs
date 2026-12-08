@@ -72,6 +72,32 @@ pub fn interpolate_json(value: &serde_json::Value, ctx: &Context) -> serde_json:
     }
 }
 
+/// Interpolate every string in a YAML value (assertion expectations).
+/// A string that is exactly one `{{ capture.* }}` expression keeps the
+/// captured JSON type, the same rule request bodies follow, so
+/// `"$.id": "{{ capture.user_id }}"` compares a numeric id as a number.
+pub fn interpolate_yaml(value: &serde_yaml::Value, ctx: &Context) -> serde_yaml::Value {
+    match value {
+        serde_yaml::Value::String(s) => {
+            if let Some(typed) = try_resolve_typed(s.trim(), ctx) {
+                if let Ok(yaml) = serde_yaml::to_value(&typed) {
+                    return yaml;
+                }
+            }
+            serde_yaml::Value::String(interpolate(s, ctx))
+        }
+        serde_yaml::Value::Mapping(map) => serde_yaml::Value::Mapping(
+            map.iter()
+                .map(|(k, v)| (k.clone(), interpolate_yaml(v, ctx)))
+                .collect(),
+        ),
+        serde_yaml::Value::Sequence(seq) => {
+            serde_yaml::Value::Sequence(seq.iter().map(|v| interpolate_yaml(v, ctx)).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 /// Interpolate all string values in a HashMap.
 pub fn interpolate_headers(
     headers: &HashMap<String, String>,
@@ -285,6 +311,48 @@ mod tests {
                 .collect(),
             optional_unset: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn interpolate_yaml_preserves_whole_capture_types() {
+        let ctx = make_ctx(
+            &[("name", "jane")],
+            &[
+                ("n", serde_json::json!(7)),
+                ("flag", serde_json::json!(false)),
+                ("obj", serde_json::json!({"a": [1, 2]})),
+            ],
+        );
+        let input: serde_yaml::Value = serde_yaml::from_str(
+            r#"
+num: "{{ capture.n }}"
+flag: "{{ capture.flag }}"
+obj: "{{ capture.obj }}"
+mixed: "n={{ capture.n }}"
+env: "{{ env.name }}"
+list: ["{{ capture.n }}", "x"]
+nested: { eq: "{{ capture.n }}" }
+"#,
+        )
+        .unwrap();
+        let out = interpolate_yaml(&input, &ctx);
+        assert_eq!(out["num"], serde_yaml::Value::from(7));
+        assert_eq!(out["flag"], serde_yaml::Value::Bool(false));
+        assert_eq!(out["obj"]["a"][1], serde_yaml::Value::from(2));
+        assert_eq!(out["mixed"], serde_yaml::Value::from("n=7"));
+        assert_eq!(out["env"], serde_yaml::Value::from("jane"));
+        assert_eq!(out["list"][0], serde_yaml::Value::from(7));
+        assert_eq!(out["nested"]["eq"], serde_yaml::Value::from(7));
+    }
+
+    #[test]
+    fn interpolate_yaml_leaves_unresolved_capture_as_text() {
+        let ctx = make_ctx(&[], &[]);
+        let input = serde_yaml::Value::from("{{ capture.missing }}");
+        assert_eq!(
+            interpolate_yaml(&input, &ctx),
+            serde_yaml::Value::from("{{ capture.missing }}")
+        );
     }
 
     fn make_string_ctx(env: &[(&str, &str)], captures: &[(&str, &str)]) -> Context {
