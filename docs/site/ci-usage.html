@@ -112,7 +112,7 @@
             <p>The JSON report contains structured failure data including <code class="ic">failure_category</code>, <code class="ic">error_code</code>, request and response payloads, and <code class="ic">remediation_hints</code> &mdash; ideal for post-processing in CI.</p>
 
             <h2>Using environment secrets</h2>
-            <p>Pass secrets via env vars. They override <code class="ic">tarn.env.yaml</code> values due to the <a href="./getting-started.html">priority chain</a>:</p>
+            <p>Pass secrets as CI environment variables and reference them from <code class="ic">tarn.env.yaml</code> with <code class="ic">${VAR}</code> placeholders, e.g. <code class="ic">base_url: "${BASE_URL}"</code> and <code class="ic">api_key: "${API_KEY}"</code>. A placeholder whose variable is not set fails the run with exit code 2; use <code class="ic">${VAR:-default}</code> for optional ones.</p>
             <div class="code-block">
               <div class="code-block__header">
                 <span class="code-block__dot code-block__dot--red"></span>
@@ -147,7 +147,7 @@
               </div>
               <pre><span class="prompt">$</span> tarn run <span class="flag">--var</span> <span class="value">base_url=https://staging.example.com</span> <span class="flag">--var</span> <span class="value">api_key=test123</span></pre>
             </div>
-            <p>The <code class="ic">--var</code> flag has the highest priority in the variable resolution chain, above shell env and env files.</p>
+            <p>The <code class="ic">--var</code> flag has the highest priority in the variable resolution chain, above every env file.</p>
 
             <h2>Format check in CI</h2>
             <div class="code-block">

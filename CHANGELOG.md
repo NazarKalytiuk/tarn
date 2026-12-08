@@ -11,6 +11,9 @@
 - An unresolved `{{ capture.* }}` / `{{ env.* }}` inside `assert:` fails the step as `unresolved_template` instead of being compared as literal text (which made `not_eq` / `not_contains` pass silently).
 - `starts_with`, `ends_with` and `matches` with a non-text expectation fail with a clear message instead of matching everything; `length*` with a non-integer expectation fails instead of being treated as 0.
 - **A filter that matches nothing no longer passes.** `tarn run --tag nope` (or `--select`, `--test-filter`, `--step-filter`) used to report `PASS 0/0` with exit code 0; it now exits 2 with `no tests matched ...`. New `--pass-with-no-tests` restores the old behaviour when an empty run is expected. Files the filters exclude are no longer listed in reports as passed, empty files. MCP `tarn_run` / `tarn_run_agent` return `ERR_NO_TESTS` in the same case.
+- **`--env` with an unknown name is an error.** It used to fall back silently to the default environment; the error lists the known environments.
+- **An unset `${VAR}` in an env file is an error** naming the key and file, instead of silently becoming an empty string (an empty base URL or token). New `${VAR:-default}` gives a fallback; `--var` on the key also satisfies it. Placeholders are expanded in one pass, so a shell value containing `${...}` is no longer expanded again. Docs no longer claim shell variables are a priority layer of their own.
+- `tarn rerun --failed` reuses the source run's `--env` and `--var` values (read from its `state.json`), so a rerun hits the same environment. An explicit `--env` / `--var` on the rerun wins.
 - `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
 - `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
 

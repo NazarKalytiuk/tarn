@@ -3624,6 +3624,110 @@ environments:
     assert!(stdout.contains("staging"));
 }
 
+#[test]
+fn env_lists_file_only_environments_too() {
+    let dir = TempDir::new().unwrap();
+    let root = write_env_fixture(
+        &dir,
+        r#"
+environments:
+  staging:
+    vars:
+      base_url: "https://staging.example.com"
+"#,
+    );
+    std::fs::write(root.join("tarn.env.qa.yaml"), "base_url: http://qa\n").unwrap();
+    std::fs::write(root.join("tarn.env.local.yaml"), "token: t\n").unwrap();
+
+    let output = tarn()
+        .current_dir(&root)
+        .args(["env", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let envs = parsed["environments"].as_array().unwrap();
+    let names: Vec<&str> = envs.iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["qa", "staging"]);
+    assert_eq!(envs[0]["source_file"], "tarn.env.qa.yaml");
+    assert_eq!(envs[0]["vars"], serde_json::json!({}));
+}
+
+#[test]
+fn run_with_unknown_env_fails_and_lists_known_ones() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("tarn.env.yaml"),
+        "base_url: http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tarn.env.staging.yaml"),
+        "base_url: http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    let file = write_test_file(
+        &dir,
+        "t.tarn.yaml",
+        "name: t\nsteps:\n  - name: s\n    request: { method: GET, url: \"{{ env.base_url }}\" }\n",
+    );
+    let output = tarn()
+        .current_dir(dir.path())
+        .args(["run", &file, "--env", "stagin", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown environment 'stagin'"), "{stderr}");
+    assert!(stderr.contains("Known environments: staging."), "{stderr}");
+}
+
+#[test]
+fn run_with_unset_shell_placeholder_fails_before_sending() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("tarn.env.yaml"),
+        "base_url: \"${TARN_IT_UNSET_BASE_URL}\"\nfallback: \"${TARN_IT_UNSET_OTHER:-http://127.0.0.1:9}\"\n",
+    )
+    .unwrap();
+    let file = write_test_file(
+        &dir,
+        "t.tarn.yaml",
+        "name: t\nsteps:\n  - name: s\n    request: { method: GET, url: \"{{ env.base_url }}\" }\n",
+    );
+    let output = tarn()
+        .current_dir(dir.path())
+        .env_remove("TARN_IT_UNSET_BASE_URL")
+        .args(["run", &file, "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("env key 'base_url'"), "{stderr}");
+    assert!(stderr.contains("${TARN_IT_UNSET_BASE_URL}"), "{stderr}");
+
+    // --var on the key satisfies it; the `:-` default needs nothing.
+    let output = tarn()
+        .current_dir(dir.path())
+        .env_remove("TARN_IT_UNSET_BASE_URL")
+        .args([
+            "run",
+            &file,
+            "--var",
+            "base_url=http://127.0.0.1:9",
+            "--dry-run",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// NAZ-260 / T55: every `StepResult` (setup, named test step, teardown)
 /// and every `AssertionFailure` must carry a
 /// `location: { file, line, column }` object pointing at the YAML node
@@ -8797,4 +8901,91 @@ fn bench_rejects_zero_concurrency_and_bad_ramp_up() {
         let output = tarn().arg("bench").arg(&file).args(&args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
     }
+}
+
+#[test]
+fn rerun_failed_reuses_env_and_vars_of_the_source_run() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    // Default env points at a closed port; only `--env staging` reaches
+    // the server. `marker` exists only as a --var.
+    std::fs::write(
+        dir.path().join("tarn.env.yaml"),
+        "base_url: http://127.0.0.1:9\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("tarn.env.staging.yaml"),
+        format!("base_url: {}\n", server.base_url()),
+    )
+    .unwrap();
+    write_test_file(
+        &dir,
+        "t.tarn.yaml",
+        r#"name: t
+tests:
+  wrong_status:
+    steps:
+      - name: health
+        request:
+          method: GET
+          url: "{{ env.base_url }}/health?m={{ env.marker }}"
+        assert:
+          status: 201
+"#,
+    );
+
+    let first = tarn()
+        .current_dir(dir.path())
+        .args([
+            "run",
+            "t.tarn.yaml",
+            "--env",
+            "staging",
+            "--var",
+            "marker=abc",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(first.status.code(), Some(1), "assertion failure expected");
+
+    let rerun = tarn()
+        .current_dir(dir.path())
+        .args(["rerun", "--failed", "--format", "json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&rerun.stderr);
+    // Exit 1 (same assertion failure), not 3 (closed default port) or
+    // 2 (unresolved `env.marker`).
+    assert_eq!(rerun.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("rerun: using --env staging and --var marker from the source run"),
+        "{stderr}"
+    );
+    let json: serde_json::Value = serde_json::from_slice(&rerun.stdout).unwrap();
+    let url = json["files"][0]["tests"][0]["steps"][0]["request"]["url"]
+        .as_str()
+        .unwrap();
+    assert_eq!(url, format!("{}/health?m=abc", server.base_url()));
+
+    // An explicit --var on the rerun wins over the inherited one.
+    let rerun = tarn()
+        .current_dir(dir.path())
+        .args([
+            "rerun",
+            "--failed",
+            "--var",
+            "marker=xyz",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&rerun.stdout).unwrap();
+    let url = json["files"][0]["tests"][0]["steps"][0]["request"]["url"]
+        .as_str()
+        .unwrap();
+    assert!(url.ends_with("m=xyz"), "{url}");
 }

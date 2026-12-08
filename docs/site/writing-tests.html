@@ -294,8 +294,8 @@
             <p><strong>Priority chain</strong> (highest to lowest):</p>
             <ol>
               <li><code class="ic">--var</code> flag (CLI)</li>
-              <li>Shell environment variables</li>
               <li><code class="ic">tarn.env.local.yaml</code></li>
+              <li><code class="ic">environments.&lt;name&gt;.vars</code> in <code class="ic">tarn.config.yaml</code> (with <code class="ic">--env name</code>)</li>
               <li><code class="ic">tarn.env.{name}.yaml</code> (with <code class="ic">--env name</code>)</li>
               <li><code class="ic">tarn.env.yaml</code></li>
               <li>Inline <code class="ic">env:</code> block in the test file</li>
@@ -359,7 +359,7 @@
               <li>NEVER commit secrets to <code class="ic">tarn.env.yaml</code></li>
               <li>Use <code class="ic">tarn.env.local.yaml</code> for local dev secrets (add to .gitignore)</li>
               <li>Pass secrets via CI env vars or <code class="ic">--var</code></li>
-              <li>Reference shell env vars in YAML: use <code class="ic">$VAR_NAME</code> or <code class="ic">${VAR_NAME}</code> in values</li>
+              <li>Reference shell env vars in env-file values with <code class="ic">${VAR_NAME}</code> or <code class="ic">${VAR_NAME:-default}</code>. An unset <code class="ic">${VAR_NAME}</code> without a default stops the run with exit code 2 unless <code class="ic">--var</code> overrides that key.</li>
             </ul>
 
             <p><strong>Configuration</strong> (<code class="ic">tarn.config.yaml</code>):</p>

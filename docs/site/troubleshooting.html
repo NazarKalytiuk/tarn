@@ -102,7 +102,7 @@
               <li>Typo in variable name (e.g., <code class="ic">{{ env.bae_url }}</code>)</li>
               <li>Variable not in scope (e.g., <code class="ic">{{ capture.x }}</code> before it's captured)</li>
             </ul>
-            <p><strong>Fix:</strong> Verify the key exists in one of the env sources. Check the priority chain: <code class="ic">--var</code> &gt; shell env &gt; <code class="ic">tarn.env.local.yaml</code> &gt; <code class="ic">tarn.env.{name}.yaml</code> &gt; <code class="ic">tarn.env.yaml</code> &gt; inline <code class="ic">env:</code>.</p>
+            <p><strong>Fix:</strong> Verify the key exists in one of the env sources. Check the priority chain: <code class="ic">--var</code> &gt; <code class="ic">tarn.env.local.yaml</code> &gt; <code class="ic">environments.&lt;name&gt;.vars</code> &gt; <code class="ic">tarn.env.{name}.yaml</code> &gt; <code class="ic">tarn.env.yaml</code> &gt; inline <code class="ic">env:</code>. Shell variables only enter through <code class="ic">${VAR}</code> placeholders in those values.</p>
 
             <h2 id="jsonpath-not-finding-field">JSONPath not finding field</h2>
             <p><strong>Problem:</strong> <code class="ic">$.id</code> returns no match from the response body.</p>

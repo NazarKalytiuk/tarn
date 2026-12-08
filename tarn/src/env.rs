@@ -124,6 +124,12 @@ pub fn resolve_env_with_file(
 }
 
 /// Resolve environment variables using a configurable env file name and named profiles.
+///
+/// Same priority chain as [`resolve_env_with_sources`], but strict: an
+/// unknown `env_name` and a `${VAR}` placeholder whose shell variable is
+/// not set (and has no `${VAR:-default}`) are errors, because running
+/// with an empty base URL or token only produces confusing failures
+/// further down the line.
 pub fn resolve_env_with_profiles(
     inline_env: &HashMap<String, String>,
     env_name: Option<&str>,
@@ -132,66 +138,22 @@ pub fn resolve_env_with_profiles(
     env_file_name: &str,
     profiles: &HashMap<String, NamedEnvironmentConfig>,
 ) -> Result<HashMap<String, String>, TarnError> {
-    let mut env = HashMap::new();
-
-    // Layer 1 (lowest): inline env: block from test file
-    for (k, v) in inline_env {
-        env.insert(k.clone(), v.clone());
+    let layered = resolve_layers(
+        inline_env,
+        env_name,
+        cli_vars,
+        base_dir,
+        env_file_name,
+        profiles,
+    )?;
+    if let Some(missing) = layered.missing.first() {
+        return Err(TarnError::Config(missing.message()));
     }
-
-    // Layer 2: tarn.env.yaml (default env file)
-    let default_env_file = base_dir.join(env_file_name);
-    if default_env_file.exists() {
-        let file_env = load_env_file(&default_env_file)?;
-        for (k, v) in file_env {
-            env.insert(k, v);
-        }
-    }
-
-    // Layer 3: tarn.env.{name}.yaml (environment-specific)
-    if let Some(name) = env_name {
-        let named_env_file = profiles
-            .get(name)
-            .and_then(|profile| profile.env_file.as_ref().map(|path| base_dir.join(path)))
-            .unwrap_or_else(|| base_dir.join(env_variant_filename(env_file_name, name)));
-        if named_env_file.exists() {
-            let file_env = load_env_file(&named_env_file)?;
-            for (k, v) in file_env {
-                env.insert(k, v);
-            }
-        }
-        if let Some(profile) = profiles.get(name) {
-            for (k, v) in &profile.vars {
-                env.insert(k.clone(), v.clone());
-            }
-        }
-    }
-
-    // Layer 4: tarn.env.local.yaml (gitignored, secrets)
-    let local_env_file = base_dir.join(env_variant_filename(env_file_name, "local"));
-    if local_env_file.exists() {
-        let file_env = load_env_file(&local_env_file)?;
-        for (k, v) in file_env {
-            env.insert(k, v);
-        }
-    }
-
-    // Layer 5: shell environment variables (resolve ${VAR} references)
-    let resolved: HashMap<String, String> = env
+    Ok(layered
+        .entries
         .into_iter()
-        .map(|(k, v)| {
-            let resolved_v = resolve_shell_vars(&v);
-            (k, resolved_v)
-        })
-        .collect();
-    env = resolved;
-
-    // Layer 6 (highest): CLI --var overrides
-    for (k, v) in cli_vars {
-        env.insert(k.clone(), v.clone());
-    }
-
-    Ok(env)
+        .map(|(k, entry)| (k, entry.value))
+        .collect())
 }
 
 /// Resolve environment variables while preserving per-key provenance.
@@ -214,8 +176,10 @@ pub fn resolve_env_with_profiles(
 ///   6. CLI `--var KEY=VALUE`
 ///
 /// Between layers 5 and 6 every value is passed through
-/// [`resolve_shell_vars`] so `${VAR}` placeholders in env-file values
-/// expand to their shell values.
+/// shell expansion so `${VAR}` / `${VAR:-default}` placeholders in
+/// env-file values expand to their shell values. This variant is lenient:
+/// an unset `${VAR}` keeps its text (editors show it) and an unknown
+/// `env_name` is still an error.
 pub fn resolve_env_with_sources(
     inline_env: &HashMap<String, String>,
     env_name: Option<&str>,
@@ -224,6 +188,55 @@ pub fn resolve_env_with_sources(
     env_file_name: &str,
     profiles: &HashMap<String, NamedEnvironmentConfig>,
 ) -> Result<BTreeMap<String, EnvEntry>, TarnError> {
+    resolve_layers(
+        inline_env,
+        env_name,
+        cli_vars,
+        base_dir,
+        env_file_name,
+        profiles,
+    )
+    .map(|layered| layered.entries)
+}
+
+/// A `${VAR}` placeholder whose shell variable is not set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MissingShellVar {
+    key: String,
+    var: String,
+    source: EnvSource,
+}
+
+impl MissingShellVar {
+    fn message(&self) -> String {
+        let origin = match self.source.source_file() {
+            Some(path) => path.to_string(),
+            None => self.source.label().to_string(),
+        };
+        format!(
+            "env key '{key}' (from {origin}) references ${{{var}}}, which is not set in the shell. \
+             Export {var}, pass --var {key}=VALUE, or give a fallback with ${{{var}:-default}}.",
+            key = self.key,
+            var = self.var,
+        )
+    }
+}
+
+struct LayeredEnv {
+    entries: BTreeMap<String, EnvEntry>,
+    /// Unset shell variables referenced by the final value of a key.
+    /// Keys overridden by `--var` never appear here.
+    missing: Vec<MissingShellVar>,
+}
+
+fn resolve_layers(
+    inline_env: &HashMap<String, String>,
+    env_name: Option<&str>,
+    cli_vars: &[(String, String)],
+    base_dir: &Path,
+    env_file_name: &str,
+    profiles: &HashMap<String, NamedEnvironmentConfig>,
+) -> Result<LayeredEnv, TarnError> {
     let mut env: BTreeMap<String, EnvEntry> = BTreeMap::new();
 
     // Layer 1: inline env block from the test file. No file path is known
@@ -268,6 +281,9 @@ pub fn resolve_env_with_sources(
             .get(name)
             .and_then(|profile| profile.env_file.as_ref().map(|path| base_dir.join(path)))
             .unwrap_or_else(|| base_dir.join(env_variant_filename(env_file_name, name)));
+        if !named_env_file.exists() && !profiles.contains_key(name) {
+            return Err(unknown_environment(name, base_dir, env_file_name, profiles));
+        }
         if named_env_file.exists() {
             let loaded = load_env_file_with_locations(&named_env_file)?;
             let display = named_env_file.display().to_string();
@@ -324,9 +340,19 @@ pub fn resolve_env_with_sources(
 
     // Layer 5: shell variable expansion of ${VAR} placeholders in each
     // already-resolved value. The *source* of the entry does not change —
-    // shell expansion is a post-processing step, not a new layer.
-    for entry in env.values_mut() {
-        entry.value = resolve_shell_vars(&entry.value);
+    // shell expansion is a post-processing step, not a new layer. An
+    // unset variable keeps its `${VAR}` text so editors can show it.
+    let mut missing = Vec::new();
+    for (key, entry) in env.iter_mut() {
+        let expanded = expand_shell_vars(&entry.value);
+        entry.value = expanded.value;
+        if !cli_vars.iter().any(|(k, _)| k == key) {
+            missing.extend(expanded.missing.into_iter().map(|var| MissingShellVar {
+                key: key.clone(),
+                var,
+                source: entry.source.clone(),
+            }));
+        }
     }
 
     // Layer 6 (highest): CLI --var overrides.
@@ -341,7 +367,10 @@ pub fn resolve_env_with_sources(
         );
     }
 
-    Ok(env)
+    Ok(LayeredEnv {
+        entries: env,
+        missing,
+    })
 }
 
 fn env_variant_filename(env_file_name: &str, suffix: &str) -> PathBuf {
@@ -645,25 +674,107 @@ impl MarkedEventReceiver for LocationSink {
     }
 }
 
-/// Resolve ${VAR_NAME} references in a string using shell environment variables.
-fn resolve_shell_vars(value: &str) -> String {
-    let mut result = value.to_string();
-    // Find all ${VAR} patterns
-    while let Some(start) = result.find("${") {
-        if let Some(end) = result[start..].find('}') {
-            let var_name = &result[start + 2..start + end];
-            let replacement = std::env::var(var_name).unwrap_or_default();
-            result = format!(
-                "{}{}{}",
-                &result[..start],
-                replacement,
-                &result[start + end + 1..]
-            );
-        } else {
-            break;
+fn unknown_environment(
+    name: &str,
+    base_dir: &Path,
+    env_file_name: &str,
+    profiles: &HashMap<String, NamedEnvironmentConfig>,
+) -> TarnError {
+    let known = known_environments(base_dir, env_file_name, profiles);
+    let known = if known.is_empty() {
+        "none".to_string()
+    } else {
+        known.join(", ")
+    };
+    TarnError::Config(format!(
+        "unknown environment '{name}': there is no {file} and no `environments.{name}` in tarn.config.yaml. Known environments: {known}.",
+        file = env_variant_filename(env_file_name, name).display(),
+    ))
+}
+
+/// Environment names usable with `--env`: profiles declared in
+/// `tarn.config.yaml` plus every `tarn.env.<name>.yaml` next to the
+/// default env file (`local` excluded: it is always loaded). Sorted.
+pub fn known_environments(
+    base_dir: &Path,
+    env_file_name: &str,
+    profiles: &HashMap<String, NamedEnvironmentConfig>,
+) -> Vec<String> {
+    let default_file = Path::new(env_file_name);
+    let dir = base_dir.join(default_file.parent().unwrap_or(Path::new("")));
+    let stem = default_file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(env_file_name);
+    let ext = default_file.extension().and_then(|e| e.to_str());
+    let mut names: std::collections::BTreeSet<String> = profiles.keys().cloned().collect();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                continue;
+            };
+            let Some(rest) = file_name
+                .strip_prefix(stem)
+                .and_then(|r| r.strip_prefix('.'))
+            else {
+                continue;
+            };
+            let name = match ext {
+                Some(ext) => rest.strip_suffix(ext).and_then(|r| r.strip_suffix('.')),
+                None => Some(rest),
+            };
+            if let Some(name) = name {
+                if !name.is_empty() && name != "local" && !name.contains('.') {
+                    names.insert(name.to_string());
+                }
+            }
         }
     }
-    result
+    names.into_iter().collect()
+}
+
+struct ShellExpansion {
+    value: String,
+    missing: Vec<String>,
+}
+
+/// Expand `${VAR}` and `${VAR:-default}` from the process environment in
+/// one left-to-right pass (substituted text is never re-scanned).
+/// `${VAR:-default}` uses the default when VAR is unset or empty. An
+/// unset `${VAR}` without a default stays as written and is reported in
+/// `missing`.
+fn expand_shell_vars(value: &str) -> ShellExpansion {
+    let mut out = String::with_capacity(value.len());
+    let mut missing = Vec::new();
+    let mut rest = value;
+    while let Some(start) = rest.find("${") {
+        let Some(len) = rest[start + 2..].find('}') else {
+            break;
+        };
+        let placeholder_end = start + 2 + len + 1;
+        let inner = &rest[start + 2..start + 2 + len];
+        out.push_str(&rest[..start]);
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        match (std::env::var(name).ok(), default) {
+            (Some(v), Some(d)) if v.is_empty() => out.push_str(d),
+            (Some(v), _) => out.push_str(&v),
+            (None, Some(d)) => out.push_str(d),
+            (None, None) => {
+                missing.push(name.to_string());
+                out.push_str(&rest[start..placeholder_end]);
+            }
+        }
+        rest = &rest[placeholder_end..];
+    }
+    out.push_str(rest);
+    ShellExpansion {
+        value: out,
+        missing,
+    }
 }
 
 /// Parse CLI --var arguments from "key=value" format.
@@ -805,35 +916,200 @@ mod tests {
     }
 
     // --- Shell variable resolution ---
+    //
+    // Each test uses its own variable names: the process environment is
+    // shared between test threads.
 
     #[test]
-    fn resolve_shell_variable() {
+    fn expand_shell_variable() {
         std::env::set_var("TARN_TEST_SECRET", "s3cret");
-        let result = resolve_shell_vars("password is ${TARN_TEST_SECRET}");
-        assert_eq!(result, "password is s3cret");
+        let result = expand_shell_vars("password is ${TARN_TEST_SECRET}");
+        assert_eq!(result.value, "password is s3cret");
+        assert!(result.missing.is_empty());
         std::env::remove_var("TARN_TEST_SECRET");
     }
 
     #[test]
-    fn resolve_missing_shell_variable_becomes_empty() {
-        let result = resolve_shell_vars("${TARN_NONEXISTENT_VAR}");
-        assert_eq!(result, "");
+    fn expand_missing_shell_variable_is_reported_and_kept() {
+        let result = expand_shell_vars("x-${TARN_NONEXISTENT_VAR}-y");
+        assert_eq!(result.value, "x-${TARN_NONEXISTENT_VAR}-y");
+        assert_eq!(result.missing, vec!["TARN_NONEXISTENT_VAR"]);
     }
 
     #[test]
-    fn resolve_multiple_shell_variables() {
+    fn expand_multiple_shell_variables() {
         std::env::set_var("TARN_TEST_A", "alpha");
         std::env::set_var("TARN_TEST_B", "beta");
-        let result = resolve_shell_vars("${TARN_TEST_A} and ${TARN_TEST_B}");
-        assert_eq!(result, "alpha and beta");
+        let result = expand_shell_vars("${TARN_TEST_A} and ${TARN_TEST_B}");
+        assert_eq!(result.value, "alpha and beta");
         std::env::remove_var("TARN_TEST_A");
         std::env::remove_var("TARN_TEST_B");
     }
 
     #[test]
+    fn expand_default_applies_when_unset_or_empty() {
+        std::env::set_var("TARN_TEST_EMPTY_DEFAULT", "");
+        std::env::set_var("TARN_TEST_SET_DEFAULT", "real");
+        let result = expand_shell_vars(
+            "${TARN_TEST_UNSET_DEFAULT:-http://localhost:3000}|${TARN_TEST_EMPTY_DEFAULT:-fallback}|${TARN_TEST_SET_DEFAULT:-fallback}|${TARN_TEST_UNSET_DEFAULT:-}",
+        );
+        assert_eq!(result.value, "http://localhost:3000|fallback|real|");
+        assert!(result.missing.is_empty());
+        std::env::remove_var("TARN_TEST_EMPTY_DEFAULT");
+        std::env::remove_var("TARN_TEST_SET_DEFAULT");
+    }
+
+    #[test]
+    fn expand_does_not_rescan_substituted_text() {
+        // The old implementation re-searched the whole string after each
+        // substitution, so a value containing `${...}` was expanded again
+        // (and `${SELF}` pointing at itself never terminated).
+        std::env::set_var("TARN_TEST_NESTED", "${TARN_TEST_NESTED}");
+        let result = expand_shell_vars("${TARN_TEST_NESTED}");
+        assert_eq!(result.value, "${TARN_TEST_NESTED}");
+        assert!(result.missing.is_empty());
+        std::env::remove_var("TARN_TEST_NESTED");
+    }
+
+    #[test]
+    fn expand_leaves_unterminated_placeholder() {
+        let result = expand_shell_vars("price ${ unterminated");
+        assert_eq!(result.value, "price ${ unterminated");
+        assert!(result.missing.is_empty());
+    }
+
+    #[test]
     fn no_shell_vars_unchanged() {
-        let result = resolve_shell_vars("no variables here");
-        assert_eq!(result, "no variables here");
+        let result = expand_shell_vars("no variables here");
+        assert_eq!(result.value, "no variables here");
+    }
+
+    #[test]
+    fn unset_shell_var_in_env_file_is_an_error() {
+        let dir = TempDir::new().unwrap();
+        setup_env_files(
+            &dir,
+            &[("tarn.env.yaml", "token: \"${TARN_TEST_UNSET_TOKEN}\"\n")],
+        );
+        let err = resolve_env(&HashMap::new(), None, &[], dir.path()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("env key 'token'"), "{message}");
+        assert!(message.contains("tarn.env.yaml"), "{message}");
+        assert!(message.contains("${TARN_TEST_UNSET_TOKEN}"), "{message}");
+        assert!(message.contains("--var token=VALUE"), "{message}");
+    }
+
+    #[test]
+    fn cli_var_overrides_key_with_unset_shell_var() {
+        let dir = TempDir::new().unwrap();
+        setup_env_files(
+            &dir,
+            &[("tarn.env.yaml", "token: \"${TARN_TEST_UNSET_TOKEN2}\"\n")],
+        );
+        let env = resolve_env(
+            &HashMap::new(),
+            None,
+            &[("token".into(), "from-cli".into())],
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(env["token"], "from-cli");
+    }
+
+    #[test]
+    fn sources_resolver_keeps_unset_placeholder_text() {
+        let dir = TempDir::new().unwrap();
+        setup_env_files(
+            &dir,
+            &[("tarn.env.yaml", "token: \"${TARN_TEST_UNSET_TOKEN3}\"\n")],
+        );
+        let env = resolve_env_with_sources(
+            &HashMap::new(),
+            None,
+            &[],
+            dir.path(),
+            "tarn.env.yaml",
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(env["token"].value, "${TARN_TEST_UNSET_TOKEN3}");
+    }
+
+    // --- Named environments ---
+
+    #[test]
+    fn unknown_env_name_is_an_error_listing_known_ones() {
+        let dir = TempDir::new().unwrap();
+        setup_env_files(
+            &dir,
+            &[
+                ("tarn.env.yaml", "base_url: http://default\n"),
+                ("tarn.env.staging.yaml", "base_url: http://staging\n"),
+                ("tarn.env.local.yaml", "token: t\n"),
+            ],
+        );
+        let mut profiles = HashMap::new();
+        profiles.insert("prod".to_string(), NamedEnvironmentConfig::default());
+        let err = resolve_env_with_profiles(
+            &HashMap::new(),
+            Some("stagin"),
+            &[],
+            dir.path(),
+            "tarn.env.yaml",
+            &profiles,
+        )
+        .unwrap_err();
+        let message = err.to_string();
+        assert!(
+            message.contains("unknown environment 'stagin'"),
+            "{message}"
+        );
+        assert!(message.contains("tarn.env.stagin.yaml"), "{message}");
+        assert!(
+            message.contains("Known environments: prod, staging."),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn env_name_backed_only_by_profile_is_accepted() {
+        let dir = TempDir::new().unwrap();
+        let mut profile = NamedEnvironmentConfig::default();
+        profile
+            .vars
+            .insert("base_url".to_string(), "http://profile".to_string());
+        let profiles = HashMap::from([("ci".to_string(), profile)]);
+        let env = resolve_env_with_profiles(
+            &HashMap::new(),
+            Some("ci"),
+            &[],
+            dir.path(),
+            "tarn.env.yaml",
+            &profiles,
+        )
+        .unwrap();
+        assert_eq!(env["base_url"], "http://profile");
+    }
+
+    #[test]
+    fn known_environments_reads_files_and_profiles() {
+        let dir = TempDir::new().unwrap();
+        setup_env_files(
+            &dir,
+            &[
+                ("tarn.env.yaml", ""),
+                ("tarn.env.dev.yaml", ""),
+                ("tarn.env.local.yaml", ""),
+                ("tarn.env.a.b.yaml", ""),
+                ("other.env.qa.yaml", ""),
+            ],
+        );
+        let profiles = HashMap::from([("prod".to_string(), NamedEnvironmentConfig::default())]);
+        assert_eq!(
+            known_environments(dir.path(), "tarn.env.yaml", &profiles),
+            vec!["dev", "prod"]
+        );
+        assert!(known_environments(dir.path(), "missing.yaml", &HashMap::new()).is_empty());
     }
 
     // --- Env file parsing ---
@@ -916,11 +1192,13 @@ mod tests {
     }
 
     #[test]
-    fn missing_named_env_file_is_ok() {
+    fn missing_named_env_file_is_an_error() {
         let dir = TempDir::new().unwrap();
-        // No tarn.env.staging.yaml exists
-        let env = resolve_env(&HashMap::new(), Some("staging"), &[], dir.path()).unwrap();
-        assert!(env.is_empty());
+        // No tarn.env.staging.yaml and no profile: a typo in --env used
+        // to run silently against the default environment.
+        let err = resolve_env(&HashMap::new(), Some("staging"), &[], dir.path()).unwrap_err();
+        assert!(err.to_string().contains("unknown environment 'staging'"));
+        assert!(err.to_string().contains("Known environments: none."));
     }
 
     #[test]
