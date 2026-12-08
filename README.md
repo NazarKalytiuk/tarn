@@ -1062,7 +1062,7 @@ tarn completions <SHELL>           Generate shell completions
 | `--only-failed` | Show only failed tests and steps (summary counts stay accurate). `--only-fails` is accepted as an alias. |
 | `--no-progress` | Disable streaming progress output; print the final report in one batch |
 | `--ndjson` | Stream machine-readable NDJSON events to stdout (for editor integrations, MCP, structured CI) |
-| `--dry-run` | Show interpolated requests without sending |
+| `--dry-run` | Print each interpolated request (method, URL, headers, body; secrets redacted) without sending anything. `delay:` and polling are skipped, `{{ capture.* }}` stays as a placeholder (captures need real responses), and a missing env key still fails the step. |
 | `-w, --watch` | Re-run on file changes |
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
 | `-j, --jobs <N>` | Number of parallel workers (default: CPU count) |
