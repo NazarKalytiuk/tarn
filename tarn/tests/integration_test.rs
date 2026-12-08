@@ -8514,3 +8514,197 @@ fn scaffold_is_deterministic_across_runs() {
     };
     assert_eq!(run_once(), run_once());
 }
+
+// ---- tarn bench ----
+
+fn bench_json(args: &[&str]) -> (i32, serde_json::Value) {
+    let output = tarn().arg("bench").args(args).output().unwrap();
+    let code = output.status.code().unwrap_or(-1);
+    let json = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| {
+        panic!(
+            "bench did not print JSON ({e}); stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (code, json)
+}
+
+// Issue #9: bench ignored `status: { in: [...] }` (and every non-exact
+// matcher) and reported 0 failures for responses outside the set.
+#[test]
+fn bench_counts_non_exact_status_mismatches_as_failures() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "bench-status.tarn.yaml",
+        &format!(
+            r#"
+name: bench status forms
+steps:
+  - name: in-set
+    request: {{ method: GET, url: "{base}/health" }}
+    assert: {{ status: {{ in: [201, 202] }} }}
+  - name: range
+    request: {{ method: GET, url: "{base}/health" }}
+    assert: {{ status: {{ gte: 300, lt: 400 }} }}
+  - name: shorthand
+    request: {{ method: GET, url: "{base}/health" }}
+    assert: {{ status: "4xx" }}
+  - name: body
+    request: {{ method: GET, url: "{base}/health" }}
+    assert:
+      status: 200
+      body: {{ "$.status": "down" }}
+"#,
+            base = server.base_url()
+        ),
+    );
+
+    for step in ["0", "1", "2", "3"] {
+        let (code, json) = bench_json(&[
+            &file, "--step", step, "-n", "4", "-c", "2", "--format", "json",
+        ]);
+        assert_eq!(code, 1, "step {step} must fail the bench");
+        assert_eq!(json["failed"], 4, "step {step}: {json}");
+        assert_eq!(json["successful"], 0, "step {step}: {json}");
+        assert_eq!(json["error_rate"], 100.0, "step {step}: {json}");
+    }
+}
+
+#[test]
+fn bench_error_rate_gate_trips_on_status_set_mismatch() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "bench-gate.tarn.yaml",
+        &format!(
+            r#"
+name: gate
+steps:
+  - name: in-set
+    request: {{ method: GET, url: "{}/health" }}
+    assert: {{ status: {{ in: [201] }} }}
+"#,
+            server.base_url()
+        ),
+    );
+    let (code, json) = bench_json(&[
+        &file,
+        "-n",
+        "3",
+        "-c",
+        "1",
+        "--format",
+        "json",
+        "--fail-above-error-rate",
+        "10",
+    ]);
+    assert_eq!(code, 1);
+    assert_eq!(json["passed_gates"], false, "{json}");
+}
+
+#[test]
+fn bench_runs_setup_and_uses_its_captures_then_teardown() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "bench-setup.tarn.yaml",
+        &format!(
+            r#"
+name: bench with setup
+setup:
+  - name: login
+    request:
+      method: POST
+      url: "{base}/auth/login"
+      body: {{ email: "admin@example.com", password: "password123" }}
+    capture:
+      token: "$.token"
+teardown:
+  - name: cleanup
+    request: {{ method: POST, url: "{base}/test/cleanup" }}
+    assert: {{ status: 200 }}
+tests:
+  users:
+    steps:
+      - name: health
+        request: {{ method: GET, url: "{base}/health" }}
+      - name: list users
+        request:
+          method: GET
+          url: "{base}/users"
+          headers: {{ Authorization: "Bearer {{{{ capture.token }}}}" }}
+        assert:
+          status: 200
+          body: {{ "$.meta.page": 1 }}
+"#,
+            base = server.base_url()
+        ),
+    );
+    let (code, json) = bench_json(&[
+        &file,
+        "--test",
+        "users",
+        "--step",
+        "list users",
+        "-n",
+        "6",
+        "-c",
+        "3",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(code, 0, "{json}");
+    assert_eq!(json["successful"], 6, "{json}");
+    assert_eq!(json["step_name"], "list users");
+    assert!(json.get("teardown_errors").is_none(), "{json}");
+}
+
+#[test]
+fn bench_refuses_unresolvable_capture_instead_of_sending_it() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "bench-unresolved.tarn.yaml",
+        &format!(
+            r#"
+name: unresolved
+steps:
+  - name: needs a capture from an earlier step
+    request:
+      method: GET
+      url: "{}/users/{{{{ capture.user_id }}}}"
+"#,
+            server.base_url()
+        ),
+    );
+    let output = tarn().args(["bench", &file, "-n", "2"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("capture.user_id"), "{stderr}");
+    assert!(stderr.contains("setup"), "{stderr}");
+}
+
+#[test]
+fn bench_rejects_zero_concurrency_and_bad_ramp_up() {
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "bench-args.tarn.yaml",
+        "name: x\nsteps:\n  - name: s\n    request: { method: GET, url: \"http://127.0.0.1:9/\" }\n",
+    );
+    for args in [
+        vec!["-c", "0"],
+        vec!["-n", "0"],
+        vec!["--ramp-up", "1h"],
+        vec!["--format", "xml"],
+    ] {
+        let output = tarn().arg("bench").arg(&file).args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}

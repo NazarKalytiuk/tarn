@@ -334,91 +334,13 @@ enum Commands {
     /// Initialize a new Tarn project
     Init,
 
-    /// Benchmark a test step with concurrent requests
-    Bench {
-        /// Test file to benchmark
-        path: String,
-
-        /// Total number of requests
-        #[arg(short = 'n', long, default_value = "100")]
-        requests: u64,
-
-        /// Number of concurrent workers
-        #[arg(short, long, default_value = "10")]
-        concurrency: u64,
-
-        /// Step index to benchmark (0-based)
-        #[arg(long, default_value = "0")]
-        step: usize,
-
-        /// Ramp-up duration (e.g., "5s", "500ms")
-        #[arg(long)]
-        ramp_up: Option<String>,
-
-        /// Override environment variables
-        #[arg(long = "var", value_name = "KEY=VALUE")]
-        vars: Vec<String>,
-
-        /// Environment name
-        #[arg(long = "env")]
-        env_name: Option<String>,
-
-        /// Output format: human, json
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Additional benchmark exports: json=PATH or csv=PATH
-        #[arg(long, value_delimiter = ',')]
-        export: Vec<String>,
-
-        /// Fail if throughput drops below this requests/second threshold
-        #[arg(long = "fail-under-rps")]
-        fail_under_rps: Option<f64>,
-
-        /// Fail if the benchmark error rate rises above this percentage
-        #[arg(long = "fail-above-error-rate")]
-        fail_above_error_rate: Option<f64>,
-
-        /// Fail if p95 latency rises above this many milliseconds
-        #[arg(long = "fail-above-p95-ms")]
-        fail_above_p95_ms: Option<u64>,
-
-        /// Fail if p99 latency rises above this many milliseconds
-        #[arg(long = "fail-above-p99-ms")]
-        fail_above_p99_ms: Option<u64>,
-
-        /// Explicit proxy URL for HTTP/HTTPS requests
-        #[arg(long)]
-        proxy: Option<String>,
-
-        /// Hosts that should bypass the configured proxy
-        #[arg(long = "no-proxy")]
-        no_proxy: Option<String>,
-
-        /// Additional PEM CA bundle to trust
-        #[arg(long)]
-        cacert: Option<String>,
-
-        /// Client certificate PEM file
-        #[arg(long)]
-        cert: Option<String>,
-
-        /// Client private key PEM file
-        #[arg(long)]
-        key: Option<String>,
-
-        /// Disable TLS certificate and hostname verification
-        #[arg(long)]
-        insecure: bool,
-
-        /// Force HTTP/1.1
-        #[arg(long = "http1.1", conflicts_with = "http2")]
-        http1_1: bool,
-
-        /// Force HTTP/2
-        #[arg(long, conflicts_with = "http1_1")]
-        http2: bool,
-    },
+    /// Benchmark a test step with concurrent requests.
+    ///
+    /// Runs the file's `setup:` once (so the step can use captures such as
+    /// an auth token), sends the step N times, checks every response
+    /// against the step's `assert:` block, then runs `teardown:`. A step
+    /// without `assert.status` counts 4xx/5xx responses as failures.
+    Bench(BenchArgs),
 
     /// Update tarn to the latest version
     Update {
@@ -1008,54 +930,7 @@ fn main() {
             agent,
             allow_exec,
         ),
-        Commands::Bench {
-            path,
-            requests,
-            concurrency,
-            step,
-            ramp_up,
-            vars,
-            env_name,
-            format,
-            export,
-            fail_under_rps,
-            fail_above_error_rate,
-            fail_above_p95_ms,
-            fail_above_p99_ms,
-            proxy,
-            no_proxy,
-            cacert,
-            cert,
-            key,
-            insecure,
-            http1_1,
-            http2,
-        } => bench_command(
-            &path,
-            requests,
-            concurrency,
-            step,
-            ramp_up.as_deref(),
-            &vars,
-            env_name.as_deref(),
-            &format,
-            &export,
-            bench::BenchThresholds {
-                min_throughput_rps: fail_under_rps,
-                max_error_rate: fail_above_error_rate,
-                max_p95_ms: fail_above_p95_ms,
-                max_p99_ms: fail_above_p99_ms,
-            },
-            &HttpTransportConfig {
-                proxy,
-                no_proxy,
-                cacert,
-                cert,
-                key,
-                insecure,
-                http_version: cli_http_version(http1_1, http2),
-            },
-        ),
+        Commands::Bench(args) => bench_command(&args),
         Commands::Validate {
             path,
             format,
@@ -3300,7 +3175,7 @@ fn format_name(format: OutputFormat) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum BenchOutputFormat {
     Human,
     Json,
@@ -3660,29 +3535,139 @@ fn emit_parallel_opt_in_warning<W: std::io::Write>(writer: &mut W, opt_in: Optio
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-fn bench_command(
-    path: &str,
+/// HTTP transport flags shared by the commands that send requests.
+#[derive(clap::Args, Debug, Clone, Default)]
+struct TransportArgs {
+    /// Explicit proxy URL for HTTP/HTTPS requests
+    #[arg(long)]
+    proxy: Option<String>,
+
+    /// Hosts that should bypass the configured proxy
+    #[arg(long = "no-proxy")]
+    no_proxy: Option<String>,
+
+    /// Additional PEM CA bundle to trust
+    #[arg(long)]
+    cacert: Option<String>,
+
+    /// Client certificate PEM file
+    #[arg(long)]
+    cert: Option<String>,
+
+    /// Client private key PEM file
+    #[arg(long)]
+    key: Option<String>,
+
+    /// Disable TLS certificate and hostname verification
+    #[arg(long)]
+    insecure: bool,
+
+    /// Force HTTP/1.1
+    #[arg(long = "http1.1", conflicts_with = "http2")]
+    http1_1: bool,
+
+    /// Force HTTP/2
+    #[arg(long, conflicts_with = "http1_1")]
+    http2: bool,
+}
+
+impl TransportArgs {
+    fn to_config(&self) -> HttpTransportConfig {
+        HttpTransportConfig {
+            proxy: self.proxy.clone(),
+            no_proxy: self.no_proxy.clone(),
+            cacert: self.cacert.clone(),
+            cert: self.cert.clone(),
+            key: self.key.clone(),
+            insecure: self.insecure,
+            http_version: cli_http_version(self.http1_1, self.http2),
+        }
+    }
+}
+
+#[derive(clap::Args, Debug)]
+struct BenchArgs {
+    /// Test file to benchmark
+    path: String,
+
+    /// Total number of requests
+    #[arg(short = 'n', long, default_value = "100", value_parser = clap::value_parser!(u64).range(1..))]
     requests: u64,
+
+    /// Number of concurrent workers
+    #[arg(short, long, default_value = "10", value_parser = clap::value_parser!(u64).range(1..))]
     concurrency: u64,
-    step_index: usize,
-    ramp_up: Option<&str>,
-    vars: &[String],
-    env_name: Option<&str>,
-    format: &str,
-    export_specs: &[String],
-    thresholds: bench::BenchThresholds,
-    cli_http_transport: &HttpTransportConfig,
-) -> i32 {
-    let cli_vars = match env::parse_cli_vars(vars) {
+
+    /// Named test that contains the step. Default: the file's flat
+    /// `steps:`, or its first named test
+    #[arg(long, value_name = "NAME")]
+    test: Option<String>,
+
+    /// Step to benchmark: 0-based index or exact step name
+    #[arg(long, default_value = "0", value_name = "INDEX|NAME")]
+    step: bench::StepRef,
+
+    /// Ramp-up duration (e.g. "5s", "1.5s", "500ms")
+    #[arg(long, value_parser = parse_ramp_up)]
+    ramp_up: Option<std::time::Duration>,
+
+    /// Override environment variables
+    #[arg(long = "var", value_name = "KEY=VALUE")]
+    vars: Vec<String>,
+
+    /// Environment name
+    #[arg(long = "env")]
+    env_name: Option<String>,
+
+    /// Output format
+    #[arg(long, value_enum, default_value_t = BenchOutputFormat::Human)]
+    format: BenchOutputFormat,
+
+    /// Additional benchmark exports: json=PATH, csv=PATH or human=PATH
+    #[arg(long, value_delimiter = ',')]
+    export: Vec<String>,
+
+    /// Fail if throughput drops below this requests/second threshold
+    #[arg(long = "fail-under-rps")]
+    fail_under_rps: Option<f64>,
+
+    /// Fail if the benchmark error rate rises above this percentage
+    #[arg(long = "fail-above-error-rate")]
+    fail_above_error_rate: Option<f64>,
+
+    /// Fail if p95 latency rises above this many milliseconds
+    #[arg(long = "fail-above-p95-ms")]
+    fail_above_p95_ms: Option<u64>,
+
+    /// Fail if p99 latency rises above this many milliseconds
+    #[arg(long = "fail-above-p99-ms")]
+    fail_above_p99_ms: Option<u64>,
+
+    #[command(flatten)]
+    transport: TransportArgs,
+}
+
+fn parse_ramp_up(spec: &str) -> Result<std::time::Duration, String> {
+    tarn::duration::parse_duration_ms(spec).map(std::time::Duration::from_millis)
+}
+
+fn bench_command(args: &BenchArgs) -> i32 {
+    let cli_vars = match env::parse_cli_vars(&args.vars) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("Error: {}", e);
             return e.exit_code();
         }
     };
+    let export_targets = match parse_bench_output_targets(&args.export) {
+        Ok(targets) => targets,
+        Err(error) => {
+            eprintln!("Error: {}", error);
+            return 2;
+        }
+    };
 
-    let file_path = Path::new(path);
+    let file_path = Path::new(&args.path);
     let mut test_file = match parser::parse_file(file_path) {
         Ok(tf) => tf,
         Err(e) => {
@@ -3698,55 +3683,49 @@ fn bench_command(
         }
     };
     apply_project_defaults(&mut test_file, &project.config);
-    let http_transport = resolve_http_transport_config(&project.config, cli_http_transport);
+    let http_transport =
+        resolve_http_transport_config(&project.config, &args.transport.to_config());
 
-    let resolved_env = match resolve_env_for_file(&test_file, file_path, env_name, &cli_vars) {
-        Ok(e) => e,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            return e.exit_code();
-        }
-    };
-
-    let ramp_up_duration = ramp_up.and_then(|s| {
-        let s = s.trim();
-        if let Some(ms) = s.strip_suffix("ms") {
-            ms.parse::<u64>().ok().map(std::time::Duration::from_millis)
-        } else if let Some(secs) = s.strip_suffix('s') {
-            secs.parse::<u64>().ok().map(std::time::Duration::from_secs)
-        } else {
-            s.parse::<u64>().ok().map(std::time::Duration::from_millis)
-        }
-    });
+    let resolved_env =
+        match resolve_env_for_file(&test_file, file_path, args.env_name.as_deref(), &cli_vars) {
+            Ok(e) => e,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                return e.exit_code();
+            }
+        };
 
     let opts = bench::BenchOptions {
-        requests,
-        concurrency,
-        ramp_up: ramp_up_duration,
-        thresholds,
+        requests: args.requests,
+        concurrency: args.concurrency,
+        ramp_up: args.ramp_up,
+        thresholds: bench::BenchThresholds {
+            min_throughput_rps: args.fail_under_rps,
+            max_error_rate: args.fail_above_error_rate,
+            max_p95_ms: args.fail_above_p95_ms,
+            max_p99_ms: args.fail_above_p99_ms,
+        },
     };
-    let export_targets = match parse_bench_output_targets(export_specs) {
-        Ok(targets) => targets,
-        Err(error) => {
-            eprintln!("Error: {}", error);
-            return 2;
-        }
+    let run_opts = runner::RunOptions {
+        http: http_transport,
+        allow_exec: project.config.allow_exec,
+        ..runner::RunOptions::default()
+    };
+    let target = bench::BenchTarget {
+        test: args.test.clone(),
+        step: args.step.clone(),
     };
 
     match bench::run_bench(
         &test_file,
-        step_index,
+        &args.path,
+        &target,
         &resolved_env,
         &opts,
-        &http_transport,
+        &run_opts,
     ) {
         Ok(result) => {
-            let output = match format {
-                "json" => bench::render_json(&result),
-                "csv" => bench::render_csv(&result),
-                _ => bench::render_human(&result),
-            };
-            print!("{}", output);
+            print!("{}", render_bench(&result, args.format));
             if let Err(error) = emit_bench_outputs(&result, &export_targets) {
                 eprintln!("Error: {}", error);
                 return 3;
@@ -3764,6 +3743,14 @@ fn bench_command(
     }
 }
 
+fn render_bench(result: &bench::BenchResult, format: BenchOutputFormat) -> String {
+    match format {
+        BenchOutputFormat::Human => bench::render_human(result),
+        BenchOutputFormat::Json => bench::render_json(result),
+        BenchOutputFormat::Csv => bench::render_csv(result),
+    }
+}
+
 fn parse_bench_output_targets(specs: &[String]) -> Result<Vec<BenchOutputTarget>, String> {
     specs
         .iter()
@@ -3776,11 +3763,7 @@ fn emit_bench_outputs(
     targets: &[BenchOutputTarget],
 ) -> Result<(), String> {
     for target in targets {
-        let output = match target.format {
-            BenchOutputFormat::Human => bench::render_human(result),
-            BenchOutputFormat::Json => bench::render_json(result),
-            BenchOutputFormat::Csv => bench::render_csv(result),
-        };
+        let output = render_bench(result, target.format);
         write_output_file(&target.path, &output).map_err(|error| {
             format!(
                 "Failed to write bench {} output to {}: {}",

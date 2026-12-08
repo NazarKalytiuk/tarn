@@ -191,6 +191,113 @@ pub fn build_async_client_with_timeout(
         .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
 }
 
+/// Async client honouring a step's redirect and connect-timeout options,
+/// for `tarn bench`. Per-request timeouts are applied on each request.
+pub fn build_async_client_for_request(
+    config: &HttpTransportConfig,
+    options: RequestTransportOptions,
+) -> Result<reqwest::Client, TarnError> {
+    apply_transport_config(reqwest::Client::builder(), config, options, None)?
+        .build()
+        .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
+}
+
+/// A multipart file part read into memory once, so a benchmark can attach
+/// it to every request without re-reading the file.
+#[derive(Debug, Clone)]
+pub struct LoadedFilePart {
+    pub field: String,
+    pub file_name: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
+}
+
+/// Read the files of a multipart body, resolving paths against
+/// `base_dir` and filling in file name and MIME type the same way the
+/// blocking path does (explicit values win, otherwise derived from the
+/// path).
+pub fn load_multipart_files(
+    multipart: &MultipartBody,
+    base_dir: &Path,
+) -> Result<Vec<LoadedFilePart>, TarnError> {
+    multipart
+        .files
+        .iter()
+        .map(|file| {
+            let path = base_dir.join(&file.path);
+            let bytes = fs::read(&path).map_err(|e| {
+                TarnError::Http(format!("Failed to read file '{}': {}", path.display(), e))
+            })?;
+            let file_name = file.filename.clone().unwrap_or_else(|| {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let mime = file.content_type.clone().unwrap_or_else(|| {
+                mime_guess::from_path(&path)
+                    .first_or_octet_stream()
+                    .essence_str()
+                    .to_string()
+            });
+            Ok(LoadedFilePart {
+                field: file.name.clone(),
+                file_name,
+                mime,
+                bytes,
+            })
+        })
+        .collect()
+}
+
+/// Build an async multipart form from text fields and preloaded files.
+pub fn async_multipart_form(
+    multipart: &MultipartBody,
+    files: &[LoadedFilePart],
+) -> Result<reqwest::multipart::Form, TarnError> {
+    let mut form = reqwest::multipart::Form::new();
+    for field in &multipart.fields {
+        form = form.text(field.name.clone(), field.value.clone());
+    }
+    for file in files {
+        let part = reqwest::multipart::Part::bytes(file.bytes.clone())
+            .file_name(file.file_name.clone())
+            .mime_str(&file.mime)
+            .map_err(|e| TarnError::Http(format!("Invalid content type '{}': {}", file.mime, e)))?;
+        form = form.part(file.field.clone(), part);
+    }
+    Ok(form)
+}
+
+/// Turn an async response into an [`HttpResponse`], reading the body.
+pub async fn parse_async_response(
+    response: reqwest::Response,
+    ttfb_ms: u64,
+) -> Result<HttpResponse, TarnError> {
+    let final_url = response.url().to_string();
+    let status = response.status().as_u16();
+    let (headers, raw_headers) = collect_headers(response.headers());
+
+    let body_start = Instant::now();
+    let body_bytes = response
+        .bytes()
+        .await
+        .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
+        .to_vec();
+    let body_read_ms = body_start.elapsed().as_millis() as u64;
+    Ok(build_response(
+        ResponseParts {
+            status,
+            url: final_url,
+            redirect_count: 0,
+            headers,
+            raw_headers,
+            body_bytes,
+        },
+        ttfb_ms,
+        body_read_ms,
+    ))
+}
+
 fn apply_proxy_to_builder<B>(builder: B, config: &HttpTransportConfig) -> Result<B, TarnError>
 where
     B: TransportConfigurable,
@@ -571,39 +678,77 @@ fn parse_response(
 ) -> Result<HttpResponse, TarnError> {
     let final_url = response.url().to_string();
     let status = response.status().as_u16();
-
-    let mut response_headers = HashMap::new();
-    let mut raw_headers = Vec::new();
-    for (name, value) in response.headers() {
-        if let Ok(v) = value.to_str() {
-            let name_str = name.as_str().to_string();
-            let value_str = v.to_string();
-            raw_headers.push((name_str.clone(), value_str.clone()));
-            // HashMap keeps last value for duplicate keys
-            response_headers.insert(name_str, value_str);
-        }
-    }
+    let (headers, raw_headers) = collect_headers(response.headers());
 
     let body_start = Instant::now();
     let body_bytes = response
         .bytes()
-        .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?;
+        .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
+        .to_vec();
     let body_read_ms = body_start.elapsed().as_millis() as u64;
-    let body_bytes = body_bytes.to_vec();
-    let total_ms = ttfb_ms.saturating_add(body_read_ms);
+    Ok(build_response(
+        ResponseParts {
+            status,
+            url: final_url,
+            redirect_count,
+            headers,
+            raw_headers,
+            body_bytes,
+        },
+        ttfb_ms,
+        body_read_ms,
+    ))
+}
 
+type HeaderMaps = (HashMap<String, String>, Vec<(String, String)>);
+
+/// Split response headers into a last-value-wins map and the raw list
+/// that keeps duplicates (e.g. multiple Set-Cookie).
+fn collect_headers(header_map: &reqwest::header::HeaderMap) -> HeaderMaps {
+    let mut headers = HashMap::new();
+    let mut raw_headers = Vec::new();
+    for (name, value) in header_map {
+        if let Ok(v) = value.to_str() {
+            raw_headers.push((name.as_str().to_string(), v.to_string()));
+            headers.insert(name.as_str().to_string(), v.to_string());
+        }
+    }
+    (headers, raw_headers)
+}
+
+/// What a transport hands back before the body is decoded.
+struct ResponseParts {
+    status: u16,
+    url: String,
+    redirect_count: u32,
+    headers: HashMap<String, String>,
+    raw_headers: Vec<(String, String)>,
+    body_bytes: Vec<u8>,
+}
+
+/// Assemble an [`HttpResponse`], decoding the body as JSON when it parses
+/// and as a string otherwise.
+fn build_response(parts: ResponseParts, ttfb_ms: u64, body_read_ms: u64) -> HttpResponse {
+    let ResponseParts {
+        status,
+        url,
+        redirect_count,
+        headers,
+        raw_headers,
+        body_bytes,
+    } = parts;
+    let total_ms = ttfb_ms.saturating_add(body_read_ms);
     let body: serde_json::Value = if body_bytes.is_empty() {
         serde_json::Value::Null
     } else {
         let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
         serde_json::from_str(&body_text).unwrap_or(serde_json::Value::String(body_text))
     };
-
-    Ok(HttpResponse {
+    HttpResponse {
         status,
-        url: final_url,
+        url,
         redirect_count,
-        headers: response_headers,
+        headers,
         raw_headers,
         body_bytes,
         body,
@@ -615,7 +760,7 @@ fn parse_response(
             connect_ms: None,
             tls_ms: None,
         },
-    })
+    }
 }
 
 /// Produce actionable error messages from reqwest errors.

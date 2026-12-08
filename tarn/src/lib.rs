@@ -5,6 +5,7 @@ pub mod capture;
 pub mod command;
 pub mod config;
 pub mod cookie;
+pub mod duration;
 pub mod env;
 pub mod error;
 pub mod faker;

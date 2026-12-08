@@ -1324,10 +1324,19 @@ Reuses your existing test files for benchmarking.
 ```bash
 tarn bench tests/health.tarn.yaml -n 1000 -c 50
 tarn bench tests/health.tarn.yaml -n 500 -c 25 --ramp-up 5s
+tarn bench tests/users.tarn.yaml --test crud --step "List users"   # pick a step by name
 tarn bench tests/health.tarn.yaml --format json     # for CI thresholds
 tarn bench tests/health.tarn.yaml --format csv --export json=reports/bench.json
-tarn bench tests/health.tarn.yaml --fail-under-rps 200 --fail-above-p95-ms 80
+tarn bench tests/health.tarn.yaml --fail-under-rps 200 --fail-above-p95-ms 80 --fail-above-error-rate 1
 ```
+
+How a bench run works:
+
+- The file's `setup:` runs once first, so the benchmarked step can use its captures (an auth token, a created fixture id). `teardown:` runs once at the end; its failures are reported but do not change the numbers.
+- `--step` takes a 0-based index or an exact step name. `--test` picks a named test; without it the file's flat `steps:` are used, or its first named test.
+- The request is built exactly as `tarn run` builds it (`body`, `body_file`, `form`, `multipart`, `graphql`, auth, cookies from setup) and interpolated per request, so `{{ $uuid }}` differs on every request.
+- Every response is checked against the step's whole `assert:` block, with the same matchers as `tarn run` (`status: { in: [...] }`, ranges, `"2xx"`, body, headers). A step without `assert.status` counts 4xx/5xx responses as failures.
+- The step's `timeout`, `connect_timeout`, `follow_redirects` and `max_redirs` apply (default timeout 30 s). `poll:` and `command:` steps cannot be benchmarked; a reference to a capture that only an earlier step of the test produces is rejected before any request is sent.
 
 ```
  TARN BENCH  GET http://localhost:3000/health — 200 requests, 20 concurrent

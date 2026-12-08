@@ -2483,6 +2483,7 @@ dependencies = [
  "indexmap",
  "jsonschema",
  "md5",
+ "mime_guess",
  "mlua",
  "notify",
  "predicates",
