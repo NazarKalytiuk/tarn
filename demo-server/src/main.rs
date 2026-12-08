@@ -197,6 +197,22 @@ async fn issue_cookies() -> impl IntoResponse {
     )
 }
 
+/// Login-style redirect: sets the session cookie on a `302` and sends
+/// the client to `/cookies/check`, like a form login that redirects to
+/// a dashboard.
+async fn login_redirect() -> impl IntoResponse {
+    let mut headers = HeaderMap::new();
+    headers.append(
+        SET_COOKIE,
+        HeaderValue::from_static("session=from-redirect; Path=/; HttpOnly"),
+    );
+    headers.insert(
+        axum::http::header::LOCATION,
+        HeaderValue::from_static("/cookies/check"),
+    );
+    (StatusCode::FOUND, headers)
+}
+
 fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     let cookie_header = headers.get("cookie")?.to_str().ok()?;
     cookie_header.split(';').map(str::trim).find_map(|part| {
@@ -547,6 +563,7 @@ pub fn create_app() -> Router {
         .route("/large", get(large_response))
         .route("/slow", get(slow_response))
         .route("/cookies/set", get(issue_cookies))
+        .route("/cookies/login-redirect", post(login_redirect))
         .route("/cookies/check", get(check_cookies))
         .route("/cookies/area/check", get(check_area_cookies))
         .route("/form-echo", post(echo_form))

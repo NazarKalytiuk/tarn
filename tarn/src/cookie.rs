@@ -309,17 +309,28 @@ fn parse_set_cookie(header: &str) -> Option<ParsedCookie> {
     Some(parsed)
 }
 
+/// Parse a cookie `Expires` date. The formats carry no numeric offset
+/// (`GMT` is literal text), so they are parsed as naive date-times and
+/// read as UTC. Covers RFC 1123 (`Sun, 06 Nov 1994 08:49:37 GMT`), the
+/// Netscape form with a two- or four-digit year
+/// (`Sunday, 06-Nov-94 08:49:37 GMT`, `Sun, 06-Nov-1994 ...`) and
+/// asctime (`Sun Nov  6 08:49:37 1994`).
 fn parse_cookie_datetime(value: &str) -> Option<DateTime<Utc>> {
-    const FORMATS: [&str; 3] = [
+    // Two-digit-year forms are tried before four-digit ones: `%Y` would
+    // read `94` as the year 94.
+    const FORMATS: [&str; 6] = [
         "%a, %d %b %Y %H:%M:%S GMT",
         "%A, %d-%b-%y %H:%M:%S GMT",
+        "%a, %d-%b-%y %H:%M:%S GMT",
+        "%A, %d-%b-%Y %H:%M:%S GMT",
+        "%a, %d-%b-%Y %H:%M:%S GMT",
         "%a %b %e %H:%M:%S %Y",
     ];
-
+    let value = value.trim();
     FORMATS.iter().find_map(|format| {
-        chrono::DateTime::parse_from_str(value, format)
+        chrono::NaiveDateTime::parse_from_str(value, format)
             .ok()
-            .map(|dt| dt.with_timezone(&Utc))
+            .map(|naive| naive.and_utc())
     })
 }
 
@@ -409,6 +420,62 @@ fn path_matches(request_path: &str, cookie_path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_every_cookie_date_format_as_utc() {
+        let expected = chrono::NaiveDate::from_ymd_opt(1994, 11, 6)
+            .unwrap()
+            .and_hms_opt(8, 49, 37)
+            .unwrap()
+            .and_utc();
+        for value in [
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun, 06-Nov-1994 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+            " Sun, 06 Nov 1994 08:49:37 GMT ",
+        ] {
+            assert_eq!(parse_cookie_datetime(value), Some(expected), "{value:?}");
+        }
+        assert_eq!(parse_cookie_datetime("not a date"), None);
+    }
+
+    #[test]
+    fn expires_in_the_past_deletes_the_cookie() {
+        let mut jar = CookieJar::new();
+        jar.capture_from_response(
+            "https://api.example.com/login",
+            &[("set-cookie".into(), "session=abc; Path=/".into())],
+        );
+        assert_eq!(
+            jar.cookie_header("https://api.example.com/me").as_deref(),
+            Some("session=abc")
+        );
+        jar.capture_from_response(
+            "https://api.example.com/logout",
+            &[(
+                "set-cookie".into(),
+                "session=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT".into(),
+            )],
+        );
+        assert_eq!(jar.cookie_header("https://api.example.com/me"), None);
+    }
+
+    #[test]
+    fn expires_in_the_future_keeps_the_cookie_with_its_deadline() {
+        let mut jar = CookieJar::new();
+        jar.capture_from_response(
+            "https://api.example.com/login",
+            &[(
+                "set-cookie".into(),
+                "session=abc; Expires=Fri, 01 Jan 2100 00:00:00 GMT".into(),
+            )],
+        );
+        assert_eq!(
+            jar.cookies()[0].expiry.unwrap().format("%Y").to_string(),
+            "2100"
+        );
+    }
 
     #[test]
     fn empty_jar() {

@@ -58,89 +58,30 @@ impl HttpClient {
 
         Ok(Self {
             config: config.clone(),
-            inner: build_blocking_client(config, RequestTransportOptions::default(), None)?,
+            inner: build_blocking_client(config, None)?,
         })
     }
 
-    fn request(
-        &self,
-        method: &str,
-        url: &str,
-        options: RequestTransportOptions,
-    ) -> Result<(reqwest::blocking::RequestBuilder, Arc<AtomicU32>), TarnError> {
-        let request_client = self.client_for_request_options(options)?;
-        let builder = request_client
-            .client
-            .request(parse_http_method(method)?, url);
-
-        Ok((
-            apply_http_version(builder, self.config.http_version),
-            request_client.redirect_count,
-        ))
-    }
-
-    fn multipart_request(
-        &self,
-        method: &str,
-        url: &str,
-        options: RequestTransportOptions,
-    ) -> Result<(reqwest::blocking::RequestBuilder, Arc<AtomicU32>), TarnError> {
-        let request_client = self.client_for_request_options(options)?;
-        let builder = request_client
-            .client
-            .request(parse_http_method(method)?, url);
-
-        Ok((
-            apply_http_version(builder, self.config.http_version),
-            request_client.redirect_count,
-        ))
-    }
-
-    fn client_for_request_options(
+    /// Client for one request. Redirects are followed by [`send`] and
+    /// the total timeout is set per request, so the shared client serves
+    /// every request except one with its own `connect_timeout`, which
+    /// reqwest only supports per client.
+    fn client_for(
         &self,
         options: RequestTransportOptions,
-    ) -> Result<RequestClient, TarnError> {
-        let redirect_count = Arc::new(AtomicU32::new(0));
-
-        // Reuse the existing client only when redirects are disabled at the request
-        // level and no client-level transport rebuild is required. Otherwise we
-        // need a per-request client so redirect_count stays accurate.
-        if can_reuse_client_for_request_options(options) {
-            return Ok(RequestClient {
-                client: self.inner.clone(),
-                redirect_count,
-            });
+    ) -> Result<reqwest::blocking::Client, TarnError> {
+        match options.connect_timeout_ms {
+            None => Ok(self.inner.clone()),
+            Some(ms) => build_blocking_client(&self.config, Some(ms)),
         }
-
-        Ok(RequestClient {
-            client: build_blocking_client(&self.config, options, Some(redirect_count.clone()))?,
-            redirect_count,
-        })
     }
-}
-
-struct RequestClient {
-    client: reqwest::blocking::Client,
-    redirect_count: Arc<AtomicU32>,
-}
-
-fn can_reuse_client_for_request_options(options: RequestTransportOptions) -> bool {
-    options.follow_redirects.is_none()
-        && options.connect_timeout_ms.is_none()
-        && options.max_redirs.is_none()
-        && options.timeout_ms.is_none()
 }
 
 fn shared_client() -> Result<&'static reqwest::blocking::Client, TarnError> {
     static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
     CLIENT
         .get_or_init(|| {
-            build_blocking_client(
-                &HttpTransportConfig::default(),
-                RequestTransportOptions::default(),
-                None,
-            )
-            .map_err(|e| e.to_string())
+            build_blocking_client(&HttpTransportConfig::default(), None).map_err(|e| e.to_string())
         })
         .as_ref()
         .map_err(|e| TarnError::Http(e.clone()))
@@ -151,19 +92,20 @@ fn parse_http_method(method: &str) -> Result<reqwest::Method, TarnError> {
         .map_err(|e| TarnError::Http(format!("Invalid HTTP method '{}': {}", method, e)))
 }
 
+/// Blocking client with redirects disabled: [`send`] follows them itself
+/// so every hop's cookies reach the jar.
 fn build_blocking_client(
     config: &HttpTransportConfig,
-    options: RequestTransportOptions,
-    redirect_count: Option<Arc<AtomicU32>>,
+    connect_timeout_ms: Option<u64>,
 ) -> Result<reqwest::blocking::Client, TarnError> {
-    apply_transport_config(
-        reqwest::blocking::Client::builder(),
-        config,
-        options,
-        redirect_count,
-    )?
-    .build()
-    .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
+    let options = RequestTransportOptions {
+        connect_timeout_ms,
+        follow_redirects: Some(false),
+        ..RequestTransportOptions::default()
+    };
+    apply_transport_config(reqwest::blocking::Client::builder(), config, options, None)?
+        .build()
+        .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
 }
 
 pub fn build_async_client(config: &HttpTransportConfig) -> Result<reqwest::Client, TarnError> {
@@ -533,6 +475,203 @@ impl TransportConfigurable for reqwest::ClientBuilder {
     }
 }
 
+/// Body of an outgoing request.
+#[derive(Debug, Clone, Copy)]
+pub enum RequestBody<'a> {
+    Empty,
+    Json(&'a serde_json::Value),
+    /// `application/x-www-form-urlencoded` fields.
+    Form(&'a IndexMap<String, String>),
+    /// `multipart/form-data`; file paths resolve against `base_dir`.
+    Multipart {
+        body: &'a MultipartBody,
+        base_dir: &'a Path,
+    },
+}
+
+/// Cookie jar the redirect loop keeps in step with every hop.
+pub struct CookieSession<'a> {
+    pub jar: &'a mut crate::cookie::CookieJar,
+    /// The request's `Cookie` header came from this jar (the user did
+    /// not set one), so it is recomputed for each redirect target.
+    pub manages_cookie_header: bool,
+}
+
+/// Send a request, following redirects the way browsers do.
+///
+/// Redirects are followed here rather than inside reqwest so that each
+/// intermediate response is visible: its `Set-Cookie` headers go into
+/// `cookies` (a login that answers `302` + `Set-Cookie` keeps its
+/// session), and the next hop is sent with the jar's cookies for its
+/// URL. `301`/`302` turn a `POST` into a `GET` and `303` turns anything
+/// but `HEAD` into a `GET` (dropping the body); `307`/`308` resend the
+/// same method and body. Credentials (`Authorization`, user-set
+/// `Cookie`) are not forwarded to a different origin. More than
+/// `max_redirs` (default 10) redirects is an error.
+pub fn send(
+    client: &HttpClient,
+    method: &str,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: RequestBody<'_>,
+    options: RequestTransportOptions,
+    mut cookies: Option<CookieSession<'_>>,
+) -> Result<HttpResponse, TarnError> {
+    let request_client = client.client_for(options)?;
+    let follow = options.follow_redirects != Some(false);
+    let max_redirs = options.max_redirs.unwrap_or(DEFAULT_MAX_REDIRS);
+
+    let mut method = parse_http_method(method)?;
+    let mut current = reqwest::Url::parse(url)
+        .map_err(|e| TarnError::Http(format!("Invalid URL '{}': {}", url, e)))?;
+    let mut headers = headers.clone();
+    let mut body = body;
+    let mut redirects: u32 = 0;
+    let start = Instant::now();
+
+    loop {
+        let mut builder = request_client.request(method.clone(), current.clone());
+        builder = apply_http_version(builder, client.config.http_version);
+        if let Some(ms) = options.timeout_ms {
+            builder = builder.timeout(std::time::Duration::from_millis(ms));
+        }
+        builder = apply_body(builder, &headers, body)?;
+
+        let response = builder.send().map_err(|e| enhance_http_error(url, &e))?;
+        let status = response.status();
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+
+        let next = match (follow && status.is_redirection(), location) {
+            (true, Some(location)) => current.join(&location).map_err(|e| {
+                TarnError::Http(format!(
+                    "Invalid redirect Location '{}' from {}: {}",
+                    location, current, e
+                ))
+            })?,
+            _ => {
+                let ttfb_ms = start.elapsed().as_millis() as u64;
+                return parse_response(response, ttfb_ms, redirects);
+            }
+        };
+
+        if redirects >= max_redirs {
+            return Err(TarnError::Http(format!(
+                "Too many redirects for {} (more than {}). Check the URL or server configuration.",
+                url, max_redirs
+            )));
+        }
+        redirects += 1;
+
+        if let Some(session) = cookies.as_mut() {
+            let (_, raw_headers) = collect_headers(response.headers());
+            session
+                .jar
+                .capture_from_response(current.as_str(), &raw_headers);
+        }
+
+        let drops_body = match status.as_u16() {
+            301 | 302 => method == reqwest::Method::POST,
+            303 => method != reqwest::Method::HEAD,
+            _ => false,
+        };
+        if drops_body {
+            if method != reqwest::Method::HEAD {
+                method = reqwest::Method::GET;
+            }
+            body = RequestBody::Empty;
+            headers.retain(|name, _| {
+                !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("content-length")
+            });
+        }
+
+        if next.origin() != current.origin() {
+            headers.retain(|name, _| {
+                !name.eq_ignore_ascii_case("authorization")
+                    && !name.eq_ignore_ascii_case("proxy-authorization")
+                    && !name.eq_ignore_ascii_case("cookie")
+            });
+        }
+        if let Some(session) = cookies.as_ref().filter(|s| s.manages_cookie_header) {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case("cookie"));
+            if let Some(cookie) = session.jar.cookie_header(next.as_str()) {
+                headers.insert("Cookie".to_string(), cookie);
+            }
+        }
+
+        // Drain the redirect body so the connection can be reused.
+        let _ = response.bytes();
+        current = next;
+    }
+}
+
+const DEFAULT_MAX_REDIRS: u32 = 10;
+
+fn apply_body(
+    mut builder: reqwest::blocking::RequestBuilder,
+    headers: &HashMap<String, String>,
+    body: RequestBody<'_>,
+) -> Result<reqwest::blocking::RequestBuilder, TarnError> {
+    let is_multipart = matches!(body, RequestBody::Multipart { .. });
+    for (key, value) in headers {
+        // reqwest sets the multipart Content-Type with its boundary.
+        if is_multipart && key.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        builder = builder.header(key, value);
+    }
+    Ok(match body {
+        RequestBody::Empty => builder,
+        RequestBody::Json(value) => builder.json(value),
+        RequestBody::Form(form) => {
+            if !headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("content-type"))
+            {
+                builder = builder.header("Content-Type", "application/x-www-form-urlencoded");
+            }
+            builder.body(encode_form_body(form)?)
+        }
+        RequestBody::Multipart { body, base_dir } => {
+            builder.multipart(blocking_multipart_form(body, base_dir)?)
+        }
+    })
+}
+
+fn blocking_multipart_form(
+    multipart: &MultipartBody,
+    base_dir: &Path,
+) -> Result<reqwest::blocking::multipart::Form, TarnError> {
+    let mut form = reqwest::blocking::multipart::Form::new();
+    for field in &multipart.fields {
+        form = form.text(field.name.clone(), field.value.clone());
+    }
+    for file in &multipart.files {
+        let file_path = base_dir.join(&file.path);
+        let mut part = reqwest::blocking::multipart::Part::file(&file_path).map_err(|e| {
+            TarnError::Http(format!(
+                "Failed to read file '{}': {}",
+                file_path.display(),
+                e
+            ))
+        })?;
+        if let Some(ref ct) = file.content_type {
+            part = part
+                .mime_str(ct)
+                .map_err(|e| TarnError::Http(format!("Invalid content type '{}': {}", ct, e)))?;
+        }
+        if let Some(ref filename) = file.filename {
+            part = part.file_name(filename.clone());
+        }
+        form = form.part(file.name.clone(), part);
+    }
+    Ok(form)
+}
+
 /// Execute an HTTP request and return the response.
 pub fn execute_request(
     client: &HttpClient,
@@ -542,28 +681,8 @@ pub fn execute_request(
     body: Option<&serde_json::Value>,
     options: RequestTransportOptions,
 ) -> Result<HttpResponse, TarnError> {
-    let (mut builder, redirect_count) = client.request(method, url, options)?;
-
-    // Apply timeout
-    if let Some(ms) = options.timeout_ms {
-        builder = builder.timeout(std::time::Duration::from_millis(ms));
-    }
-
-    // Apply headers
-    for (key, value) in headers {
-        builder = builder.header(key, value);
-    }
-
-    // Apply body
-    if let Some(body_value) = body {
-        builder = builder.json(body_value);
-    }
-
-    let start = Instant::now();
-    let response = builder.send().map_err(|e| enhance_http_error(url, &e))?;
-    let ttfb_ms = start.elapsed().as_millis() as u64;
-
-    parse_response(response, ttfb_ms, redirect_count.load(Ordering::Relaxed))
+    let body = body.map_or(RequestBody::Empty, RequestBody::Json);
+    send(client, method, url, headers, body, options, None)
 }
 
 /// Encode a URL-encoded form body.
@@ -581,30 +700,15 @@ pub fn execute_form_request(
     form: &IndexMap<String, String>,
     options: RequestTransportOptions,
 ) -> Result<HttpResponse, TarnError> {
-    let (mut builder, redirect_count) = client.request(method, url, options)?;
-
-    if let Some(ms) = options.timeout_ms {
-        builder = builder.timeout(std::time::Duration::from_millis(ms));
-    }
-
-    for (key, value) in headers {
-        builder = builder.header(key, value);
-    }
-
-    if !headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("content-type"))
-    {
-        builder = builder.header("Content-Type", "application/x-www-form-urlencoded");
-    }
-
-    builder = builder.body(encode_form_body(form)?);
-
-    let start = Instant::now();
-    let response = builder.send().map_err(|e| enhance_http_error(url, &e))?;
-    let ttfb_ms = start.elapsed().as_millis() as u64;
-
-    parse_response(response, ttfb_ms, redirect_count.load(Ordering::Relaxed))
+    send(
+        client,
+        method,
+        url,
+        headers,
+        RequestBody::Form(form),
+        options,
+        None,
+    )
 }
 
 /// Execute an HTTP request with multipart form data.
@@ -617,57 +721,18 @@ pub fn execute_multipart_request(
     options: RequestTransportOptions,
     base_dir: &Path,
 ) -> Result<HttpResponse, TarnError> {
-    let (mut builder, redirect_count) = client.multipart_request(method, url, options)?;
-
-    // Apply timeout
-    if let Some(ms) = options.timeout_ms {
-        builder = builder.timeout(std::time::Duration::from_millis(ms));
-    }
-
-    // Apply headers (except Content-Type — reqwest sets it for multipart)
-    for (key, value) in headers {
-        if !key.eq_ignore_ascii_case("content-type") {
-            builder = builder.header(key, value);
-        }
-    }
-
-    // Build multipart form
-    let mut form = reqwest::blocking::multipart::Form::new();
-
-    for field in &multipart.fields {
-        form = form.text(field.name.clone(), field.value.clone());
-    }
-
-    for file in &multipart.files {
-        let file_path = base_dir.join(&file.path);
-        let mut part = reqwest::blocking::multipart::Part::file(&file_path).map_err(|e| {
-            TarnError::Http(format!(
-                "Failed to read file '{}': {}",
-                file_path.display(),
-                e
-            ))
-        })?;
-
-        if let Some(ref ct) = file.content_type {
-            part = part
-                .mime_str(ct)
-                .map_err(|e| TarnError::Http(format!("Invalid content type '{}': {}", ct, e)))?;
-        }
-
-        if let Some(ref filename) = file.filename {
-            part = part.file_name(filename.clone());
-        }
-
-        form = form.part(file.name.clone(), part);
-    }
-
-    builder = builder.multipart(form);
-
-    let start = Instant::now();
-    let response = builder.send().map_err(|e| enhance_http_error(url, &e))?;
-    let ttfb_ms = start.elapsed().as_millis() as u64;
-
-    parse_response(response, ttfb_ms, redirect_count.load(Ordering::Relaxed))
+    send(
+        client,
+        method,
+        url,
+        headers,
+        RequestBody::Multipart {
+            body: multipart,
+            base_dir,
+        },
+        options,
+        None,
+    )
 }
 
 /// Parse a reqwest response into our HttpResponse.
@@ -839,43 +904,258 @@ mod tests {
         assert!(err.contains("Invalid HTTP method"));
     }
 
+    /// One parsed request seen by [`RedirectServer`].
+    #[derive(Debug, Clone)]
+    struct Seen {
+        method: String,
+        path: String,
+        headers: HashMap<String, String>,
+        body: String,
+    }
+
+    /// Minimal HTTP/1.1 server for redirect tests: answers every
+    /// connection with `handler(request)` and records what it saw.
+    struct RedirectServer {
+        base: String,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<Seen>>>,
+    }
+
+    impl RedirectServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&Seen, &str) -> (u16, Vec<(String, String)>) + Send + 'static,
+        {
+            use std::io::{BufRead, BufReader, Read};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let seen_thread = seen.clone();
+            let base_thread = base.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    let mut parts = line.split_whitespace();
+                    let method = parts.next().unwrap_or_default().to_string();
+                    let path = parts.next().unwrap_or_default().to_string();
+                    let mut headers = HashMap::new();
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        let header = header.trim_end();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some((k, v)) = header.split_once(':') {
+                            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                        }
+                    }
+                    let len: usize = headers
+                        .get("content-length")
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0);
+                    let mut body = vec![0; len];
+                    reader.read_exact(&mut body).unwrap();
+                    let request = Seen {
+                        method,
+                        path,
+                        headers,
+                        body: String::from_utf8_lossy(&body).into_owned(),
+                    };
+                    let (status, response_headers) = handler(&request, &base_thread);
+                    seen_thread.lock().unwrap().push(request);
+                    let mut response = format!("HTTP/1.1 {status} X\r\n");
+                    for (k, v) in response_headers {
+                        response.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    response.push_str("Content-Length: 2\r\nConnection: close\r\n\r\n{}");
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            Self { base, seen }
+        }
+
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    fn header(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
     #[test]
-    fn reuse_decision_only_applies_when_no_overrides_exist() {
-        // Default options → reuse shared client
-        assert!(can_reuse_client_for_request_options(
-            RequestTransportOptions::default()
-        ));
-        // Any transport override → build new client
-        assert!(!can_reuse_client_for_request_options(
+    fn redirect_keeps_set_cookie_from_intermediate_response() {
+        let server = RedirectServer::start(|req, _| match req.path.as_str() {
+            "/login" => (
+                302,
+                vec![
+                    header("Location", "/home"),
+                    header("Set-Cookie", "session=s1; Path=/"),
+                ],
+            ),
+            _ => (200, vec![]),
+        });
+        let mut jar = crate::cookie::CookieJar::new();
+        let response = send(
+            &default_client(),
+            "POST",
+            &format!("{}/login", server.base),
+            &HashMap::new(),
+            RequestBody::Json(&serde_json::json!({"user": "a"})),
+            RequestTransportOptions::default(),
+            Some(CookieSession {
+                jar: &mut jar,
+                manages_cookie_header: true,
+            }),
+        )
+        .unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(response.redirect_count, 1);
+        assert_eq!(response.url, format!("{}/home", server.base));
+        let seen = server.seen();
+        // 302 after POST continues as GET without the body.
+        assert_eq!(seen[1].method, "GET");
+        assert_eq!(seen[1].body, "");
+        assert!(!seen[1].headers.contains_key("content-type"));
+        assert_eq!(
+            seen[1].headers.get("cookie").map(String::as_str),
+            Some("session=s1")
+        );
+        assert_eq!(
+            jar.cookie_header(&format!("{}/other", server.base))
+                .as_deref(),
+            Some("session=s1")
+        );
+    }
+
+    #[test]
+    fn redirect_307_resends_method_and_body_and_303_switches_to_get() {
+        let server = RedirectServer::start(|req, _| match req.path.as_str() {
+            "/a" => (307, vec![header("Location", "/b")]),
+            "/b" => (303, vec![header("Location", "/c")]),
+            _ => (200, vec![]),
+        });
+        let response = execute_request(
+            &default_client(),
+            "PUT",
+            &format!("{}/a", server.base),
+            &HashMap::new(),
+            Some(&serde_json::json!({"k": 1})),
+            RequestTransportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(response.redirect_count, 2);
+        let seen = server.seen();
+        let trail: Vec<(&str, &str, &str)> = seen
+            .iter()
+            .map(|s| (s.method.as_str(), s.path.as_str(), s.body.as_str()))
+            .collect();
+        assert_eq!(
+            trail,
+            vec![
+                ("PUT", "/a", r#"{"k":1}"#),
+                ("PUT", "/b", r#"{"k":1}"#),
+                ("GET", "/c", "")
+            ]
+        );
+    }
+
+    #[test]
+    fn redirect_to_other_origin_drops_credentials() {
+        let target = RedirectServer::start(|_, _| (200, vec![]));
+        let target_url = format!("{}/landing", target.base);
+        let origin =
+            RedirectServer::start(move |_, _| (302, vec![header("Location", &target_url)]));
+        let headers = HashMap::from([
+            ("Authorization".to_string(), "Bearer secret".to_string()),
+            ("Cookie".to_string(), "user=set".to_string()),
+            ("X-Trace".to_string(), "t1".to_string()),
+        ]);
+        execute_request(
+            &default_client(),
+            "GET",
+            &format!("{}/start", origin.base),
+            &headers,
+            None,
+            RequestTransportOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(origin.seen()[0].headers["authorization"], "Bearer secret");
+        let landed = &target.seen()[0];
+        assert!(!landed.headers.contains_key("authorization"));
+        assert!(!landed.headers.contains_key("cookie"));
+        assert_eq!(landed.headers["x-trace"], "t1");
+    }
+
+    #[test]
+    fn redirects_beyond_max_redirs_fail_and_can_be_disabled() {
+        let server = RedirectServer::start(|req, _| {
+            let n: u32 = req.path.trim_start_matches("/r").parse().unwrap_or(0);
+            (302, vec![header("Location", &format!("/r{}", n + 1))])
+        });
+        let err = execute_request(
+            &default_client(),
+            "GET",
+            &format!("{}/r0", server.base),
+            &HashMap::new(),
+            None,
+            RequestTransportOptions {
+                max_redirs: Some(2),
+                ..RequestTransportOptions::default()
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("Too many redirects"), "{err}");
+        assert!(err.contains("more than 2"), "{err}");
+        assert_eq!(server.seen().len(), 3);
+
+        let response = execute_request(
+            &default_client(),
+            "GET",
+            &format!("{}/r0", server.base),
+            &HashMap::new(),
+            None,
             RequestTransportOptions {
                 follow_redirects: Some(false),
                 ..RequestTransportOptions::default()
-            }
-        ));
-        assert!(!can_reuse_client_for_request_options(
-            RequestTransportOptions {
-                follow_redirects: Some(true),
-                ..RequestTransportOptions::default()
-            }
-        ));
-        assert!(!can_reuse_client_for_request_options(
-            RequestTransportOptions {
-                connect_timeout_ms: Some(250),
-                ..RequestTransportOptions::default()
-            }
-        ));
-        assert!(!can_reuse_client_for_request_options(
-            RequestTransportOptions {
-                timeout_ms: Some(1000),
-                ..RequestTransportOptions::default()
-            }
-        ));
-        assert!(!can_reuse_client_for_request_options(
-            RequestTransportOptions {
-                max_redirs: Some(5),
-                ..RequestTransportOptions::default()
-            }
-        ));
+            },
+        )
+        .unwrap();
+        assert_eq!(response.status, 302);
+        assert_eq!(response.redirect_count, 0);
+    }
+
+    #[test]
+    fn user_set_cookie_header_is_not_replaced_by_the_jar() {
+        let server = RedirectServer::start(|req, _| match req.path.as_str() {
+            "/a" => (
+                302,
+                vec![header("Location", "/b"), header("Set-Cookie", "jar=1")],
+            ),
+            _ => (200, vec![]),
+        });
+        let mut jar = crate::cookie::CookieJar::new();
+        let headers = HashMap::from([("Cookie".to_string(), "mine=1".to_string())]);
+        send(
+            &default_client(),
+            "GET",
+            &format!("{}/a", server.base),
+            &headers,
+            RequestBody::Empty,
+            RequestTransportOptions::default(),
+            Some(CookieSession {
+                jar: &mut jar,
+                manages_cookie_header: false,
+            }),
+        )
+        .unwrap();
+        assert_eq!(server.seen()[1].headers["cookie"], "mine=1");
     }
 
     #[test]

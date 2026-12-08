@@ -18,6 +18,9 @@
 - Lua errors name the step (`script of step 'login'`) instead of a Rust source path.
 - **`tarn fmt` no longer deletes comments.** It used to drop every comment (including the `# TODO` notes `tarn scaffold` writes); files with comments are now skipped with a note on stderr, and LSP formatting leaves them unchanged.
 - **`--dry-run` is dry and works on chains.** It no longer sends `poll:` requests or sleeps for `delay:`; a step that uses `{{ capture.* }}` from an earlier step no longer fails as unresolved (the placeholder is listed instead), while a missing env key still fails. The preview now shows headers and body, with secrets redacted.
+- **Cookies set on a redirect are kept.** Redirects are now followed by Tarn instead of inside the HTTP library, so a login that answers `302` + `Set-Cookie` leaves its session in the jar, and each hop is sent with the jar's cookies for its URL. Redirects follow browser rules (`301`/`302` after `POST` and `303` continue as `GET` without the body; `307`/`308` resend it), and `Authorization` / a hand-set `Cookie` are not forwarded to another origin.
+- **Cookie `Expires` dates are parsed.** They never were (the formats have no numeric offset), so `Expires` in the past did not delete a cookie and future dates were ignored.
+- Steps with their own `timeout`, `follow_redirects` or `max_redirs` reuse the shared HTTP client (and its connections) instead of building a new client per request; only `connect_timeout` still needs its own.
 - `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
 - `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
 
