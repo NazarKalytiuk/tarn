@@ -9362,3 +9362,81 @@ tests:
     let rerun_report: serde_json::Value = serde_json::from_str(&rerun_stdout).unwrap();
     assert_eq!(rerun_report["rerun_source"]["run_id"], run_id.as_str());
 }
+
+// C1: several paths, quoted globs and `.tarn.yml` files.
+#[test]
+fn commands_accept_several_paths_and_globs() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let health = |name: &str| {
+        format!(
+            "name: {name}\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: \"{}/health\"\n    assert:\n      status: 200\n",
+            server.base_url()
+        )
+    };
+    let a = write_test_file(&dir, "a.tarn.yaml", &health("a"));
+    let b = write_test_file(&dir, "b.tarn.yml", &health("b"));
+    write_test_file(&dir, "c.tarn.yaml", &health("c"));
+
+    let output = tarn()
+        .args(["run", &a, &b, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let names: Vec<&str> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["a", "b"]);
+
+    // A glob the shell did not expand (quoted, or Windows).
+    let pattern = dir.path().join("*.tarn.yaml").display().to_string();
+    let output = tarn().args(["validate", &pattern]).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("a.tarn.yaml") && stdout.contains("c.tarn.yaml"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("b.tarn.yml"), "{stdout}");
+
+    // A directory finds `.tarn.yml` files too.
+    let output = tarn()
+        .args([
+            "list",
+            &dir.path().display().to_string(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(listed["files"].as_array().unwrap().len(), 3);
+}
+
+// C1/C4: `tarn list` exits 2 when a file does not parse, like validate.
+#[test]
+fn list_exits_two_on_an_unparsable_file() {
+    let dir = TempDir::new().unwrap();
+    let broken = write_test_file(
+        &dir,
+        "broken.tarn.yaml",
+        "name: x\nsteps:\n  - name: a\n    request: [\n",
+    );
+    for format in ["human", "json"] {
+        let output = tarn()
+            .args(["list", &broken, "--format", format])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{format}");
+    }
+}

@@ -13,7 +13,7 @@
 pub fn tokens_for(changed_path: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for raw in changed_path.split('/') {
-        let stripped = raw.trim_end_matches(".tarn.yaml");
+        let stripped = crate::runner::strip_test_file_suffix(raw);
         let without_ext = match stripped.rfind('.') {
             Some(i) => &stripped[..i],
             None => stripped,

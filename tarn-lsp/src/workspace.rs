@@ -319,7 +319,7 @@ fn is_tarn_yaml(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    name.ends_with(".tarn.yaml") || name.ends_with(".tarn.yml")
+    tarn::runner::is_test_file_name(name)
 }
 
 /// Read a file from disk, parse its outline, and pair it with a

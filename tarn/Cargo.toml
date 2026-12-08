@@ -44,13 +44,13 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 sha2 = "0.11"
 md5 = "0.8"
 base64 = "0.22"
+glob = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 # Kill a timed-out `command:` step's whole process group.
 libc = "0.2"
 
 [dev-dependencies]
-glob = "0.3"
 assert_cmd = "2"
 predicates = "3"
 tempfile = "3"

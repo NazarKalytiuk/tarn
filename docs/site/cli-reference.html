@@ -46,7 +46,7 @@
           <article class="page__content">
             <h2 id="tarn-run">tarn run</h2>
             <p><strong>Purpose:</strong> Execute test files and produce results.</p>
-            <p><strong>Syntax:</strong> <code class="ic">tarn run [PATH] [OPTIONS]</code></p>
+            <p><strong>Syntax:</strong> <code class="ic">tarn run [PATH...] [OPTIONS]</code></p>
             <p>Key options:</p>
             <div class="table-wrap">
               <table class="table">
@@ -57,7 +57,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>[PATH]</code></td><td>Test file or directory to run</td></tr>
+                  <tr><td><code>[PATH...]</code></td><td>Test files, directories (searched for <code>*.tarn.yaml</code> / <code>*.tarn.yml</code>) or glob patterns; quoted globs are expanded by Tarn. Default: the project&#39;s <code>test_dir</code></td></tr>
                   <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>Output format(s): human, json, junit, tap, html, curl, curl-all, compact, llm, FORMAT=PATH</td></tr>
                   <tr><td><code>--json-mode &lt;MODE&gt;</code></td><td>verbose (default) or compact</td></tr>
                   <tr><td><code>--tag &lt;TAGS&gt;</code></td><td>Filter by tag (comma-separated)</td></tr>
@@ -105,7 +105,7 @@
 
             <h2 id="tarn-validate">tarn validate</h2>
             <p><strong>Purpose:</strong> Validate YAML syntax and schema without executing tests.</p>
-            <p><strong>Syntax:</strong> <code class="ic">tarn validate [PATH] [OPTIONS]</code></p>
+            <p><strong>Syntax:</strong> <code class="ic">tarn validate [PATH...] [OPTIONS]</code></p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
@@ -115,7 +115,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>[PATH]</code></td><td>File or directory to validate</td></tr>
+                  <tr><td><code>[PATH...]</code></td><td>Files, directories or glob patterns to validate</td></tr>
                   <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>human (default) or json</td></tr>
                 </tbody>
               </table>
@@ -144,7 +144,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>[PATH]</code></td><td>File or directory to format</td></tr>
+                  <tr><td><code>[PATH...]</code></td><td>Files, directories or glob patterns to format</td></tr>
                   <tr><td><code>--check</code></td><td>Check without writing (exits 1 on drift)</td></tr>
                 </tbody>
               </table>
@@ -172,8 +172,9 @@
                   </tr>
                 </thead>
                 <tbody>
+                  <tr><td><code>[PATH...]</code></td><td>Files, directories or glob patterns to list (exits 2 if one does not parse)</td></tr>
                   <tr><td><code>--tag &lt;TAGS&gt;</code></td><td>Filter by tag</td></tr>
-                  <tr><td><code>--file &lt;FILE&gt;</code></td><td>Restrict to single file</td></tr>
+                  <tr><td><code>--file &lt;FILE&gt;</code></td><td>Same as passing the file as <code>PATH</code></td></tr>
                   <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>human (default) or json</td></tr>
                 </tbody>
               </table>
@@ -188,7 +189,7 @@
               <pre><span class="prompt">$</span> tarn list
 <span class="prompt">$</span> tarn list <span class="flag">--format</span> <span class="value">json</span>
 <span class="prompt">$</span> tarn list <span class="flag">--tag</span> <span class="value">smoke</span>
-<span class="prompt">$</span> tarn list <span class="flag">--file</span> <span class="value">tests/users.tarn.yaml</span></pre>
+<span class="prompt">$</span> tarn list <span class="value">tests/users.tarn.yaml</span></pre>
             </div>
 
             <h2 id="tarn-init">tarn init</h2>
@@ -241,7 +242,7 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>[PATH]</code></td><td>File or directory to lint</td></tr>
+                  <tr><td><code>[PATH...]</code></td><td>Files, directories or glob patterns to lint</td></tr>
                   <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>human (default) or json</td></tr>
                   <tr><td><code>--severity &lt;LEVEL&gt;</code></td><td>error, warning (default), info</td></tr>
                 </tbody>

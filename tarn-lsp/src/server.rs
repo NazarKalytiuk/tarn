@@ -82,7 +82,7 @@ pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn is_tarn_file_uri(uri: &Url) -> bool {
     let path = uri.path();
     let basename = path.rsplit('/').next().unwrap_or("");
-    basename.ends_with(".tarn.yaml") || basename.ends_with(".tarn.yml")
+    tarn::runner::is_test_file_name(basename)
 }
 
 /// In-memory store of currently open documents, keyed by LSP `Url`.

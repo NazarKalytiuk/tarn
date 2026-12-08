@@ -35,8 +35,10 @@ enum Commands {
 
     /// Validate test files without running
     Validate {
-        /// Test file or directory to validate
-        path: Option<String>,
+        /// Test files, directories or glob patterns (default: the
+        /// project's test directory)
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
 
         /// Output format: human (default) or json
         #[arg(long, default_value = "human")]
@@ -60,8 +62,10 @@ enum Commands {
     /// 1 when findings exist at or above the threshold, 2 on I/O or
     /// parse error.
     Lint {
-        /// Test file or directory to lint
-        path: Option<String>,
+        /// Test files, directories or glob patterns (default: the
+        /// project's test directory)
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
 
         /// Output format: human (default) or json
         #[arg(long, default_value = "human")]
@@ -83,8 +87,10 @@ enum Commands {
 
     /// Format Tarn test files into canonical YAML
     Fmt {
-        /// Test file or directory to format
-        path: Option<String>,
+        /// Test files, directories or glob patterns (default: the
+        /// project's test directory)
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
 
         /// Check whether files are already formatted without writing changes
         #[arg(long)]
@@ -93,11 +99,16 @@ enum Commands {
 
     /// List all tests (dry run)
     List {
+        /// Test files, directories or glob patterns (default: the
+        /// project's test directory)
+        #[arg(value_name = "PATH")]
+        paths: Vec<String>,
+
         /// Filter by tag
         #[arg(long)]
         tag: Option<String>,
 
-        /// Restrict listing to a single file (skips workspace discovery)
+        /// A test file to list; the same as passing it as PATH
         #[arg(long)]
         file: Option<PathBuf>,
 
@@ -498,35 +509,34 @@ fn main() {
         Commands::Run(args) => run_command(&args, None),
         Commands::Bench(args) => bench_command(&args),
         Commands::Validate {
-            path,
+            paths,
             format,
             no_default_excludes,
-        } => validate_command(path, &format, no_default_excludes),
+        } => validate_command(&paths, &format, no_default_excludes),
         Commands::Lint {
-            path,
+            paths,
             format,
             severity,
             lint_allow_absolute_urls,
             no_default_excludes,
         } => lint_command(
-            path,
+            &paths,
             &format,
             &severity,
             lint_allow_absolute_urls,
             no_default_excludes,
         ),
-        Commands::Fmt { path, check } => fmt_command(path, check),
+        Commands::Fmt { paths, check } => fmt_command(&paths, check),
         Commands::List {
+            mut paths,
             tag,
             file,
             format,
             no_default_excludes,
-        } => list_command(
-            tag.as_deref(),
-            file.as_deref(),
-            &format,
-            no_default_excludes,
-        ),
+        } => {
+            paths.extend(file.map(|f| f.display().to_string()));
+            list_command(tag.as_deref(), &paths, &format, no_default_excludes)
+        }
         Commands::Env { json } => env_command(json),
         Commands::ImportHurl { path, output } => import_hurl_command(&path, output.as_deref()),
         Commands::Init => init_command(),
@@ -793,8 +803,10 @@ struct RunFlags {
 
 #[derive(clap::Args, Debug, Clone)]
 struct RunArgs {
-    /// Test file or directory to run
-    path: Option<String>,
+    /// Test files, directories or glob patterns (default: the
+    /// project's test directory)
+    #[arg(value_name = "PATH")]
+    paths: Vec<String>,
 
     /// Watch for changes and rerun on file save
     #[arg(short, long)]
@@ -883,7 +895,7 @@ fn run_command(
     rerun_selection: Option<tarn::report::rerun::RerunSelection>,
 ) -> i32 {
     let flags = &args.flags;
-    let path = args.path.clone();
+    let paths = args.paths.as_slice();
     let format_specs = flags.format.as_slice();
     let json_mode = flags.json_mode.as_str();
     let vars = flags.vars.as_slice();
@@ -914,14 +926,15 @@ fn run_command(
     let fixture_retention = flags.fixture_retention;
     let agent = args.agent;
     let allow_exec_cli = flags.allow_exec;
-    let project =
-        match load_project_context(path.as_deref().map(Path::new).unwrap_or(Path::new("."))) {
-            Ok(project) => project,
-            Err(e) => {
-                eprintln!("Error: {}", e);
-                return e.exit_code();
-            }
-        };
+    // The project (config, env files) is found from the first input.
+    let project = match load_project_context(paths.first().map(Path::new).unwrap_or(Path::new(".")))
+    {
+        Ok(project) => project,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return e.exit_code();
+        }
+    };
     let tag_filter = tag.map(runner::parse_tag_filter).unwrap_or_default();
     let mut selectors = match selector::parse_all(select) {
         Ok(s) => s,
@@ -1055,7 +1068,7 @@ fn run_command(
     let discovery_report = if rerun_selection.is_some() {
         None
     } else {
-        match resolve_files_with_report(path, no_default_excludes) {
+        match resolve_files_with_report(paths, no_default_excludes) {
             Ok(r) => Some(r),
             Err(e) => {
                 eprintln!("Error: {}", e);
@@ -2313,7 +2326,8 @@ fn impact_command(
     }
 
     // Discover test files.
-    let discovery = match resolve_files_with_report(path.map(String::from), no_default_excludes) {
+    let inputs: Vec<String> = path.map(String::from).into_iter().collect();
+    let discovery = match resolve_files_with_report(&inputs, no_default_excludes) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -2483,7 +2497,7 @@ fn rerun_command(args: &RerunArgs) -> i32 {
     let flags = inherit_source_run_context(&args.flags, &source);
 
     let run_args = RunArgs {
-        path: None,
+        paths: Vec::new(),
         // Rerun does not support `--watch`: it reads a frozen source
         // archive, and a watch loop on a frozen selection would invoke
         // the same subset forever. Use `tarn run --watch` to iterate.
@@ -3617,15 +3631,15 @@ fn emit_bench_outputs(
     Ok(())
 }
 
-fn resolve_files(path: Option<String>) -> Result<Vec<String>, TarnError> {
-    Ok(resolve_files_with_report(path, false)?.files)
+fn resolve_files(paths: &[String]) -> Result<Vec<String>, TarnError> {
+    Ok(resolve_files_with_report(paths, false)?.files)
 }
 
 /// Like [`resolve_files`] but also returns the excluded directories and any
 /// detected duplicate `tests/` trees so the caller (currently only the
 /// `run` subcommand) can surface them in a discovery summary.
 fn resolve_files_with_report(
-    path: Option<String>,
+    paths: &[String],
     no_default_excludes: bool,
 ) -> Result<runner::DiscoveryReport, TarnError> {
     let opts = if no_default_excludes {
@@ -3636,38 +3650,15 @@ fn resolve_files_with_report(
         runner::DiscoveryOptions::default()
     };
 
-    match path {
-        Some(p) => {
-            let path = Path::new(&p);
-            if path.is_file() {
-                // Explicit single-file inputs bypass the walker: there's
-                // nothing to exclude, and the report should still list the
-                // file so the downstream caller can treat all code paths
-                // uniformly.
-                Ok(runner::DiscoveryReport {
-                    root: path
-                        .parent()
-                        .map(|p| p.to_path_buf())
-                        .unwrap_or_else(|| Path::new(".").to_path_buf()),
-                    files: vec![p],
-                    excluded_roots: Vec::new(),
-                    duplicate_test_trees: Vec::new(),
-                })
-            } else if path.is_dir() {
-                runner::discover_test_files_with_report(path, &opts)
-            } else {
-                Err(TarnError::Config(format!("Path not found: {}", p)))
-            }
-        }
-        None => {
-            let project = load_project_context(Path::new("."))?;
-            let tests_dir = project.root_dir.join(&project.config.test_dir);
-            if tests_dir.is_dir() {
-                runner::discover_test_files_with_report(&tests_dir, &opts)
-            } else {
-                runner::discover_test_files_with_report(&project.root_dir, &opts)
-            }
-        }
+    if !paths.is_empty() {
+        return runner::discover_inputs(paths, &opts);
+    }
+    let project = load_project_context(Path::new("."))?;
+    let tests_dir = project.root_dir.join(&project.config.test_dir);
+    if tests_dir.is_dir() {
+        runner::discover_test_files_with_report(&tests_dir, &opts)
+    } else {
+        runner::discover_test_files_with_report(&project.root_dir, &opts)
     }
 }
 
@@ -3726,7 +3717,7 @@ fn format_discovery_summary(
     Some(out.trim_end().to_string())
 }
 
-fn validate_command(path: Option<String>, format: &str, no_default_excludes: bool) -> i32 {
+fn validate_command(paths: &[String], format: &str, no_default_excludes: bool) -> i32 {
     let json_format = match format.to_ascii_lowercase().as_str() {
         "human" => false,
         "json" => true,
@@ -3739,7 +3730,7 @@ fn validate_command(path: Option<String>, format: &str, no_default_excludes: boo
         }
     };
 
-    let files = match resolve_files_with_report(path, no_default_excludes) {
+    let files = match resolve_files_with_report(paths, no_default_excludes) {
         Ok(r) => r.files,
         Err(e) => {
             if json_format {
@@ -3971,7 +3962,7 @@ fn extract_location_prefix(message: &str, path: &Path) -> (String, Option<usize>
 /// - `1` — one or more findings at or above the threshold.
 /// - `2` — I/O or parse error (same semantics as `tarn validate`).
 fn lint_command(
-    path: Option<String>,
+    paths: &[String],
     format: &str,
     severity: &str,
     lint_allow_absolute_urls: bool,
@@ -4000,7 +3991,7 @@ fn lint_command(
         }
     };
 
-    let files = match resolve_files_with_report(path, no_default_excludes) {
+    let files = match resolve_files_with_report(paths, no_default_excludes) {
         Ok(r) => r.files,
         Err(e) => {
             if json_format {
@@ -4160,8 +4151,8 @@ fn render_findings_human(findings: &[&(String, tarn::lint::Finding)]) {
     }
 }
 
-fn fmt_command(path: Option<String>, check: bool) -> i32 {
-    let files = match resolve_files(path) {
+fn fmt_command(paths: &[String], check: bool) -> i32 {
+    let files = match resolve_files(paths) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -4250,7 +4241,7 @@ fn fmt_command(path: Option<String>, check: bool) -> i32 {
 
 fn list_command(
     tag: Option<&str>,
-    file: Option<&Path>,
+    paths: &[String],
     format: &str,
     no_default_excludes: bool,
 ) -> i32 {
@@ -4268,68 +4259,38 @@ fn list_command(
 
     let tag_filter = tag.map(runner::parse_tag_filter).unwrap_or_default();
 
-    let files = match file {
-        Some(path) => match resolve_single_list_file(path) {
-            Ok(paths) => paths,
-            Err(e) => {
-                if json_format {
-                    let output = serde_json::json!({
-                        "files": [],
-                        "error": e.to_string(),
-                    });
-                    println!("{}", serde_json::to_string_pretty(&output).unwrap());
-                } else {
-                    eprintln!("Error: {}", e);
-                }
-                return e.exit_code();
+    let files = match resolve_files_with_report(paths, no_default_excludes) {
+        Ok(r) => r.files,
+        Err(e) => {
+            if json_format {
+                let output = serde_json::json!({
+                    "files": [],
+                    "error": e.to_string(),
+                });
+                println!("{}", serde_json::to_string_pretty(&output).unwrap());
+            } else {
+                eprintln!("Error: {}", e);
             }
-        },
-        None => match resolve_files_with_report(None, no_default_excludes) {
-            Ok(r) => r.files,
-            Err(e) => {
-                if json_format {
-                    let output = serde_json::json!({
-                        "files": [],
-                        "error": e.to_string(),
-                    });
-                    println!("{}", serde_json::to_string_pretty(&output).unwrap());
-                } else {
-                    eprintln!("Error: {}", e);
-                }
-                return e.exit_code();
-            }
-        },
+            return e.exit_code();
+        }
     };
 
     if json_format {
-        list_files_json(&files, &tag_filter, file.is_some())
+        list_files_json(&files, &tag_filter)
     } else {
         list_files_human(&files, &tag_filter)
     }
 }
 
-fn resolve_single_list_file(path: &Path) -> Result<Vec<String>, TarnError> {
-    if !path.exists() {
-        return Err(TarnError::Config(format!(
-            "Path not found: {}",
-            path.display()
-        )));
-    }
-    if !path.is_file() {
-        return Err(TarnError::Config(format!(
-            "--file expects a file, not a directory: {}",
-            path.display()
-        )));
-    }
-    Ok(vec![path.display().to_string()])
-}
-
+/// Exit code: 2 when a file could not be parsed (like `tarn validate`),
+/// else 0.
 fn list_files_human(files: &[String], tag_filter: &[String]) -> i32 {
     if files.is_empty() {
         println!("No test files found");
         return 0;
     }
 
+    let mut had_error = false;
     for file_path in files {
         let path = Path::new(file_path);
         match parser::parse_file(path) {
@@ -4383,14 +4344,21 @@ fn list_files_human(files: &[String], tag_filter: &[String]) -> i32 {
             Err(e) => {
                 // The parser error names the file itself.
                 eprintln!("  ✗ {}", e);
+                had_error = true;
             }
         }
     }
 
-    0
+    if had_error {
+        2
+    } else {
+        0
+    }
 }
 
-fn list_files_json(files: &[String], tag_filter: &[String], scoped_to_file: bool) -> i32 {
+/// Exit code: 2 when a file could not be parsed (like `tarn validate`),
+/// else 0.
+fn list_files_json(files: &[String], tag_filter: &[String]) -> i32 {
     let mut file_entries: Vec<serde_json::Value> = Vec::with_capacity(files.len());
     let mut had_error = false;
 
@@ -4481,7 +4449,7 @@ fn list_files_json(files: &[String], tag_filter: &[String], scoped_to_file: bool
     let output = serde_json::json!({ "files": file_entries });
     println!("{}", serde_json::to_string_pretty(&output).unwrap());
 
-    if had_error && scoped_to_file {
+    if had_error {
         2
     } else {
         0
@@ -5226,7 +5194,7 @@ steps:
         )
         .unwrap();
 
-        let exit_code = fmt_command(Some(file_path.display().to_string()), false);
+        let exit_code = fmt_command(&[file_path.display().to_string()], false);
         assert_eq!(exit_code, 0);
 
         let formatted = std::fs::read_to_string(&file_path).unwrap();
@@ -5252,7 +5220,7 @@ steps:
         )
         .unwrap();
 
-        let exit_code = fmt_command(Some(file_path.display().to_string()), true);
+        let exit_code = fmt_command(&[file_path.display().to_string()], true);
         assert_eq!(exit_code, 1);
     }
 
@@ -5750,7 +5718,7 @@ steps:
         let Commands::Run(run) = run.command else {
             panic!("Expected Run command");
         };
-        assert_eq!(run.path.as_deref(), Some("tests"));
+        assert_eq!(run.paths, vec!["tests"]);
         assert!(run.watch);
         assert_eq!(run.flags.env_name.as_deref(), Some("staging"));
         assert_eq!(run.flags.vars, vec!["a=1"]);
