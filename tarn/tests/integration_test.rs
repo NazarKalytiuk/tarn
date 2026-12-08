@@ -9106,3 +9106,50 @@ fn fmt_does_not_rewrite_files_with_comments() {
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
 }
+
+// B9: a login that answers `302` + `Set-Cookie` must leave the session
+// in the jar; reqwest used to follow the redirect internally and the
+// intermediate Set-Cookie was lost.
+#[test]
+fn cookie_set_on_redirect_response_reaches_the_jar() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "redirect-cookie.tarn.yaml",
+        &format!(
+            r#"name: login redirect
+steps:
+  - name: login
+    request:
+      method: POST
+      url: "{base}/cookies/login-redirect"
+      body: {{ user: "a" }}
+    assert:
+      status: 200
+      redirect:
+        count: 1
+      body:
+        "$.session": "from-redirect"
+  - name: later request uses the session
+    request:
+      method: GET
+      url: "{base}/cookies/check"
+    assert:
+      body:
+        "$.session": "from-redirect"
+"#,
+            base = server.base_url()
+        ),
+    );
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}

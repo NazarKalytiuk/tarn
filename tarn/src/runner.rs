@@ -2182,6 +2182,9 @@ pub(crate) struct PreparedRequest {
     /// so a broken body file never aborts the whole run — mirroring how
     /// transport/capture failures stay step-local.
     pub(crate) body_error: Option<TarnError>,
+    /// The step (or its defaults/auth) set a `Cookie` header itself. The
+    /// jar then never replaces it, not even across redirects.
+    pub(crate) user_cookie_header: bool,
 }
 
 /// Resolve `{{ ... }}` templates in every string of a multipart body —
@@ -2491,11 +2494,11 @@ pub(crate) fn prepare_request(
     apply_auth_header(&mut merged_headers, effective_auth(step, test_file), &ctx);
 
     // Inject cookies from jar (if not already set by the user)
+    let user_cookie_header = merged_headers
+        .keys()
+        .any(|k| k.eq_ignore_ascii_case("cookie"));
     if let Some(jar) = cookie_jar {
-        if !merged_headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("cookie"))
-        {
+        if !user_cookie_header {
             if let Some(cookie_header) = jar.cookie_header(&url) {
                 merged_headers.insert("Cookie".to_string(), cookie_header);
             }
@@ -2591,6 +2594,7 @@ pub(crate) fn prepare_request(
         transport,
         ctx,
         body_error,
+        user_cookie_header,
     }
 }
 
@@ -2629,37 +2633,42 @@ fn execute_prepared_request(
     step: &Step,
     request: &PreparedRequest,
     base_dir: &Path,
+    cookies: Option<http::CookieSession<'_>>,
 ) -> Result<http::HttpResponse, TarnError> {
-    let req = step.request();
-    if let Some(ref multipart) = request.multipart {
-        http::execute_multipart_request(
-            client,
-            &req.method,
-            &request.url,
-            &request.headers,
-            multipart,
-            request.transport,
+    let body = if let Some(ref multipart) = request.multipart {
+        http::RequestBody::Multipart {
+            body: multipart,
             base_dir,
-        )
+        }
     } else if let Some(ref form) = request.form {
-        http::execute_form_request(
-            client,
-            &req.method,
-            &request.url,
-            &request.headers,
-            form,
-            request.transport,
-        )
+        http::RequestBody::Form(form)
+    } else if let Some(ref body) = request.body {
+        http::RequestBody::Json(body)
     } else {
-        http::execute_request(
-            client,
-            &req.method,
-            &request.url,
-            &request.headers,
-            request.body.as_ref(),
-            request.transport,
-        )
-    }
+        http::RequestBody::Empty
+    };
+    http::send(
+        client,
+        &step.request().method,
+        &request.url,
+        &request.headers,
+        body,
+        request.transport,
+        cookies,
+    )
+}
+
+/// The cookie jar a step's request follows redirects with: the step's
+/// jar when cookies are enabled, created on first use.
+fn cookie_session<'a>(
+    jar_name: Option<&String>,
+    cookie_jars: &'a mut HashMap<String, CookieJar>,
+    request: &PreparedRequest,
+) -> Option<http::CookieSession<'a>> {
+    jar_name.map(|name| http::CookieSession {
+        jar: cookie_jars.entry(name.clone()).or_default(),
+        manages_cookie_header: !request.user_cookie_header,
+    })
 }
 
 /// Run a single step: interpolate, execute HTTP request, run assertions, extract captures.
@@ -2859,7 +2868,13 @@ fn run_step_inner(
     // Execute with retries
     let mut last_result = None;
     for attempt in 0..=max_retries {
-        let response = execute_prepared_request(client, step, &request, base_dir);
+        let response = execute_prepared_request(
+            client,
+            step,
+            &request,
+            base_dir,
+            cookie_session(jar_name.as_ref(), cookie_jars, &request),
+        );
 
         let response = match response {
             Ok(response) => response,
@@ -3145,7 +3160,13 @@ fn run_step_poll(
             );
         }
 
-        let response = execute_prepared_request(client, step, &request, base_dir);
+        let response = execute_prepared_request(
+            client,
+            step,
+            &request,
+            base_dir,
+            cookie_session(jar_name.as_ref(), cookie_jars, &request),
+        );
 
         let response = match response {
             Ok(response) => response,
