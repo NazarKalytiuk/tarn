@@ -1,14 +1,19 @@
+use crate::assert;
 use crate::error::TarnError;
-use crate::http;
-use crate::interpolation::{self, Context};
-use crate::model::{AuthConfig, HttpTransportConfig, HttpVersionPreference, Step, TestFile};
-use base64::Engine;
+use crate::http::{self, LoadedFilePart};
+use crate::model::{Assertion, HttpVersionPreference, MultipartBody, Step, TestFile};
+use crate::runner::{self, LifecycleState, RunOptions};
 use indexmap::IndexMap;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
+
+/// Timeout applied to each benchmark request when neither the step nor
+/// the file defaults set one.
+const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 
 /// Options for a benchmark run.
 #[derive(Debug, Clone)]
@@ -47,52 +52,61 @@ struct RequestTimings {
     body_read_ms: u64,
 }
 
+/// Which step of a file to benchmark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepRef {
+    /// 0-based position among the selected steps.
+    Index(usize),
+    /// Exact step name.
+    Name(String),
+}
+
+impl FromStr for StepRef {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Err("step must be a 0-based index or a step name".into());
+        }
+        Ok(match trimmed.parse::<usize>() {
+            Ok(index) => StepRef::Index(index),
+            Err(_) => StepRef::Name(trimmed.to_string()),
+        })
+    }
+}
+
+/// The step `tarn bench` targets: a step of the flat `steps:` list, or a
+/// step of a named test (`test`). Without `test`, a file with only named
+/// tests targets its first test.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BenchTarget {
+    pub test: Option<String>,
+    pub step: StepRef,
+}
+
+/// Request body of one benchmark request, already interpolated.
 #[derive(Debug, Clone)]
 enum BenchPayload {
     Json(serde_json::Value),
     Form(IndexMap<String, String>),
+    Multipart {
+        body: MultipartBody,
+        files: Arc<Vec<LoadedFilePart>>,
+    },
 }
 
-fn effective_auth<'a>(step: &'a Step, test_file: &'a TestFile) -> Option<&'a AuthConfig> {
-    step.request
-        .as_ref()
-        .and_then(|r| r.auth.as_ref())
-        .or_else(|| {
-            test_file
-                .defaults
-                .as_ref()
-                .and_then(|defaults| defaults.auth.as_ref())
-        })
-}
-
-fn apply_auth_header(
-    headers: &mut HashMap<String, String>,
-    auth: Option<&AuthConfig>,
-    ctx: &Context,
-) {
-    if headers
-        .keys()
-        .any(|key| key.eq_ignore_ascii_case("authorization"))
-    {
-        return;
-    }
-
-    let Some(auth) = auth else {
-        return;
-    };
-
-    if let Some(token) = auth.bearer.as_ref() {
-        headers.insert(
-            "Authorization".into(),
-            format!("Bearer {}", interpolation::interpolate(token, ctx)),
-        );
-    } else if let Some(basic) = auth.basic.as_ref() {
-        let username = interpolation::interpolate(&basic.username, ctx);
-        let password = interpolation::interpolate(&basic.password, ctx);
-        let encoded =
-            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-        headers.insert("Authorization".into(), format!("Basic {encoded}"));
-    }
+/// One fully prepared benchmark request. Each request is interpolated on
+/// its own so builtins such as `{{ $uuid }}` differ per request, exactly
+/// as they would across separate `tarn run` invocations.
+#[derive(Debug, Clone)]
+struct BenchRequest {
+    method: String,
+    url: String,
+    headers: HashMap<String, String>,
+    payload: Option<BenchPayload>,
+    timeout: Duration,
+    assertion: Option<Assertion>,
 }
 
 /// Aggregated benchmark results.
@@ -115,6 +129,11 @@ pub struct BenchResult {
     pub errors: Vec<String>,
     pub gates: Vec<BenchGateResult>,
     pub passed_gates: bool,
+    /// Failures from the file's `teardown:` after the benchmark. They do
+    /// not change the benchmark numbers but are surfaced so leaked test
+    /// data is not silent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub teardown_errors: Vec<String>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -147,170 +166,204 @@ pub struct BenchGateResult {
 }
 
 /// Run a benchmark against a single step from a test file.
+/// Benchmark one step of `test_file`.
+///
+/// The file's `setup:` runs once first, so the step can use captures
+/// such as an auth token; `teardown:` runs once afterwards with the same
+/// captures. Every response is checked against the step's full `assert:`
+/// block, the same way `tarn run` checks it. A step without a `status`
+/// assertion counts 4xx and 5xx responses as failures.
 pub fn run_bench(
     test_file: &TestFile,
-    step_index: usize,
+    file_path: &str,
+    target: &BenchTarget,
     env: &HashMap<String, String>,
     opts: &BenchOptions,
-    http_config: &HttpTransportConfig,
+    run_opts: &RunOptions,
 ) -> Result<BenchResult, TarnError> {
-    let step = resolve_step(test_file, step_index)?;
-
+    if opts.requests == 0 || opts.concurrency == 0 {
+        return Err(TarnError::Config(
+            "tarn bench needs at least 1 request and a concurrency of at least 1".into(),
+        ));
+    }
+    let step = resolve_step(test_file, target)?;
     if !step.is_request() {
         return Err(TarnError::Config(format!(
             "tarn bench targets HTTP request steps; '{}' is a `command:` step and cannot be benchmarked",
             step.name
         )));
     }
-    let request = step.request();
-
-    // Build interpolation context
-    let ctx = Context {
-        env: env.clone(),
-        captures: HashMap::new(),
-        optional_unset: std::collections::HashSet::new(),
-    };
-
-    // Interpolate the request once (captures won't work in bench mode)
-    let url = interpolation::interpolate(&request.url, &ctx);
-    let mut merged_headers = test_file
-        .defaults
-        .as_ref()
-        .map(|d| d.headers.clone())
-        .unwrap_or_default();
-    for (k, v) in &request.headers {
-        merged_headers.insert(k.clone(), v.clone());
+    if step.poll.is_some() {
+        return Err(TarnError::Config(format!(
+            "tarn bench cannot benchmark '{}': `poll:` steps wait for a condition and have no meaningful latency",
+            step.name
+        )));
     }
-    apply_auth_header(&mut merged_headers, effective_auth(step, test_file), &ctx);
-    let payload = if let Some(ref form) = request.form {
-        let form = interpolation::interpolate_string_map(form, &ctx);
-        merged_headers
-            .entry("Content-Type".to_string())
-            .or_insert_with(|| "application/x-www-form-urlencoded".to_string());
-        Some(BenchPayload::Form(form))
-    } else {
-        request
-            .body
-            .as_ref()
-            .map(|b| BenchPayload::Json(interpolation::interpolate_json(b, &ctx)))
-    };
-    let headers = interpolation::interpolate_headers(&merged_headers, &ctx);
 
-    let method = request.method.clone();
-    let step_name = step.name.clone();
-
-    // Expected status from assertions (if any) — extract exact status for bench mode
-    let expected_status = step.assertions.as_ref().and_then(|a| {
-        a.status.as_ref().and_then(|s| match s {
-            crate::model::StatusAssertion::Exact(code) => Some(*code),
-            _ => None, // Bench mode only supports exact status checks
-        })
-    });
-
-    let bench_req = BenchRequest {
-        step_name: &step_name,
-        method: &method,
-        url: &url,
-        headers: &headers,
-        payload: payload.as_ref(),
-        expected_status,
+    let mut state = LifecycleState::default();
+    let setup = runner::run_lifecycle_steps(
+        &test_file.setup,
+        test_file,
+        file_path,
+        env,
+        run_opts,
+        &mut state,
+        "setup",
+    )?;
+    let outcome = match failed_steps(&setup) {
+        Some(failure) => Err(TarnError::Config(format!(
+            "tarn bench: setup failed, nothing was benchmarked. {}",
+            failure
+        ))),
+        None => bench_step(step, test_file, file_path, env, opts, run_opts, &state),
     };
 
-    // Run the benchmark using tokio runtime
-    let rt = tokio::runtime::Runtime::new()
-        .map_err(|e| TarnError::Http(format!("Failed to create async runtime: {}", e)))?;
-
-    let result = rt.block_on(run_bench_async(&bench_req, opts, http_config))?;
-
+    let teardown = runner::run_lifecycle_steps(
+        &test_file.teardown,
+        test_file,
+        file_path,
+        env,
+        run_opts,
+        &mut state,
+        "teardown",
+    );
+    let mut result = outcome?;
+    match teardown {
+        Ok(steps) => result.teardown_errors = failed_step_messages(&steps),
+        Err(e) => result.teardown_errors = vec![e.to_string()],
+    }
     Ok(result)
 }
 
-struct BenchRequest<'a> {
-    step_name: &'a str,
-    method: &'a str,
-    url: &'a str,
-    headers: &'a HashMap<String, String>,
-    payload: Option<&'a BenchPayload>,
-    expected_status: Option<u16>,
+fn failed_steps(results: &[crate::assert::types::StepResult]) -> Option<String> {
+    let messages = failed_step_messages(results);
+    if messages.is_empty() {
+        None
+    } else {
+        Some(messages.join("; "))
+    }
 }
 
-async fn run_bench_async(
-    req: &BenchRequest<'_>,
+fn failed_step_messages(results: &[crate::assert::types::StepResult]) -> Vec<String> {
+    results
+        .iter()
+        .filter(|r| !r.passed)
+        .map(|r| {
+            let detail = r
+                .failures()
+                .first()
+                .map(|a| a.message.clone())
+                .unwrap_or_else(|| "failed".into());
+            format!("step '{}': {}", r.name, detail)
+        })
+        .collect()
+}
+
+fn bench_step(
+    step: &Step,
+    test_file: &TestFile,
+    file_path: &str,
+    env: &HashMap<String, String>,
     opts: &BenchOptions,
-    http_config: &HttpTransportConfig,
+    run_opts: &RunOptions,
+    state: &LifecycleState,
 ) -> Result<BenchResult, TarnError> {
-    let semaphore = Arc::new(Semaphore::new(opts.concurrency as usize));
-    let completed = Arc::new(AtomicU64::new(0));
+    let base_dir = Path::new(file_path)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    let jar = runner::cookie_jar_for_step(step, test_file, &state.cookie_jars);
+    let prepare = || {
+        runner::prepare_request(
+            step,
+            env,
+            &state.captures,
+            &state.optional_unset,
+            test_file,
+            jar,
+            &base_dir,
+        )
+    };
 
-    let client = http::build_async_client_with_timeout(http_config, Some(Duration::from_secs(30)))?;
-
-    let overall_start = Instant::now();
-    let http_version = http_config.http_version;
-
-    let mut handles = Vec::with_capacity(opts.requests as usize);
-
-    for i in 0..opts.requests {
-        // Ramp-up: stagger initial requests
-        if let Some(ramp) = opts.ramp_up {
-            if i < opts.concurrency {
-                let delay_per_worker = ramp / opts.concurrency as u32;
-                let delay = delay_per_worker * i as u32;
-                tokio::time::sleep(delay).await;
-            }
-        }
-
-        let permit = semaphore.clone().acquire_owned().await.unwrap();
-        let client = client.clone();
-        let method = req.method.to_string();
-        let url = req.url.to_string();
-        let headers = req.headers.clone();
-        let payload = req.payload.cloned();
-        let completed = completed.clone();
-        let expected_status = req.expected_status;
-
-        let handle = tokio::spawn(async move {
-            let result = execute_single(
-                &client,
-                &method,
-                &url,
-                &headers,
-                payload.as_ref(),
-                expected_status,
-                http_version,
-            )
-            .await;
-            completed.fetch_add(1, Ordering::Relaxed);
-            drop(permit);
-            result
-        });
-
-        handles.push(handle);
+    // Validate one prepared request up front: a broken body file or an
+    // unresolvable template would otherwise turn into N identical
+    // failures (or, before, N requests with literal `{{ }}` in them).
+    let probe = prepare();
+    if let Some(error) = probe.body_error {
+        return Err(error);
+    }
+    let mut unresolved = runner::unresolved_request_refs(&probe);
+    let probe_assertion = step
+        .assertions
+        .as_ref()
+        .map(|a| runner::interpolate_assertion(a, &probe.ctx));
+    if let Some(ref assertion) = probe_assertion {
+        unresolved.extend(runner::unresolved_assertion_refs(assertion));
+    }
+    unresolved.sort();
+    unresolved.dedup();
+    if !unresolved.is_empty() {
+        return Err(TarnError::Config(format!(
+            "tarn bench cannot resolve {} in step '{}'. Bench runs the file's setup but not earlier steps of a test; capture the value in `setup:` or pass it with --var.",
+            unresolved.join(", "),
+            step.name
+        )));
     }
 
-    // Collect results
-    let mut results = Vec::with_capacity(opts.requests as usize);
-    for handle in handles {
-        match handle.await {
-            Ok(r) => results.push(r),
-            Err(e) => results.push(RequestResult {
-                status: 0,
-                success: false,
-                error: Some(format!("Task failed: {}", e)),
-                timings: RequestTimings {
-                    total_ms: 0,
-                    ttfb_ms: 0,
-                    body_read_ms: 0,
-                },
-            }),
-        }
-    }
+    let files = match probe.multipart {
+        Some(ref multipart) => Arc::new(http::load_multipart_files(multipart, &base_dir)?),
+        None => Arc::new(Vec::new()),
+    };
+    let client = http::build_async_client_for_request(&run_opts.http, probe.transport)?;
+    let timeout = Duration::from_millis(
+        probe
+            .transport
+            .timeout_ms
+            .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
+    );
+    let method = step.request().method.clone();
+    let display_url = probe.url.clone();
 
-    let total_duration_ms = overall_start.elapsed().as_millis() as u64;
+    let requests = (0..opts.requests).map(|_| {
+        let prepared = prepare();
+        let payload = if let Some(body) = prepared.multipart {
+            Some(BenchPayload::Multipart {
+                body,
+                files: files.clone(),
+            })
+        } else if let Some(form) = prepared.form {
+            Some(BenchPayload::Form(form))
+        } else {
+            prepared.body.map(BenchPayload::Json)
+        };
+        BenchRequest {
+            method: method.clone(),
+            url: prepared.url,
+            headers: prepared.headers,
+            payload,
+            timeout,
+            assertion: step
+                .assertions
+                .as_ref()
+                .map(|a| runner::interpolate_assertion(a, &prepared.ctx)),
+        }
+    });
+
+    let rt = tokio::runtime::Runtime::new()
+        .map_err(|e| TarnError::Http(format!("Failed to create async runtime: {}", e)))?;
+    let started = Instant::now();
+    let results = rt.block_on(run_requests(
+        requests,
+        opts,
+        client,
+        run_opts.http.http_version,
+    ));
+    let total_duration_ms = started.elapsed().as_millis() as u64;
 
     let mut result = aggregate_results(
-        req.step_name,
-        req.method,
-        req.url,
+        &step.name,
+        &method,
+        &display_url,
         opts.concurrency,
         opts.ramp_up,
         results,
@@ -318,109 +371,159 @@ async fn run_bench_async(
     );
     result.gates = evaluate_gates(&result, &opts.thresholds);
     result.passed_gates = result.gates.iter().all(|gate| gate.passed);
-
     Ok(result)
+}
+
+async fn run_requests(
+    requests: impl Iterator<Item = BenchRequest>,
+    opts: &BenchOptions,
+    client: reqwest::Client,
+    http_version: Option<HttpVersionPreference>,
+) -> Vec<RequestResult> {
+    let semaphore = Arc::new(Semaphore::new(opts.concurrency as usize));
+    let mut handles = Vec::with_capacity(opts.requests as usize);
+
+    for (i, request) in requests.enumerate() {
+        let i = i as u64;
+        // Ramp-up: stagger the first `concurrency` requests.
+        if let Some(ramp) = opts.ramp_up {
+            if i < opts.concurrency {
+                let delay_per_worker = ramp / opts.concurrency as u32;
+                tokio::time::sleep(delay_per_worker * i as u32).await;
+            }
+        }
+
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("benchmark semaphore is never closed");
+        let client = client.clone();
+        handles.push(tokio::spawn(async move {
+            let result = execute_single(&client, &request, http_version).await;
+            drop(permit);
+            result
+        }));
+    }
+
+    let mut results = Vec::with_capacity(handles.len());
+    for handle in handles {
+        results.push(match handle.await {
+            Ok(result) => result,
+            Err(e) => RequestResult::failed(0, format!("Task failed: {}", e)),
+        });
+    }
+    results
+}
+
+impl RequestResult {
+    fn failed(status: u16, error: String) -> Self {
+        RequestResult {
+            status,
+            success: false,
+            error: Some(error),
+            timings: RequestTimings {
+                total_ms: 0,
+                ttfb_ms: 0,
+                body_read_ms: 0,
+            },
+        }
+    }
 }
 
 async fn execute_single(
     client: &reqwest::Client,
-    method: &str,
-    url: &str,
-    headers: &HashMap<String, String>,
-    payload: Option<&BenchPayload>,
-    expected_status: Option<u16>,
+    request: &BenchRequest,
     http_version: Option<HttpVersionPreference>,
 ) -> RequestResult {
-    let req_method = match reqwest::Method::from_bytes(method.trim().as_bytes()) {
+    let method = match reqwest::Method::from_bytes(request.method.trim().as_bytes()) {
         Ok(method) => method,
         Err(error) => {
-            return RequestResult {
-                status: 0,
-                success: false,
-                error: Some(format!("Invalid HTTP method '{}': {}", method, error)),
-                timings: RequestTimings {
-                    total_ms: 0,
-                    ttfb_ms: 0,
-                    body_read_ms: 0,
-                },
-            }
+            return RequestResult::failed(
+                0,
+                format!("Invalid HTTP method '{}': {}", request.method, error),
+            )
         }
     };
 
-    let mut builder = client.request(req_method, url);
-
+    let mut builder = client
+        .request(method, &request.url)
+        .timeout(request.timeout);
     builder = match http_version {
         Some(HttpVersionPreference::Http1_1) => builder.version(reqwest::Version::HTTP_11),
         Some(HttpVersionPreference::Http2) => builder.version(reqwest::Version::HTTP_2),
         None => builder,
     };
 
-    for (k, v) in headers {
+    let is_multipart = matches!(request.payload, Some(BenchPayload::Multipart { .. }));
+    for (k, v) in &request.headers {
+        // reqwest sets the multipart Content-Type (with its boundary).
+        if is_multipart && k.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
         builder = builder.header(k, v);
     }
 
-    if let Some(payload) = payload {
-        builder = match payload {
-            BenchPayload::Json(body) => builder.json(body),
-            BenchPayload::Form(form) => match http::encode_form_body(form) {
-                Ok(body) => builder.body(body),
-                Err(error) => {
-                    return RequestResult {
-                        status: 0,
-                        success: false,
-                        error: Some(error.to_string()),
-                        timings: RequestTimings {
-                            total_ms: 0,
-                            ttfb_ms: 0,
-                            body_read_ms: 0,
-                        },
-                    }
-                }
-            },
-        };
-    }
-
-    let start = Instant::now();
-    match builder.send().await {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            let ttfb_ms = start.elapsed().as_millis() as u64;
-            let body_start = Instant::now();
-            // Consume body to complete the request
-            let _ = resp.bytes().await;
-            let body_read_ms = body_start.elapsed().as_millis() as u64;
-            let duration_ms = ttfb_ms.saturating_add(body_read_ms);
-            let success = expected_status.map(|e| e == status).unwrap_or(true);
-            RequestResult {
-                status,
-                success,
-                error: if success {
-                    None
-                } else {
-                    Some(format!(
-                        "Expected status {}, got {}",
-                        expected_status.unwrap(),
-                        status
-                    ))
-                },
-                timings: RequestTimings {
-                    total_ms: duration_ms,
-                    ttfb_ms,
-                    body_read_ms,
-                },
+    builder = match &request.payload {
+        None => builder,
+        Some(BenchPayload::Json(body)) => builder.json(body),
+        Some(BenchPayload::Form(form)) => match http::encode_form_body(form) {
+            Ok(body) => builder.body(body),
+            Err(error) => return RequestResult::failed(0, error.to_string()),
+        },
+        Some(BenchPayload::Multipart { body, files }) => {
+            match http::async_multipart_form(body, files) {
+                Ok(form) => builder.multipart(form),
+                Err(error) => return RequestResult::failed(0, error.to_string()),
             }
         }
-        Err(e) => RequestResult {
-            status: 0,
-            success: false,
-            error: Some(e.to_string()),
-            timings: RequestTimings {
-                total_ms: 0,
-                ttfb_ms: 0,
-                body_read_ms: 0,
-            },
+    };
+
+    let start = Instant::now();
+    let response = match builder.send().await {
+        Ok(response) => response,
+        Err(e) => return RequestResult::failed(0, e.to_string()),
+    };
+    let ttfb_ms = start.elapsed().as_millis() as u64;
+    let response = match http::parse_async_response(response, ttfb_ms).await {
+        Ok(response) => response,
+        Err(e) => return RequestResult::failed(0, e.to_string()),
+    };
+
+    let error = response_failure(request.assertion.as_ref(), &response);
+    RequestResult {
+        status: response.status,
+        success: error.is_none(),
+        error,
+        timings: RequestTimings {
+            total_ms: response.timings.total_ms,
+            ttfb_ms: response.timings.ttfb_ms,
+            body_read_ms: response.timings.body_read_ms,
         },
     }
+}
+
+/// Why a benchmark response counts as a failure, or `None` when it passes.
+/// Uses the step's assertions exactly as `tarn run` does; without a
+/// `status` assertion, 4xx and 5xx responses fail.
+fn response_failure(
+    assertion: Option<&Assertion>,
+    response: &http::HttpResponse,
+) -> Option<String> {
+    if let Some(assertion) = assertion {
+        let results = assert::run_assertions(assertion, response);
+        if let Some(failed) = results.iter().find(|r| !r.passed) {
+            return Some(failed.message.clone());
+        }
+    }
+    let has_status_assertion = assertion.is_some_and(|a| a.status.is_some());
+    if !has_status_assertion && response.status >= 400 {
+        return Some(format!(
+            "HTTP {} (the step has no `assert.status`, so bench treats 4xx/5xx as failures)",
+            response.status
+        ));
+    }
+    None
 }
 
 fn aggregate_results(
@@ -511,6 +614,7 @@ fn aggregate_results(
         errors,
         gates: Vec::new(),
         passed_gates: true,
+        teardown_errors: Vec::new(),
     }
 }
 
@@ -628,30 +732,49 @@ fn percentile(sorted: &[u64], pct: f64) -> u64 {
     sorted[idx.min(sorted.len() - 1)]
 }
 
-fn resolve_step(test_file: &TestFile, step_index: usize) -> Result<&Step, TarnError> {
-    // Try flat steps first
-    if !test_file.steps.is_empty() {
-        return test_file.steps.get(step_index).ok_or_else(|| {
-            TarnError::Config(format!(
-                "Step index {} out of range (file has {} steps)",
-                step_index,
-                test_file.steps.len()
-            ))
-        });
-    }
+fn resolve_step<'a>(test_file: &'a TestFile, target: &BenchTarget) -> Result<&'a Step, TarnError> {
+    let (steps, scope): (&[Step], String) = match target.test {
+        Some(ref name) => {
+            let group = test_file.tests.get(name).ok_or_else(|| {
+                let known: Vec<&str> = test_file.tests.keys().map(String::as_str).collect();
+                TarnError::Config(if known.is_empty() {
+                    format!("Test '{}' not found: the file has no named tests", name)
+                } else {
+                    format!(
+                        "Test '{}' not found. Tests in this file: {}",
+                        name,
+                        known.join(", ")
+                    )
+                })
+            })?;
+            (&group.steps, format!("test '{}'", name))
+        }
+        None if !test_file.steps.is_empty() => (&test_file.steps, "the file".to_string()),
+        None => match test_file.tests.iter().next() {
+            Some((name, group)) => (&group.steps, format!("test '{}'", name)),
+            None => return Err(TarnError::Config("No steps found in test file".into())),
+        },
+    };
 
-    // Then try first test group's steps
-    if let Some((_, group)) = test_file.tests.iter().next() {
-        return group.steps.get(step_index).ok_or_else(|| {
+    match target.step {
+        StepRef::Index(index) => steps.get(index).ok_or_else(|| {
             TarnError::Config(format!(
-                "Step index {} out of range (test has {} steps)",
-                step_index,
-                group.steps.len()
+                "Step index {} out of range ({} has {} steps)",
+                index,
+                scope,
+                steps.len()
             ))
-        });
+        }),
+        StepRef::Name(ref name) => steps.iter().find(|s| &s.name == name).ok_or_else(|| {
+            let names: Vec<&str> = steps.iter().map(|s| s.name.as_str()).collect();
+            TarnError::Config(format!(
+                "Step '{}' not found in {}. Steps: {}",
+                name,
+                scope,
+                names.join(", ")
+            ))
+        }),
     }
-
-    Err(TarnError::Config("No steps found in test file".into()))
 }
 
 /// Render benchmark results as human-readable output.
@@ -761,6 +884,13 @@ pub fn render_human(result: &BenchResult) -> String {
         out.push_str(&format!("\n  {}:\n", "Errors".bold().red()));
         for e in &result.errors {
             out.push_str(&format!("    - {}\n", e.red()));
+        }
+    }
+
+    if !result.teardown_errors.is_empty() {
+        out.push_str(&format!("\n  {}:\n", "Teardown failures".bold().yellow()));
+        for e in &result.teardown_errors {
+            out.push_str(&format!("    - {}\n", e.yellow()));
         }
     }
 
@@ -928,25 +1058,121 @@ mod tests {
             errors: vec!["server error".into()],
             gates: Vec::new(),
             passed_gates: true,
+            teardown_errors: Vec::new(),
+        }
+    }
+
+    fn get_request(method: &str, assertion: Option<Assertion>) -> BenchRequest {
+        BenchRequest {
+            method: method.into(),
+            url: "http://127.0.0.1:1".into(),
+            headers: HashMap::new(),
+            payload: None,
+            timeout: Duration::from_secs(1),
+            assertion,
         }
     }
 
     #[tokio::test]
     async fn execute_single_rejects_invalid_method_token() {
         let client = reqwest::Client::new();
-        let result = execute_single(
-            &client,
-            "BAD METHOD",
-            "http://127.0.0.1:1",
-            &HashMap::new(),
-            None,
-            None,
-            None,
-        )
-        .await;
+        let result = execute_single(&client, &get_request("BAD METHOD", None), None).await;
 
         assert!(!result.success);
         assert!(result.error.unwrap().contains("Invalid HTTP method"));
+    }
+
+    fn response(status: u16, body: serde_json::Value) -> http::HttpResponse {
+        let body_bytes = serde_json::to_vec(&body).unwrap();
+        http::HttpResponse {
+            status,
+            url: "http://localhost/x".into(),
+            redirect_count: 0,
+            headers: HashMap::new(),
+            raw_headers: Vec::new(),
+            body_bytes,
+            body,
+            duration_ms: 5,
+            timings: http::ResponseTimings {
+                total_ms: 5,
+                ttfb_ms: 3,
+                body_read_ms: 2,
+                connect_ms: None,
+                tls_ms: None,
+            },
+        }
+    }
+
+    fn assertion(yaml: &str) -> Assertion {
+        serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn response_failure_applies_every_status_matcher_form() {
+        // Regression for issue #9: only `status: 200` used to be checked.
+        for spec in [
+            "status: 201",
+            "status: { in: [201, 202] }",
+            "status: { gte: 200, lt: 300 }",
+            "status: \"2xx\"",
+        ] {
+            let a = assertion(spec);
+            let failure = response_failure(Some(&a), &response(404, serde_json::json!({})));
+            assert!(failure.is_some(), "{spec} should reject 404");
+            assert!(
+                response_failure(Some(&a), &response(201, serde_json::json!({}))).is_none(),
+                "{spec} should accept 201"
+            );
+        }
+    }
+
+    #[test]
+    fn response_failure_checks_body_assertions() {
+        let a = assertion("status: 200\nbody:\n  \"$.status\": \"ok\"");
+        assert!(response_failure(
+            Some(&a),
+            &response(200, serde_json::json!({"status": "ok"}))
+        )
+        .is_none());
+        let failure = response_failure(
+            Some(&a),
+            &response(200, serde_json::json!({"status": "down"})),
+        )
+        .expect("wrong body must fail");
+        assert!(failure.contains("$.status"), "{failure}");
+    }
+
+    #[test]
+    fn response_failure_without_status_assertion_rejects_errors() {
+        assert!(response_failure(None, &response(200, serde_json::Value::Null)).is_none());
+        assert!(response_failure(None, &response(302, serde_json::Value::Null)).is_none());
+        let failure = response_failure(None, &response(500, serde_json::Value::Null)).unwrap();
+        assert!(failure.contains("HTTP 500"), "{failure}");
+
+        // Body-only assertions still get the 4xx/5xx default.
+        let body_only = assertion("body:\n  \"$.ok\": true");
+        assert!(response_failure(
+            Some(&body_only),
+            &response(503, serde_json::json!({"ok": true}))
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn response_failure_explicit_status_overrides_default() {
+        // A step that expects 404 must count 404 as success.
+        let a = assertion("status: 404");
+        assert!(response_failure(Some(&a), &response(404, serde_json::Value::Null)).is_none());
+    }
+
+    #[test]
+    fn step_ref_parses_index_or_name() {
+        assert_eq!("2".parse::<StepRef>(), Ok(StepRef::Index(2)));
+        assert_eq!(
+            "Create user".parse::<StepRef>(),
+            Ok(StepRef::Name("Create user".into()))
+        );
+        assert!("  ".parse::<StepRef>().is_err());
     }
 
     #[test]
@@ -1043,6 +1269,13 @@ mod tests {
         assert_eq!(agg.errors.len(), 2);
     }
 
+    fn target(test: Option<&str>, step: StepRef) -> BenchTarget {
+        BenchTarget {
+            test: test.map(str::to_string),
+            step,
+        }
+    }
+
     #[test]
     fn resolve_step_flat_steps() {
         let yaml = r#"
@@ -1058,11 +1291,28 @@ steps:
       url: "http://localhost"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let step = resolve_step(&tf, 0).unwrap();
-        assert_eq!(step.name, "first");
-        let step = resolve_step(&tf, 1).unwrap();
-        assert_eq!(step.name, "second");
-        assert!(resolve_step(&tf, 5).is_err());
+        assert_eq!(
+            resolve_step(&tf, &target(None, StepRef::Index(0)))
+                .unwrap()
+                .name,
+            "first"
+        );
+        assert_eq!(
+            resolve_step(&tf, &target(None, StepRef::Index(1)))
+                .unwrap()
+                .name,
+            "second"
+        );
+        assert_eq!(
+            resolve_step(&tf, &target(None, StepRef::Name("second".into())))
+                .unwrap()
+                .name,
+            "second"
+        );
+        let err = resolve_step(&tf, &target(None, StepRef::Index(5))).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "{err}");
+        let err = resolve_step(&tf, &target(None, StepRef::Name("third".into()))).unwrap_err();
+        assert!(err.to_string().contains("Steps: first, second"), "{err}");
     }
 
     #[test]
@@ -1070,16 +1320,53 @@ steps:
         let yaml = r#"
 name: test
 tests:
-  my_test:
+  first_test:
     steps:
       - name: grouped
         request:
           method: GET
           url: "http://localhost"
+  second_test:
+    steps:
+      - name: login
+        request:
+          method: POST
+          url: "http://localhost"
+      - name: profile
+        request:
+          method: GET
+          url: "http://localhost"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let step = resolve_step(&tf, 0).unwrap();
-        assert_eq!(step.name, "grouped");
+        // Without --test the first named test is used.
+        assert_eq!(
+            resolve_step(&tf, &target(None, StepRef::Index(0)))
+                .unwrap()
+                .name,
+            "grouped"
+        );
+        // --test reaches any named test.
+        assert_eq!(
+            resolve_step(&tf, &target(Some("second_test"), StepRef::Index(1)))
+                .unwrap()
+                .name,
+            "profile"
+        );
+        assert_eq!(
+            resolve_step(
+                &tf,
+                &target(Some("second_test"), StepRef::Name("login".into()))
+            )
+            .unwrap()
+            .name,
+            "login"
+        );
+        let err = resolve_step(&tf, &target(Some("nope"), StepRef::Index(0))).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("Tests in this file: first_test, second_test"),
+            "{err}"
+        );
     }
 
     #[test]

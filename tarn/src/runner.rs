@@ -1036,6 +1036,71 @@ fn filter_steps(
 /// teardown calls intentionally pass `None` so those phases do not
 /// consume positions in the `[index/total]` progress sequence — only
 /// real test work is counted.
+/// Captures and cookie jars carried between standalone lifecycle phases.
+/// `tarn bench` runs a file's `setup:` once, benchmarks one step with the
+/// captures it produced, then runs `teardown:` with the same state.
+#[derive(Debug, Default)]
+pub struct LifecycleState {
+    pub captures: HashMap<String, serde_json::Value>,
+    pub optional_unset: HashSet<String>,
+    pub cookie_jars: HashMap<String, CookieJar>,
+}
+
+/// Run one lifecycle phase (`setup:` or `teardown:` steps) of `test_file`
+/// outside a full file run, threading captures and cookies through
+/// `state`. `label` names the phase in fixtures and diagnostics.
+pub fn run_lifecycle_steps(
+    steps: &[Step],
+    test_file: &TestFile,
+    file_path: &str,
+    env: &HashMap<String, String>,
+    opts: &RunOptions,
+    state: &mut LifecycleState,
+    label: &str,
+) -> Result<Vec<StepResult>, TarnError> {
+    let client = http::HttpClient::new(&opts.http)?;
+    let redaction = test_file.redaction.clone().unwrap_or_default();
+    let mut redacted_values = collect_redacted_env_values(env, &redaction);
+    let cookies_enabled =
+        effective_cookie_mode(test_file.cookies, opts.cookie_jar_per_test) != CookieMode::Off;
+    let base_dir = Path::new(file_path)
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
+    run_steps(
+        steps,
+        env,
+        &mut state.captures,
+        &mut state.optional_unset,
+        test_file,
+        &redaction,
+        &mut redacted_values,
+        &client,
+        opts,
+        cookies_enabled,
+        &mut state.cookie_jars,
+        &base_dir,
+        FixtureScope {
+            file_path,
+            test_label: label,
+        },
+        None,
+    )
+}
+
+/// The cookie jar a step reads from, honouring `cookies:` on the step and
+/// `cookies: "off"` on the file.
+pub(crate) fn cookie_jar_for_step<'a>(
+    step: &Step,
+    test_file: &TestFile,
+    cookie_jars: &'a HashMap<String, CookieJar>,
+) -> Option<&'a CookieJar> {
+    if effective_cookie_mode(test_file.cookies, false) == CookieMode::Off {
+        return None;
+    }
+    resolve_jar_name(step).and_then(|name| cookie_jars.get(&name))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_steps(
     steps: &[Step],
@@ -1638,12 +1703,9 @@ fn quote(expr: &str) -> String {
 /// (typos, forgotten setup) and variables explicitly declared
 /// `optional:` / `when:`-gated in an earlier step — so the user sees
 /// the actionable root cause instead of one umbrella message.
-fn unresolved_template_step(
-    step: &Step,
-    request: &PreparedRequest,
-    request_info: &RequestInfo,
-    ctx: &Context,
-) -> Option<StepResult> {
+/// Every `{{ ... }}` reference left unresolved anywhere in a prepared
+/// request: URL, headers, JSON body, form fields and multipart parts.
+pub(crate) fn unresolved_request_refs(request: &PreparedRequest) -> Vec<String> {
     let mut raw = interpolation::find_unresolved(&request.url);
     for v in request.headers.values() {
         raw.extend(interpolation::find_unresolved(v));
@@ -1672,6 +1734,16 @@ fn unresolved_template_step(
             }
         }
     }
+    raw
+}
+
+fn unresolved_template_step(
+    step: &Step,
+    request: &PreparedRequest,
+    request_info: &RequestInfo,
+    ctx: &Context,
+) -> Option<StepResult> {
+    let raw = unresolved_request_refs(request);
     if raw.is_empty() {
         return None;
     }
@@ -1901,16 +1973,10 @@ fn http_failure_category(message: &str) -> FailureCategory {
     }
 }
 
-/// Parse a delay spec like "500ms" or "2s" into milliseconds.
+/// Parse a delay spec like "500ms" or "2s" into milliseconds. Malformed
+/// specs are rejected by `tarn validate` before a run starts.
 fn parse_delay(spec: &str) -> Option<u64> {
-    let spec = spec.trim();
-    if let Some(ms) = spec.strip_suffix("ms") {
-        ms.trim().parse().ok()
-    } else if let Some(s) = spec.strip_suffix('s') {
-        s.trim().parse::<u64>().ok().map(|v| v * 1000)
-    } else {
-        spec.parse().ok()
-    }
+    crate::duration::parse_duration_ms(spec).ok()
 }
 
 fn format_transport(transport: http::RequestTransportOptions) -> String {
@@ -1992,25 +2058,25 @@ fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
     }
 }
 
-struct PreparedRequest {
-    url: String,
-    headers: HashMap<String, String>,
-    body: Option<serde_json::Value>,
-    form: Option<IndexMap<String, String>>,
+pub(crate) struct PreparedRequest {
+    pub(crate) url: String,
+    pub(crate) headers: HashMap<String, String>,
+    pub(crate) body: Option<serde_json::Value>,
+    pub(crate) form: Option<IndexMap<String, String>>,
     /// Multipart body with every string field (field names/values and file
     /// path/filename/content_type) already template-resolved against `ctx`,
     /// mirroring how `body`/`form` are resolved here. Sending and reporting
     /// both read this resolved copy so multipart fields support the same
     /// `{{ capture.* }}` / `{{ env.* }}` / `{{ $fn() }}` syntax as JSON
     /// bodies. (NAZ-470)
-    multipart: Option<crate::model::MultipartBody>,
-    transport: http::RequestTransportOptions,
-    ctx: Context,
+    pub(crate) multipart: Option<crate::model::MultipartBody>,
+    pub(crate) transport: http::RequestTransportOptions,
+    pub(crate) ctx: Context,
     /// Deferred error from resolving `request.body_file` (unreadable file or
     /// invalid JSON). Surfaced by the runner as a graceful per-step failure
     /// so a broken body file never aborts the whole run — mirroring how
     /// transport/capture failures stay step-local.
-    body_error: Option<TarnError>,
+    pub(crate) body_error: Option<TarnError>,
 }
 
 /// Resolve `{{ ... }}` templates in every string of a multipart body —
@@ -2175,7 +2241,7 @@ fn apply_auth_header(
 }
 
 /// Prepare interpolated request parts from a step.
-fn prepare_request(
+pub(crate) fn prepare_request(
     step: &Step,
     env: &HashMap<String, String>,
     captures: &HashMap<String, serde_json::Value>,
@@ -3243,7 +3309,7 @@ fn truncate_str(s: &str, max_len: usize) -> &str {
 }
 
 /// Interpolate template expressions within assertion values.
-fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Assertion {
+pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Assertion {
     let mut result = assertion.clone();
 
     // Interpolate header assertion values
@@ -3281,6 +3347,40 @@ fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Assertion {
     }
 
     result
+}
+
+/// Every `{{ ... }}` reference left unresolved in an interpolated
+/// assertion: header values, body assertion values (at any depth),
+/// duration spec and redirect URL.
+pub(crate) fn unresolved_assertion_refs(assertion: &Assertion) -> Vec<String> {
+    fn scan_yaml(value: &serde_yaml::Value, out: &mut Vec<String>) {
+        match value {
+            serde_yaml::Value::String(s) => out.extend(interpolation::find_unresolved(s)),
+            serde_yaml::Value::Mapping(map) => map.values().for_each(|v| scan_yaml(v, out)),
+            serde_yaml::Value::Sequence(seq) => seq.iter().for_each(|v| scan_yaml(v, out)),
+            serde_yaml::Value::Tagged(tagged) => scan_yaml(&tagged.value, out),
+            _ => {}
+        }
+    }
+
+    let mut raw = Vec::new();
+    if let Some(ref headers) = assertion.headers {
+        for value in headers.values() {
+            raw.extend(interpolation::find_unresolved(value));
+        }
+    }
+    if let Some(ref body) = assertion.body {
+        for value in body.values() {
+            scan_yaml(value, &mut raw);
+        }
+    }
+    if let Some(ref duration) = assertion.duration {
+        raw.extend(interpolation::find_unresolved(duration));
+    }
+    if let Some(url) = assertion.redirect.as_ref().and_then(|r| r.url.as_ref()) {
+        raw.extend(interpolation::find_unresolved(url));
+    }
+    raw
 }
 
 /// Interpolate `{{ }}` templates within a serde_yaml::Value.

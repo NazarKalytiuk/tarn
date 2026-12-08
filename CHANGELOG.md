@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Fixed
+
+- **`tarn bench` checks responses the way `tarn run` does** (issue #9). Every response is evaluated against the step's whole `assert:` block, so `status: { in: [...] }`, ranges, `"2xx"` and body/header assertions now count mismatches as failures; before, only an exact `status: 200` was checked and everything else was reported as success. A step without `assert.status` counts 4xx/5xx as failures.
+- `tarn bench` builds requests through the runner: `graphql`, `multipart` and `body_file` are sent (they were silently dropped), templates are interpolated per request (fresh `$uuid` each time), and the step's `timeout` / redirect settings apply instead of a fixed 30 s.
+- `tarn bench -c 0` no longer hangs; `-n 0`, malformed `--ramp-up` and unknown `--format` values are rejected instead of being ignored.
+- `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
+- `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
+
+### Added
+
+- `tarn bench` runs the file's `setup:` once before benchmarking and `teardown:` after, so authenticated endpoints can be benchmarked with captured tokens. New `--test <NAME>`; `--step` accepts a step name.
+- `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
+- GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
+
 ## 0.14.1 — Resolve templates in `multipart` fields (NAZ-470)
 
 `multipart` field values now go through the same template resolution as every other request part. Previously a multipart field shipped its raw text, so `value: "{{ capture.mfg_id }}"` sent the literal string `{{ capture.mfg_id }}` to the server while the identical placeholder inside a JSON `body` resolved correctly.

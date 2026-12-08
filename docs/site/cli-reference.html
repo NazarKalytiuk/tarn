@@ -258,7 +258,7 @@
             </div>
 
             <h2 id="tarn-bench">tarn bench</h2>
-            <p><strong>Purpose:</strong> Benchmark a test step with concurrent requests.</p>
+            <p><strong>Purpose:</strong> Benchmark a test step with concurrent requests. The file's <code>setup:</code> runs once first (so the step can use its captures), <code>teardown:</code> once at the end. Each request is built and interpolated exactly like <code>tarn run</code> builds it, and every response is checked against the step's full <code>assert:</code> block. A step without <code>assert.status</code> counts 4xx/5xx responses as failures.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
@@ -271,10 +271,17 @@
                   <tr><td><code>PATH</code></td><td>Test file (required)</td></tr>
                   <tr><td><code>-n, --requests &lt;N&gt;</code></td><td>Total requests (default 100)</td></tr>
                   <tr><td><code>-c, --concurrency &lt;N&gt;</code></td><td>Concurrent workers (default 10)</td></tr>
-                  <tr><td><code>--step &lt;INDEX&gt;</code></td><td>Step index to benchmark (default 0)</td></tr>
-                  <tr><td><code>--ramp-up &lt;DURATION&gt;</code></td><td>Ramp-up duration</td></tr>
+                  <tr><td><code>--test &lt;NAME&gt;</code></td><td>Named test containing the step (default: flat <code>steps:</code>, else the first test)</td></tr>
+                  <tr><td><code>--step &lt;INDEX|NAME&gt;</code></td><td>Step to benchmark: 0-based index or exact name (default 0)</td></tr>
+                  <tr><td><code>--ramp-up &lt;DURATION&gt;</code></td><td>Ramp-up duration, e.g. <code>5s</code>, <code>1.5s</code>, <code>500ms</code></td></tr>
+                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>human</code> (default), <code>json</code> or <code>csv</code></td></tr>
+                  <tr><td><code>--export &lt;FORMAT=PATH&gt;</code></td><td>Also write <code>json</code>, <code>csv</code> or <code>human</code> output to a file (repeatable)</td></tr>
+                  <tr><td><code>--var</code>, <code>--env</code></td><td>Same as <code>tarn run</code></td></tr>
                   <tr><td><code>--fail-under-rps &lt;N&gt;</code></td><td>Fail if throughput below N req/s</td></tr>
+                  <tr><td><code>--fail-above-error-rate &lt;PCT&gt;</code></td><td>Fail if the share of failed requests is above PCT percent</td></tr>
                   <tr><td><code>--fail-above-p95-ms &lt;N&gt;</code></td><td>Fail if p95 latency above N ms</td></tr>
+                  <tr><td><code>--fail-above-p99-ms &lt;N&gt;</code></td><td>Fail if p99 latency above N ms</td></tr>
+                  <tr><td><code>--proxy</code>, <code>--cacert</code>, <code>--insecure</code>, <code>--http2</code>, …</td><td>Same transport flags as <code>tarn run</code></td></tr>
                 </tbody>
               </table>
             </div>
