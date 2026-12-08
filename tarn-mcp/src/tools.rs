@@ -284,6 +284,38 @@ struct RunOutputs {
     executed_files: Vec<String>,
 }
 
+/// Project-wide problems would fail every file identically: an unknown
+/// `env`, an unset `${VAR}` in a shared env file, or an unusable HTTP
+/// transport (missing `cacert`, bad proxy). Refuse the run before
+/// creating a run directory. Per-file problems (a file's own YAML or
+/// inline `env:`) are reported as that file's failure instead.
+fn check_project_preflight(
+    workspace_root: &Path,
+    env_name: Option<&str>,
+    cli_vars: &[(String, String)],
+    opts: &RunOptions,
+) -> Result<(), ToolError> {
+    let data = json!({
+        "workspace_root": workspace_root.display().to_string(),
+        "env": env_name,
+    });
+    let project_config = config::load_config(workspace_root)
+        .map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data.clone()))?;
+    env::resolve_env_with_profiles(
+        &std::collections::HashMap::new(),
+        env_name,
+        cli_vars,
+        workspace_root,
+        &project_config.env_file,
+        &project_config.environments,
+    )
+    .map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data.clone()))?;
+    let transport = HttpTransportConfig::merge(&project_config.http_transport(), &opts.http);
+    tarn::http::HttpClient::new(&transport)
+        .map(|_| ())
+        .map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_and_persist(
     cwd: &ResolvedCwd,
@@ -306,6 +338,8 @@ fn execute_and_persist(
     } else {
         config::find_project_root(&cwd.path).unwrap_or_else(|| cwd.path.clone())
     };
+
+    check_project_preflight(&workspace_root, env_name, cli_vars, opts)?;
 
     let run_id = report::run_dir::generate_run_id(started_at);
     let run_dir = report::run_dir::ensure_run_directory(&workspace_root, &run_id).map_err(|e| {
@@ -337,9 +371,15 @@ fn execute_and_persist(
     let mut file_results = Vec::new();
     for file_path in files {
         let fp = Path::new(file_path);
-        let test_file = parser::parse_file(fp).map_err(|e| {
-            ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({ "file": file_path }))
-        })?;
+        // A file that cannot be parsed fails on its own; the other
+        // files still run (same rule as the CLI).
+        let test_file = match parser::parse_file(fp) {
+            Ok(test_file) => test_file,
+            Err(e) => {
+                file_results.push(runner::file_error_result(file_path, &e));
+                continue;
+            }
+        };
         // Same rule as the CLI: a file the filters exclude entirely is
         // neither run nor reported as a passed, empty file.
         if (!tag_filter.is_empty() || !selectors.is_empty())
@@ -353,17 +393,20 @@ fn execute_and_persist(
                 "workspace_root": workspace_root.display().to_string(),
             }))
         })?;
-        let resolved_env = env::resolve_env_with_profiles(
+        let resolved_env = match env::resolve_env_with_profiles(
             &test_file.env,
             env_name,
             cli_vars,
             &workspace_root,
             &project_config.env_file,
             &project_config.environments,
-        )
-        .map_err(|e| {
-            ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({ "file": file_path }))
-        })?;
+        ) {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                file_results.push(runner::file_error_result(file_path, &e));
+                continue;
+            }
+        };
 
         // NAZ-466: merge `tarn.config.yaml` HTTP transport (insecure,
         // cacert, cert/key, proxy, etc.) into the per-file RunOptions
@@ -381,10 +424,7 @@ fn execute_and_persist(
         // only needs the terminal run_completed envelope so tools/list
         // consumers still get a clean stream for --agent-style tailing.
         let result = runner::run_file(&test_file, file_path, &resolved_env, tag_filter, &file_opts)
-            .map_err(|e| {
-                ToolError::new(ERR_RUN_FAILED, e.to_string())
-                    .with_data(json!({ "file": file_path }))
-            })?;
+            .unwrap_or_else(|e| runner::file_error_result(file_path, &e));
 
         file_results.push(result);
     }
@@ -1011,6 +1051,8 @@ fn execute_and_persist_with_selectors(
         config::find_project_root(&cwd.path).unwrap_or_else(|| cwd.path.clone())
     };
 
+    check_project_preflight(&workspace_root, env_name, cli_vars, opts)?;
+
     let run_id = report::run_dir::generate_run_id(started_at);
     let run_dir = report::run_dir::ensure_run_directory(&workspace_root, &run_id).map_err(|e| {
         ToolError::new(
@@ -1038,9 +1080,15 @@ fn execute_and_persist_with_selectors(
     let mut file_results = Vec::new();
     for file_path in files {
         let fp = Path::new(file_path);
-        let test_file = parser::parse_file(fp).map_err(|e| {
-            ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({ "file": file_path }))
-        })?;
+        // A file that cannot be parsed fails on its own; the other
+        // files still run (same rule as the CLI).
+        let test_file = match parser::parse_file(fp) {
+            Ok(test_file) => test_file,
+            Err(e) => {
+                file_results.push(runner::file_error_result(file_path, &e));
+                continue;
+            }
+        };
         if runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) == 0 {
             continue;
         }
@@ -1049,17 +1097,20 @@ fn execute_and_persist_with_selectors(
                 "workspace_root": workspace_root.display().to_string(),
             }))
         })?;
-        let resolved_env = env::resolve_env_with_profiles(
+        let resolved_env = match env::resolve_env_with_profiles(
             &test_file.env,
             env_name,
             cli_vars,
             &workspace_root,
             &project_config.env_file,
             &project_config.environments,
-        )
-        .map_err(|e| {
-            ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({ "file": file_path }))
-        })?;
+        ) {
+            Ok(resolved) => resolved,
+            Err(e) => {
+                file_results.push(runner::file_error_result(file_path, &e));
+                continue;
+            }
+        };
 
         // NAZ-466: same project-config TLS merge as `execute_and_persist`
         // — without it the rerun path (`tarn_rerun_failed`) would skip
@@ -1082,9 +1133,7 @@ fn execute_and_persist_with_selectors(
             &mut cookie_jars,
             None,
         )
-        .map_err(|e| {
-            ToolError::new(ERR_RUN_FAILED, e.to_string()).with_data(json!({ "file": file_path }))
-        })?;
+        .unwrap_or_else(|e| runner::file_error_result(file_path, &e));
         file_results.push(result);
     }
 

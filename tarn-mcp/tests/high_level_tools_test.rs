@@ -468,3 +468,60 @@ fn tarn_run_with_tag_that_matches_nothing_is_an_error() {
     // Nothing ran, so no run directory was created.
     assert!(!tmp.path().join(".tarn/runs").exists());
 }
+
+#[test]
+fn tarn_run_reports_broken_file_and_still_runs_the_rest() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::always_200();
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+    std::fs::write(
+        tmp.path().join("tests/broken.tarn.yaml"),
+        "name: broken\nsteps:\n  - name: x\n    request: { method: GET\n",
+    )
+    .unwrap();
+
+    let resp = tarn_mcp::tools::tarn_run_agent(&json!({
+        "cwd": tmp.path().to_string_lossy(),
+        "path": "tests",
+    }))
+    .expect("a broken file must not abort the whole run");
+    let report_path = resp["artifacts"]["report"].as_str().unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{report}");
+    let broken = files
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().ends_with("broken.tarn.yaml"))
+        .unwrap();
+    assert_eq!(broken["status"], "FAILED");
+    assert_eq!(broken["setup"][0]["failure_category"], "parse_error");
+    let users = files
+        .iter()
+        .find(|f| f["file"].as_str().unwrap().ends_with("users.tarn.yaml"))
+        .unwrap();
+    assert_eq!(users["status"], "PASSED");
+}
+
+#[test]
+fn tarn_run_with_unknown_env_is_an_error_before_any_run() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::always_200();
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+
+    let err = tarn_mcp::tools::tarn_run(&json!({
+        "cwd": tmp.path().to_string_lossy(),
+        "path": "tests",
+        "env": "nope",
+    }))
+    .expect_err("unknown env must be rejected");
+    assert_eq!(err.code, tarn_mcp::tools::ERR_PARSE);
+    assert!(
+        err.message.contains("unknown environment 'nope'"),
+        "{}",
+        err.message
+    );
+    assert!(!tmp.path().join(".tarn/runs").exists());
+}

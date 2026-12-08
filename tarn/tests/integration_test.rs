@@ -8989,3 +8989,88 @@ tests:
         .unwrap();
     assert!(url.ends_with("m=xyz"), "{url}");
 }
+
+// B6: one broken file or failing script must not abort the whole run.
+#[test]
+fn script_error_and_broken_file_do_not_abort_the_run() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let base = server.base_url();
+    write_test_file(
+        &dir,
+        "a.tarn.yaml",
+        &format!("name: a\nsteps:\n  - name: ok a\n    request: {{ method: GET, url: \"{base}/health\" }}\n"),
+    );
+    write_test_file(
+        &dir,
+        "b.tarn.yaml",
+        &format!(
+            r#"name: b
+teardown:
+  - name: cleanup b
+    request: {{ method: GET, url: "{base}/health" }}
+steps:
+  - name: lua boom
+    request: {{ method: GET, url: "{base}/health" }}
+    script: |
+      error("boom")
+  - name: after lua
+    request: {{ method: GET, url: "{base}/health" }}
+"#
+        ),
+    );
+    write_test_file(
+        &dir,
+        "c.tarn.yaml",
+        &format!("name: c\nsteps:\n  - name: ok c\n    request: {{ method: GET, url: \"{base}/health\" }}\n"),
+    );
+    write_test_file(
+        &dir,
+        "d.tarn.yaml",
+        "name: broken\nsteps:\n  - name: x\n    request: { method: GET\n",
+    );
+
+    for parallel in [false, true] {
+        let mut args = vec![
+            "run".to_string(),
+            dir.path().display().to_string(),
+            "--format".into(),
+            "json".into(),
+            "--no-last-run-json".into(),
+        ];
+        if parallel {
+            args.extend(["--parallel".into(), "--no-parallel-warning".into()]);
+        }
+        let output = tarn().args(&args).output().unwrap();
+        // Parse error outranks assertion failures in the exit code.
+        assert_eq!(output.status.code(), Some(2), "parallel={parallel}");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|e| panic!("report must still be written ({e})"));
+        let files = json["files"].as_array().unwrap();
+        assert_eq!(files.len(), 4, "parallel={parallel}: {json}");
+        let by_name = |suffix: &str| {
+            files
+                .iter()
+                .find(|f| f["file"].as_str().unwrap().ends_with(suffix))
+                .unwrap_or_else(|| panic!("{suffix} missing"))
+        };
+        assert_eq!(by_name("a.tarn.yaml")["status"], "PASSED");
+        assert_eq!(by_name("c.tarn.yaml")["status"], "PASSED");
+
+        let b = by_name("b.tarn.yaml");
+        assert_eq!(b["status"], "FAILED");
+        let steps = b["tests"][0]["steps"].as_array().unwrap();
+        assert_eq!(steps[0]["status"], "FAILED");
+        let failure = steps[0]["assertions"]["failures"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert!(failure.contains("script of step 'lua boom'"), "{failure}");
+        assert_eq!(steps[1]["status"], "PASSED", "later steps still run");
+        assert_eq!(b["teardown"][0]["status"], "PASSED", "teardown runs");
+
+        let d = by_name("d.tarn.yaml");
+        assert_eq!(d["status"], "FAILED");
+        assert_eq!(d["setup"][0]["name"], "load file");
+        assert_eq!(d["setup"][0]["failure_category"], "parse_error");
+    }
+}

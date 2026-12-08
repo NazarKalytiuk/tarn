@@ -1023,6 +1023,30 @@ fn run_command(
         }
     };
 
+    // Project-wide problems (unknown --env, an unset `${VAR}` in a
+    // shared env file, an unusable transport) would fail every file the
+    // same way: stop before running anything. Problems specific to one file (its
+    // YAML, its inline `env:`) fail only that file further down.
+    if let Err(e) = env::resolve_env_with_profiles(
+        &std::collections::HashMap::new(),
+        env_name,
+        &cli_vars,
+        &project.root_dir,
+        &project.config.env_file,
+        &project.config.environments,
+    ) {
+        eprintln!("Error: {}", e);
+        return e.exit_code();
+    }
+    // Same for the HTTP transport (missing cacert/cert/key, bad proxy).
+    if let Err(e) = tarn::http::HttpClient::new(&resolve_http_transport_config(
+        &project.config,
+        &cli_http_transport,
+    )) {
+        eprintln!("Error: {}", e);
+        return e.exit_code();
+    }
+
     // NAZ-403: a rerun bypasses workspace discovery — the files list is
     // derived from the source `failures.json`. That keeps rerun runs
     // narrow (no incidental execution of files that never failed) and
@@ -2971,6 +2995,76 @@ fn open_report_in_browser(report_path: &Path) {
     }
 }
 
+/// Parse `files` up front. Returns the parsed files the filters select
+/// and, separately, the files that failed to parse (reported as failed
+/// files without stopping the run). With filters active, files they
+/// exclude entirely are dropped: not run (not even their setup) and not
+/// listed in the report as passed, empty files.
+fn parse_selected_files(
+    files: &[String],
+    tag_filter: &[String],
+    selectors: &[Selector],
+) -> ParsedFiles {
+    let filtering = !tag_filter.is_empty() || !selectors.is_empty();
+    let mut parsed = Vec::new();
+    let mut errors = Vec::new();
+    for file_path in files {
+        match parser::parse_file(Path::new(file_path)) {
+            Ok(test_file) => {
+                if !filtering
+                    || runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) > 0
+                {
+                    parsed.push((file_path.clone(), test_file));
+                }
+            }
+            Err(error) => errors.push((file_path.clone(), error)),
+        }
+    }
+    ParsedFiles {
+        selected: parsed,
+        errors,
+    }
+}
+
+/// Outcome of [`parse_selected_files`].
+struct ParsedFiles {
+    /// Parsed files the filters select, in input order.
+    selected: Vec<(String, TestFile)>,
+    /// Files that failed to parse, with the error.
+    errors: Vec<(String, TarnError)>,
+}
+
+/// Per-file wiring shared by the sequential and parallel executors:
+/// project defaults, CLI redaction headers, transport config and the
+/// file's resolved environment.
+fn prepare_file_run(
+    parsed: &TestFile,
+    file_path: &str,
+    env_name: Option<&str>,
+    cli_vars: &[(String, String)],
+    run_opts: &runner::RunOptions,
+    extra_redact_headers: &[String],
+) -> Result<
+    (
+        TestFile,
+        std::collections::HashMap<String, String>,
+        runner::RunOptions,
+    ),
+    TarnError,
+> {
+    let path = Path::new(file_path);
+    let mut test_file = parsed.clone();
+    let project = load_project_context(path.parent().unwrap_or(Path::new(".")))?;
+    apply_project_defaults(&mut test_file, &project.config);
+    apply_cli_extra_redact_headers(&mut test_file, extra_redact_headers);
+    let file_run_opts = runner::RunOptions {
+        http: resolve_http_transport_config(&project.config, &run_opts.http),
+        ..run_opts.clone()
+    };
+    let resolved_env = resolve_env_for_file(&test_file, path, env_name, cli_vars)?;
+    Ok((test_file, resolved_env, file_run_opts))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_files_sequential(
     files: &[String],
@@ -2984,7 +3078,6 @@ fn run_files_sequential(
     events: Option<&std::sync::Arc<tarn::report::event_stream::EventStream>>,
     extra_redact_headers: &[String],
 ) -> Result<Vec<tarn::assert::types::FileResult>, (i32, String)> {
-    let mut results = Vec::new();
     let mut cookie_jars = if let Some(path) = cookie_jar_path {
         cookie::load_named_jars(Path::new(path)).map_err(|e| (e.exit_code(), e.to_string()))?
     } else {
@@ -2996,23 +3089,19 @@ fn run_files_sequential(
     // becomes the `Y` in `[X/Y]` and must be stable across the whole
     // run; a single shared `ProgressCounter` then hands out the `X`
     // positions in order as steps complete.
-    let mut parsed: Vec<(String, tarn::model::TestFile)> = files
+    // A file that fails to parse becomes a failed FileResult; the
+    // remaining files still run.
+    let ParsedFiles {
+        selected: parsed,
+        errors: parse_errors,
+    } = parse_selected_files(files, tag_filter, selectors);
+    let parse_observers = runner::RunObservers::new()
+        .with_progress(progress)
+        .with_events(events);
+    let mut results: Vec<tarn::assert::types::FileResult> = parse_errors
         .iter()
-        .map(|file_path| {
-            let path = Path::new(file_path);
-            let test_file = parser::parse_file(path).map_err(|e| (e.exit_code(), e.to_string()))?;
-            Ok::<_, (i32, String)>((file_path.clone(), test_file))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    // Files the filters exclude entirely are not run (not even their
-    // setup) and are left out of the report instead of showing up as
-    // passed files with nothing in them.
-    if !tag_filter.is_empty() || !selectors.is_empty() {
-        parsed.retain(|(file_path, test_file)| {
-            runner::planned_test_steps(file_path, test_file, tag_filter, selectors) > 0
-        });
-    }
+        .map(|(file_path, error)| runner::report_file_error(file_path, error, &parse_observers))
+        .collect();
 
     let total_planned = runner::count_planned_test_steps(&parsed, tag_filter, selectors);
     let progress_counter = if total_planned > 0 {
@@ -3024,33 +3113,31 @@ fn run_files_sequential(
     };
 
     for (file_path, parsed_test_file) in &parsed {
-        let path = Path::new(file_path);
-        let mut test_file = parsed_test_file.clone();
-        let project = load_project_context(path.parent().unwrap_or(Path::new(".")))
-            .map_err(|e| (e.exit_code(), e.to_string()))?;
-        apply_project_defaults(&mut test_file, &project.config);
-        apply_cli_extra_redact_headers(&mut test_file, extra_redact_headers);
-        let file_run_opts = runner::RunOptions {
-            http: resolve_http_transport_config(&project.config, &run_opts.http),
-            ..run_opts.clone()
-        };
-        let resolved_env = resolve_env_for_file(&test_file, path, env_name, cli_vars)
-            .map_err(|e| (e.exit_code(), e.to_string()))?;
         let observers = runner::RunObservers::new()
             .with_progress(progress)
             .with_events(events)
             .with_progress_counter(progress_counter.as_ref());
-        let result = runner::run_file_with_observers(
-            &test_file,
+        let result = prepare_file_run(
+            parsed_test_file,
             file_path,
-            &resolved_env,
-            tag_filter,
-            selectors,
-            &file_run_opts,
-            &mut cookie_jars,
-            &observers,
+            env_name,
+            cli_vars,
+            run_opts,
+            extra_redact_headers,
         )
-        .map_err(|e| (e.exit_code(), e.to_string()))?;
+        .and_then(|(test_file, resolved_env, file_run_opts)| {
+            runner::run_file_with_observers(
+                &test_file,
+                file_path,
+                &resolved_env,
+                tag_filter,
+                selectors,
+                &file_run_opts,
+                &mut cookie_jars,
+                &observers,
+            )
+        })
+        .unwrap_or_else(|e| runner::report_file_error(file_path, &e, &observers));
         results.push(result);
     }
 
@@ -3081,23 +3168,17 @@ fn run_files_parallel(
     // `serial_only` and `group:` without re-reading YAML from the
     // parallel workers. Parsed `TestFile`s are also reused by the
     // actual execution below, saving a second parse per file.
-    let mut parsed: Vec<(String, tarn::model::TestFile)> = files
+    let ParsedFiles {
+        selected: parsed,
+        errors: parse_errors,
+    } = parse_selected_files(files, tag_filter, selectors);
+    let parse_observers = runner::RunObservers::new()
+        .with_progress(progress)
+        .with_events(events);
+    let parse_error_results: Vec<tarn::assert::types::FileResult> = parse_errors
         .iter()
-        .map(|file_path| {
-            let path = Path::new(file_path);
-            let test_file = parser::parse_file(path).map_err(|e| (e.exit_code(), e.to_string()))?;
-            Ok::<_, (i32, String)>((file_path.clone(), test_file))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    // Files the filters exclude entirely are not run (not even their
-    // setup) and are left out of the report instead of showing up as
-    // passed files with nothing in them.
-    if !tag_filter.is_empty() || !selectors.is_empty() {
-        parsed.retain(|(file_path, test_file)| {
-            runner::planned_test_steps(file_path, test_file, tag_filter, selectors) > 0
-        });
-    }
+        .map(|(file_path, error)| runner::report_file_error(file_path, error, &parse_observers))
+        .collect();
 
     let metadata: Vec<runner::SchedulingMetadata> = parsed
         .iter()
@@ -3159,7 +3240,7 @@ fn run_files_parallel(
                     progress,
                     events,
                     progress_counter.as_ref(),
-                )?);
+                ));
             }
             Ok::<_, (i32, String)>(bucket_results)
         })
@@ -3191,11 +3272,14 @@ fn run_files_parallel(
             progress,
             events,
             progress_counter.as_ref(),
-        )?);
+        ));
     }
 
-    let mut results: Vec<tarn::assert::types::FileResult> =
-        parallel_results.into_iter().chain(serial_results).collect();
+    let mut results: Vec<tarn::assert::types::FileResult> = parallel_results
+        .into_iter()
+        .chain(serial_results)
+        .chain(parse_error_results)
+        .collect();
 
     // Sort for deterministic output
     results.sort_by(|a, b| a.file.cmp(&b.file));
@@ -3219,19 +3303,7 @@ fn execute_one_file(
     progress: Option<&(dyn ProgressReporter + Send + Sync)>,
     events: Option<&std::sync::Arc<tarn::report::event_stream::EventStream>>,
     progress_counter: Option<&std::sync::Arc<runner::ProgressCounter>>,
-) -> Result<tarn::assert::types::FileResult, (i32, String)> {
-    let path = Path::new(file_path);
-    let mut test_file = test_file.clone();
-    let project = load_project_context(path.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| (e.exit_code(), e.to_string()))?;
-    apply_project_defaults(&mut test_file, &project.config);
-    apply_cli_extra_redact_headers(&mut test_file, extra_redact_headers);
-    let file_run_opts = runner::RunOptions {
-        http: resolve_http_transport_config(&project.config, &run_opts.http),
-        ..run_opts.clone()
-    };
-    let resolved_env = resolve_env_for_file(&test_file, path, env_name, cli_vars)
-        .map_err(|e| (e.exit_code(), e.to_string()))?;
+) -> tarn::assert::types::FileResult {
     let mut local_jars = std::collections::HashMap::new();
     // In parallel mode the progress reporter only fires on
     // `file_finished` (see `HumanProgress::Parallel`). The events
@@ -3243,21 +3315,31 @@ fn execute_one_file(
     let observers = runner::RunObservers::new()
         .with_events(events)
         .with_progress_counter(progress_counter);
-    let result = runner::run_file_with_observers(
-        &test_file,
+    let result = prepare_file_run(
+        test_file,
         file_path,
-        &resolved_env,
-        tag_filter,
-        selectors,
-        &file_run_opts,
-        &mut local_jars,
-        &observers,
+        env_name,
+        cli_vars,
+        run_opts,
+        extra_redact_headers,
     )
-    .map_err(|e| (e.exit_code(), e.to_string()))?;
+    .and_then(|(test_file, resolved_env, file_run_opts)| {
+        runner::run_file_with_observers(
+            &test_file,
+            file_path,
+            &resolved_env,
+            tag_filter,
+            selectors,
+            &file_run_opts,
+            &mut local_jars,
+            &observers,
+        )
+    })
+    .unwrap_or_else(|e| runner::report_file_error(file_path, &e, &observers));
     if let Some(p) = progress {
         p.file_finished(&result);
     }
-    Ok(result)
+    result
 }
 
 /// Scheduling-side fallback for worker count when `--jobs` is not set.
