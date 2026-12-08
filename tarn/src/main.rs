@@ -31,211 +31,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     /// Run test files
-    Run {
-        /// Test file or directory to run
-        path: Option<String>,
-
-        /// Output format target(s): human, json, junit, tap, html, curl, curl-all, compact, llm, or FORMAT=PATH.
-        /// When omitted, tarn picks `human` on a TTY and `llm` when stdout is piped (so an LLM never sees boxed headers by default).
-        #[arg(long, value_delimiter = ',')]
-        format: Vec<String>,
-
-        /// JSON report mode: verbose (default) or compact
-        #[arg(long = "json-mode", default_value = "verbose")]
-        json_mode: String,
-
-        /// Filter by tag (comma-separated, AND logic)
-        #[arg(long)]
-        tag: Option<String>,
-
-        /// Select a single file, test, or step (repeatable).
-        /// Form: FILE[::TEST[::STEP]]. STEP may be a name or a 0-based index.
-        /// Multiple --select flags union; combined with --tag they AND.
-        #[arg(long = "select", value_name = "FILE[::TEST[::STEP]]")]
-        select: Vec<String>,
-
-        /// Restrict the run to a single named test. Ergonomic shorthand for
-        /// `--select FILE::TEST`; internally composed against every file in
-        /// the discovery set. Combine with `--step-filter` to narrow further.
-        #[arg(long = "test-filter", value_name = "NAME")]
-        test_filter: Option<String>,
-
-        /// Restrict the run to a single step within the `--test-filter` test.
-        /// Accepts a 0-based numeric index or an exact step name. When used
-        /// without `--test-filter` it applies to the flat-steps form of the
-        /// file. Internally composes into the selector grammar.
-        #[arg(long = "step-filter", value_name = "INDEX|NAME")]
-        step_filter: Option<String>,
-
-        /// Override environment variables (key=value)
-        #[arg(long = "var", value_name = "KEY=VALUE")]
-        vars: Vec<String>,
-
-        /// Environment name (loads tarn.env.{name}.yaml)
-        #[arg(long = "env")]
-        env_name: Option<String>,
-
-        /// Print full request/response for every step
-        #[arg(short, long)]
-        verbose: bool,
-
-        /// Include response body, response headers, and captures in the
-        /// report for every step (not just failed ones). Works with
-        /// `json`, `html`, `compact`, and `llm` formats. Use
-        /// `--max-body` to cap body size.
-        #[arg(long = "verbose-responses")]
-        verbose_responses: bool,
-
-        /// Maximum response body size (bytes) embedded in the report
-        /// when `--verbose-responses` or a per-step `debug: true`
-        /// causes the body to be recorded. Larger bodies are truncated
-        /// with a `"...<truncated: N bytes>"` marker.
-        #[arg(long = "max-body", value_name = "BYTES", default_value_t = tarn::runner::DEFAULT_MAX_BODY_BYTES)]
-        max_body: usize,
-
-        /// Show only failed tests and steps in the output.
-        /// `--only-fails` is accepted as an alias.
-        #[arg(long = "only-failed", alias = "only-fails")]
-        only_failed: bool,
-
-        /// Disable streaming progress output (print the final report in one batch)
-        #[arg(long = "no-progress")]
-        no_progress: bool,
-
-        /// Stream NDJSON events to stdout for machine-readable progress.
-        /// Mutually exclusive with any --format target that writes to stdout.
-        #[arg(long = "ndjson", conflicts_with = "no_progress")]
-        ndjson: bool,
-
-        /// Show interpolated requests without sending them
-        #[arg(long)]
-        dry_run: bool,
-
-        /// Watch for changes and rerun on file save
-        #[arg(short, long)]
-        watch: bool,
-
-        /// Run test files in parallel. Only safe when tests don't share
-        /// mutable state (DB rows, global counters, filesystem fixtures).
-        /// Mark state-sharing files with `serial_only: true` or bucket
-        /// them with a shared `group:` name; opt in via
-        /// `parallel_opt_in: true` in `tarn.config.yaml` to silence the
-        /// startup warning once the suite has been audited.
-        #[arg(long)]
-        parallel: bool,
-
-        /// Number of parallel workers (default: number of CPUs)
-        #[arg(short, long)]
-        jobs: Option<usize>,
-
-        /// Suppress the `--parallel` isolation warning. Use in CI once
-        /// the suite has been verified safe for concurrent execution.
-        /// Prefer setting `parallel_opt_in: true` in the project
-        /// config; this flag is an escape hatch for one-off runs.
-        #[arg(long = "no-parallel-warning")]
-        no_parallel_warning: bool,
-
-        /// Load and persist cookie jars to a JSON file
-        #[arg(long = "cookie-jar")]
-        cookie_jar: Option<String>,
-
-        /// Reset the default cookie jar between named tests in each file.
-        /// Overrides the file's declared `cookies:` mode (except `off`).
-        #[arg(long = "cookie-jar-per-test")]
-        cookie_jar_per_test: bool,
-
-        /// Explicit proxy URL for HTTP/HTTPS requests
-        #[arg(long)]
-        proxy: Option<String>,
-
-        /// Hosts that should bypass the configured proxy
-        #[arg(long = "no-proxy")]
-        no_proxy: Option<String>,
-
-        /// Additional PEM CA bundle to trust
-        #[arg(long)]
-        cacert: Option<String>,
-
-        /// Client certificate PEM file
-        #[arg(long)]
-        cert: Option<String>,
-
-        /// Client private key PEM file
-        #[arg(long)]
-        key: Option<String>,
-
-        /// Disable TLS certificate and hostname verification
-        #[arg(long)]
-        insecure: bool,
-
-        /// Force HTTP/1.1
-        #[arg(long = "http1.1", conflicts_with = "http2")]
-        http1_1: bool,
-
-        /// Force HTTP/2
-        #[arg(long, conflicts_with = "http1_1")]
-        http2: bool,
-
-        /// Additional header name to redact in reports (repeatable,
-        /// case-insensitive). Merges with — never narrows — the built-in
-        /// defaults and any `redaction:` block from config or test files.
-        #[arg(long = "redact-header", value_name = "NAME")]
-        redact_header: Vec<String>,
-
-        /// Include normally-ignored directories (`.git`, `.worktrees`,
-        /// `node_modules`, `.venv`/`venv`, `dist`, `build`, `target`, `tmp`,
-        /// `.tarn`) during test discovery. Use with care — it commonly
-        /// doubles the run by picking up stale worktree copies.
-        #[arg(long = "no-default-excludes")]
-        no_default_excludes: bool,
-
-        /// Override the path for the always-on JSON artifact. Defaults to
-        /// `<project-root>/.tarn/last-run.json`. Every run overwrites the
-        /// file so machines can always find the most recent result
-        /// without rerunning in `--format json`.
-        #[arg(long = "report-json", value_name = "PATH")]
-        report_json: Option<PathBuf>,
-
-        /// Skip writing the always-on JSON artifact. Use for transient
-        /// runs where persisting the result on disk is undesirable.
-        #[arg(long = "no-last-run-json")]
-        no_last_run_json: bool,
-
-        /// Skip writing per-step fixtures under `.tarn/fixtures/`.
-        /// Fixtures are what `tarn.getFixture` / `tarn.evaluateJsonpath`
-        /// / `tarn.explainFailure` in tarn-lsp consume, so disabling
-        /// them means LLM clients cannot answer "what did this step
-        /// last return?" until the next run without `--no-fixtures`.
-        #[arg(long = "no-fixtures")]
-        no_fixtures: bool,
-
-        /// Override the rolling-history retention cap for per-step
-        /// fixtures. Defaults to 5. Setting this to 1 keeps only the
-        /// most recent fixture (plus the always-on
-        /// `latest-passed.json`). Higher values trade disk for
-        /// deeper history — helpful for debugging flaky steps.
-        #[arg(long = "fixture-retention", value_name = "N", default_value_t = tarn::fixtures::DEFAULT_RETENTION)]
-        fixture_retention: usize,
-
-        /// Emit a compact root-cause-first JSON payload (`AgentReport`)
-        /// to stdout for automation / MCP clients, suppressing the
-        /// normal stdout formatter. Composes with other `--format`
-        /// targets that write to files; mutually exclusive with
-        /// `--ndjson`, `--watch`, and any explicit `--format` target
-        /// that writes a non-JSON payload to stdout. Stderr still
-        /// carries the usual `run id:` / `run artifacts:` announcements
-        /// so humans watching the run see progress (NAZ-412).
-        #[arg(long = "agent")]
-        agent: bool,
-
-        /// Authorize `command:` steps (NAZ-464) to spawn child
-        /// processes. Without this flag (and without
-        /// `allow_exec: true` in `tarn.config.yaml`) every shell
-        /// command is recorded as `failure_category: skipped_by_policy`
-        /// — the security default for freshly cloned repositories.
-        #[arg(long = "allow-exec")]
-        allow_exec: bool,
-    },
+    Run(RunArgs),
 
     /// Validate test files without running
     Validate {
@@ -414,157 +210,7 @@ enum Commands {
     /// project root via the shell (`cd <dir>` or `tarn -C <dir>` once
     /// that flag exists) before invoking `tarn rerun`; the command does
     /// not chase `state.json.working_directory` from the source run.
-    Rerun {
-        /// Read the failing subset from the source run. Required — `tarn rerun`
-        /// on its own would be indistinguishable from a full run, so we refuse
-        /// the command without an explicit opt-in.
-        #[arg(long)]
-        failed: bool,
-
-        /// Run id whose `failures.json` should seed the rerun. Without
-        /// this flag the workspace-level pointer at `.tarn/failures.json`
-        /// is used (equivalent to "rerun the latest run's failures").
-        #[arg(long)]
-        run: Option<String>,
-
-        /// Output format target(s) — same grammar as `tarn run`.
-        #[arg(long, value_delimiter = ',')]
-        format: Vec<String>,
-
-        /// JSON report mode: verbose (default) or compact.
-        #[arg(long = "json-mode", default_value = "verbose")]
-        json_mode: String,
-
-        /// Filter by tag (comma-separated, AND logic).
-        #[arg(long)]
-        tag: Option<String>,
-
-        /// Additional selector entries unioned with the rerun selection.
-        #[arg(long = "select", value_name = "FILE[::TEST[::STEP]]")]
-        select: Vec<String>,
-
-        /// Further narrow the rerun to a single named test.
-        #[arg(long = "test-filter", value_name = "NAME")]
-        test_filter: Option<String>,
-
-        /// Further narrow the rerun to a single step.
-        #[arg(long = "step-filter", value_name = "INDEX|NAME")]
-        step_filter: Option<String>,
-
-        /// Override environment variables (key=value).
-        #[arg(long = "var", value_name = "KEY=VALUE")]
-        vars: Vec<String>,
-
-        /// Environment name (loads tarn.env.{name}.yaml).
-        #[arg(long = "env")]
-        env_name: Option<String>,
-
-        /// Print full request/response for every step.
-        #[arg(short, long)]
-        verbose: bool,
-
-        /// Include response body, response headers, and captures in the
-        /// report for every step.
-        #[arg(long = "verbose-responses")]
-        verbose_responses: bool,
-
-        /// Maximum response body size (bytes) embedded in the report.
-        #[arg(long = "max-body", value_name = "BYTES", default_value_t = tarn::runner::DEFAULT_MAX_BODY_BYTES)]
-        max_body: usize,
-
-        /// Show only failed tests and steps in the output.
-        #[arg(long = "only-failed", alias = "only-fails")]
-        only_failed: bool,
-
-        /// Disable streaming progress output.
-        #[arg(long = "no-progress")]
-        no_progress: bool,
-
-        /// Stream NDJSON events to stdout for machine-readable progress.
-        #[arg(long = "ndjson", conflicts_with = "no_progress")]
-        ndjson: bool,
-
-        /// Show interpolated requests without sending them.
-        #[arg(long)]
-        dry_run: bool,
-
-        /// Run test files in parallel.
-        #[arg(long)]
-        parallel: bool,
-
-        /// Number of parallel workers (default: number of CPUs).
-        #[arg(short, long)]
-        jobs: Option<usize>,
-
-        /// Suppress the `--parallel` isolation warning.
-        #[arg(long = "no-parallel-warning")]
-        no_parallel_warning: bool,
-
-        /// Load and persist cookie jars to a JSON file.
-        #[arg(long = "cookie-jar")]
-        cookie_jar: Option<String>,
-
-        /// Reset the default cookie jar between named tests in each file.
-        #[arg(long = "cookie-jar-per-test")]
-        cookie_jar_per_test: bool,
-
-        /// Explicit proxy URL for HTTP/HTTPS requests.
-        #[arg(long)]
-        proxy: Option<String>,
-
-        /// Hosts that should bypass the configured proxy.
-        #[arg(long = "no-proxy")]
-        no_proxy: Option<String>,
-
-        /// Additional PEM CA bundle to trust.
-        #[arg(long)]
-        cacert: Option<String>,
-
-        /// Client certificate PEM file.
-        #[arg(long)]
-        cert: Option<String>,
-
-        /// Client private key PEM file.
-        #[arg(long)]
-        key: Option<String>,
-
-        /// Disable TLS certificate and hostname verification.
-        #[arg(long)]
-        insecure: bool,
-
-        /// Force HTTP/1.1.
-        #[arg(long = "http1.1", conflicts_with = "http2")]
-        http1_1: bool,
-
-        /// Force HTTP/2.
-        #[arg(long, conflicts_with = "http1_1")]
-        http2: bool,
-
-        /// Additional header name to redact in reports.
-        #[arg(long = "redact-header", value_name = "NAME")]
-        redact_header: Vec<String>,
-
-        /// Override the path for the always-on JSON artifact.
-        #[arg(long = "report-json", value_name = "PATH")]
-        report_json: Option<PathBuf>,
-
-        /// Skip writing the always-on JSON artifact.
-        #[arg(long = "no-last-run-json")]
-        no_last_run_json: bool,
-
-        /// Skip writing per-step fixtures.
-        #[arg(long = "no-fixtures")]
-        no_fixtures: bool,
-
-        /// Override the rolling-history retention cap for per-step fixtures.
-        #[arg(long = "fixture-retention", value_name = "N", default_value_t = tarn::fixtures::DEFAULT_RETENTION)]
-        fixture_retention: usize,
-
-        /// Authorize `command:` steps to spawn child processes during
-        /// the rerun. Same gate as `tarn run --allow-exec`.
-        #[arg(long = "allow-exec")]
-        allow_exec: bool,
-    },
+    Rerun(RerunArgs),
 
     /// Inspect a prior run's report at run, file, test, or step level (NAZ-405).
     ///
@@ -849,87 +495,7 @@ fn main() {
     let cli = Cli::parse();
 
     let exit_code = match cli.command {
-        Commands::Run {
-            path,
-            format,
-            json_mode,
-            tag,
-            select,
-            test_filter,
-            step_filter,
-            vars,
-            env_name,
-            verbose,
-            verbose_responses,
-            max_body,
-            only_failed,
-            no_progress,
-            ndjson,
-            dry_run,
-            watch,
-            parallel,
-            jobs,
-            no_parallel_warning,
-            cookie_jar,
-            cookie_jar_per_test,
-            proxy,
-            no_proxy,
-            cacert,
-            cert,
-            key,
-            insecure,
-            http1_1,
-            http2,
-            redact_header,
-            no_default_excludes,
-            report_json,
-            no_last_run_json,
-            no_fixtures,
-            fixture_retention,
-            agent,
-            allow_exec,
-        } => run_command(
-            path,
-            &format,
-            &json_mode,
-            &vars,
-            env_name.as_deref(),
-            tag.as_deref(),
-            &select,
-            test_filter.as_deref(),
-            step_filter.as_deref(),
-            verbose,
-            verbose_responses,
-            max_body,
-            only_failed,
-            no_progress,
-            ndjson,
-            dry_run,
-            watch,
-            parallel,
-            jobs,
-            no_parallel_warning,
-            cookie_jar.as_deref(),
-            cookie_jar_per_test,
-            HttpTransportConfig {
-                proxy,
-                no_proxy,
-                cacert,
-                cert,
-                key,
-                insecure,
-                http_version: cli_http_version(http1_1, http2),
-            },
-            &redact_header,
-            no_default_excludes,
-            report_json.as_deref(),
-            no_last_run_json,
-            no_fixtures,
-            fixture_retention,
-            None,
-            agent,
-            allow_exec,
-        ),
+        Commands::Run(args) => run_command(&args, None),
         Commands::Bench(args) => bench_command(&args),
         Commands::Validate {
             path,
@@ -976,82 +542,7 @@ fn main() {
             include_cascades,
             no_color,
         } => failures_command(run.as_deref(), &format, include_cascades, no_color),
-        Commands::Rerun {
-            failed,
-            run,
-            format,
-            json_mode,
-            tag,
-            select,
-            test_filter,
-            step_filter,
-            vars,
-            env_name,
-            verbose,
-            verbose_responses,
-            max_body,
-            only_failed,
-            no_progress,
-            ndjson,
-            dry_run,
-            parallel,
-            jobs,
-            no_parallel_warning,
-            cookie_jar,
-            cookie_jar_per_test,
-            proxy,
-            no_proxy,
-            cacert,
-            cert,
-            key,
-            insecure,
-            http1_1,
-            http2,
-            redact_header,
-            report_json,
-            no_last_run_json,
-            no_fixtures,
-            fixture_retention,
-            allow_exec,
-        } => rerun_command(
-            failed,
-            run.as_deref(),
-            &format,
-            &json_mode,
-            &vars,
-            env_name.as_deref(),
-            tag.as_deref(),
-            &select,
-            test_filter.as_deref(),
-            step_filter.as_deref(),
-            verbose,
-            verbose_responses,
-            max_body,
-            only_failed,
-            no_progress,
-            ndjson,
-            dry_run,
-            parallel,
-            jobs,
-            no_parallel_warning,
-            cookie_jar.as_deref(),
-            cookie_jar_per_test,
-            HttpTransportConfig {
-                proxy,
-                no_proxy,
-                cacert,
-                cert,
-                key,
-                insecure,
-                http_version: cli_http_version(http1_1, http2),
-            },
-            &redact_header,
-            report_json.as_deref(),
-            no_last_run_json,
-            no_fixtures,
-            fixture_retention,
-            allow_exec,
-        ),
+        Commands::Rerun(args) => rerun_command(&args),
         Commands::Inspect {
             run_id,
             target,
@@ -1140,41 +631,289 @@ fn main() {
     process::exit(exit_code);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_command(
-    path: Option<String>,
-    format_specs: &[String],
-    json_mode: &str,
-    vars: &[String],
-    env_name: Option<&str>,
-    tag: Option<&str>,
-    select: &[String],
-    test_filter: Option<&str>,
-    step_filter: Option<&str>,
+/// Flags shared by `tarn run` and `tarn rerun`.
+#[derive(clap::Args, Debug, Clone)]
+struct RunFlags {
+    /// Output format target(s): human, json, junit, tap, html, curl, curl-all, compact, llm, or FORMAT=PATH.
+    /// When omitted, tarn picks `human` on a TTY and `llm` when stdout is piped (so an LLM never sees boxed headers by default).
+    #[arg(long, value_delimiter = ',')]
+    format: Vec<String>,
+
+    /// JSON report mode: verbose (default) or compact
+    #[arg(long = "json-mode", default_value = "verbose")]
+    json_mode: String,
+
+    /// Filter by tag (comma-separated, AND logic)
+    #[arg(long)]
+    tag: Option<String>,
+
+    /// Select a single file, test, or step (repeatable).
+    /// Form: FILE[::TEST[::STEP]]. STEP may be a name or a 0-based index.
+    /// Multiple --select flags union; combined with --tag they AND.
+    #[arg(long = "select", value_name = "FILE[::TEST[::STEP]]")]
+    select: Vec<String>,
+
+    /// Restrict the run to a single named test. Ergonomic shorthand for
+    /// `--select FILE::TEST`; internally composed against every file in
+    /// the discovery set. Combine with `--step-filter` to narrow further.
+    #[arg(long = "test-filter", value_name = "NAME")]
+    test_filter: Option<String>,
+
+    /// Restrict the run to a single step within the `--test-filter` test.
+    /// Accepts a 0-based numeric index or an exact step name. When used
+    /// without `--test-filter` it applies to the flat-steps form of the
+    /// file. Internally composes into the selector grammar.
+    #[arg(long = "step-filter", value_name = "INDEX|NAME")]
+    step_filter: Option<String>,
+
+    /// Exit 0 when `--tag` / `--select` / `--test-filter` / `--step-filter`
+    /// match no test. By default such a run fails with exit code 2, so a
+    /// typo in a filter cannot turn CI green by running nothing.
+    #[arg(long = "pass-with-no-tests")]
+    pass_with_no_tests: bool,
+
+    /// Override environment variables (key=value)
+    #[arg(long = "var", value_name = "KEY=VALUE")]
+    vars: Vec<String>,
+
+    /// Environment name (loads tarn.env.{name}.yaml)
+    #[arg(long = "env")]
+    env_name: Option<String>,
+
+    /// Print full request/response for every step
+    #[arg(short, long)]
     verbose: bool,
+
+    /// Include response body, response headers, and captures in the
+    /// report for every step (not just failed ones). Works with
+    /// `json`, `html`, `compact`, and `llm` formats. Use
+    /// `--max-body` to cap body size.
+    #[arg(long = "verbose-responses")]
     verbose_responses: bool,
+
+    /// Maximum response body size (bytes) embedded in the report
+    /// when `--verbose-responses` or a per-step `debug: true`
+    /// causes the body to be recorded. Larger bodies are truncated
+    /// with a `"...<truncated: N bytes>"` marker.
+    #[arg(long = "max-body", value_name = "BYTES", default_value_t = tarn::runner::DEFAULT_MAX_BODY_BYTES)]
     max_body: usize,
+
+    /// Show only failed tests and steps in the output.
+    /// `--only-fails` is accepted as an alias.
+    #[arg(long = "only-failed", alias = "only-fails")]
     only_failed: bool,
+
+    /// Disable streaming progress output (print the final report in one batch)
+    #[arg(long = "no-progress")]
     no_progress: bool,
+
+    /// Stream NDJSON events to stdout for machine-readable progress.
+    /// Mutually exclusive with any --format target that writes to stdout.
+    #[arg(long = "ndjson", conflicts_with = "no_progress")]
     ndjson: bool,
+
+    /// Show interpolated requests without sending them
+    #[arg(long)]
     dry_run: bool,
-    watch: bool,
+
+    /// Run test files in parallel. Only safe when tests don't share
+    /// mutable state (DB rows, global counters, filesystem fixtures).
+    /// Mark state-sharing files with `serial_only: true` or bucket
+    /// them with a shared `group:` name; opt in via
+    /// `parallel_opt_in: true` in `tarn.config.yaml` to silence the
+    /// startup warning once the suite has been audited.
+    #[arg(long)]
     parallel: bool,
+
+    /// Number of parallel workers (default: number of CPUs)
+    #[arg(short, long)]
     jobs: Option<usize>,
+
+    /// Suppress the `--parallel` isolation warning. Use in CI once
+    /// the suite has been verified safe for concurrent execution.
+    /// Prefer setting `parallel_opt_in: true` in the project
+    /// config; this flag is an escape hatch for one-off runs.
+    #[arg(long = "no-parallel-warning")]
     no_parallel_warning: bool,
-    cookie_jar_path: Option<&str>,
+
+    /// Load and persist cookie jars to a JSON file
+    #[arg(long = "cookie-jar")]
+    cookie_jar: Option<String>,
+
+    /// Reset the default cookie jar between named tests in each file.
+    /// Overrides the file's declared `cookies:` mode (except `off`).
+    #[arg(long = "cookie-jar-per-test")]
     cookie_jar_per_test: bool,
-    cli_http_transport: HttpTransportConfig,
-    extra_redact_headers: &[String],
-    no_default_excludes: bool,
-    report_json_path: Option<&Path>,
+
+    #[command(flatten)]
+    transport: TransportArgs,
+
+    /// Additional header name to redact in reports (repeatable,
+    /// case-insensitive). Merges with — never narrows — the built-in
+    /// defaults and any `redaction:` block from config or test files.
+    #[arg(long = "redact-header", value_name = "NAME")]
+    redact_header: Vec<String>,
+
+    /// Override the path for the always-on JSON artifact. Defaults to
+    /// `<project-root>/.tarn/last-run.json`. Every run overwrites the
+    /// file so machines can always find the most recent result
+    /// without rerunning in `--format json`.
+    #[arg(long = "report-json", value_name = "PATH")]
+    report_json: Option<PathBuf>,
+
+    /// Skip writing the always-on JSON artifact. Use for transient
+    /// runs where persisting the result on disk is undesirable.
+    #[arg(long = "no-last-run-json")]
     no_last_run_json: bool,
+
+    /// Skip writing per-step fixtures under `.tarn/fixtures/`.
+    /// Fixtures are what `tarn.getFixture` / `tarn.evaluateJsonpath`
+    /// / `tarn.explainFailure` in tarn-lsp consume, so disabling
+    /// them means LLM clients cannot answer "what did this step
+    /// last return?" until the next run without `--no-fixtures`.
+    #[arg(long = "no-fixtures")]
     no_fixtures: bool,
+
+    /// Override the rolling-history retention cap for per-step
+    /// fixtures. Defaults to 5. Setting this to 1 keeps only the
+    /// most recent fixture (plus the always-on
+    /// `latest-passed.json`). Higher values trade disk for
+    /// deeper history — helpful for debugging flaky steps.
+    #[arg(long = "fixture-retention", value_name = "N", default_value_t = tarn::fixtures::DEFAULT_RETENTION)]
     fixture_retention: usize,
-    rerun_selection: Option<tarn::report::rerun::RerunSelection>,
+
+    /// Authorize `command:` steps (NAZ-464) to spawn child
+    /// processes. Without this flag (and without
+    /// `allow_exec: true` in `tarn.config.yaml`) every shell
+    /// command is recorded as `failure_category: skipped_by_policy`
+    /// — the security default for freshly cloned repositories.
+    #[arg(long = "allow-exec")]
+    allow_exec: bool,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct RunArgs {
+    /// Test file or directory to run
+    path: Option<String>,
+
+    /// Watch for changes and rerun on file save
+    #[arg(short, long)]
+    watch: bool,
+
+    /// Include normally-ignored directories (`.git`, `.worktrees`,
+    /// `node_modules`, `.venv`/`venv`, `dist`, `build`, `target`, `tmp`,
+    /// `.tarn`) during test discovery. Use with care — it commonly
+    /// doubles the run by picking up stale worktree copies.
+    #[arg(long = "no-default-excludes")]
+    no_default_excludes: bool,
+
+    /// Emit a compact root-cause-first JSON payload (`AgentReport`)
+    /// to stdout for automation / MCP clients, suppressing the
+    /// normal stdout formatter. Composes with other `--format`
+    /// targets that write to files; mutually exclusive with
+    /// `--ndjson`, `--watch`, and any explicit `--format` target
+    /// that writes a non-JSON payload to stdout. Stderr still
+    /// carries the usual `run id:` / `run artifacts:` announcements
+    /// so humans watching the run see progress (NAZ-412).
+    #[arg(long = "agent")]
     agent: bool,
-    allow_exec_cli: bool,
+
+    #[command(flatten)]
+    flags: RunFlags,
+}
+
+#[derive(clap::Args, Debug, Clone)]
+struct RerunArgs {
+    /// Read the failing subset from the source run. Required — `tarn rerun`
+    /// on its own would be indistinguishable from a full run, so we refuse
+    /// the command without an explicit opt-in.
+    #[arg(long)]
+    failed: bool,
+
+    /// Run id whose `failures.json` should seed the rerun. Without
+    /// this flag the workspace-level pointer at `.tarn/failures.json`
+    /// is used (equivalent to "rerun the latest run's failures").
+    #[arg(long)]
+    run: Option<String>,
+
+    #[command(flatten)]
+    flags: RunFlags,
+}
+
+/// `Some(message)` when filters are active and select no test step in
+/// any of `files`. A typo in `--tag` or `--test-filter` must not turn a
+/// run that executes nothing into a green result. Files that fail to
+/// parse are left to the run itself, which reports them properly.
+fn no_tests_matched(
+    files: &[String],
+    tag_filter: &[String],
+    selectors: &[Selector],
+    flags: &RunFlags,
+) -> Option<String> {
+    if runner::filters_select_any_step(files, tag_filter, selectors) {
+        return None;
+    }
+    let mut filters = Vec::new();
+    if let Some(tag) = &flags.tag {
+        filters.push(format!("--tag {}", tag));
+    }
+    for select in &flags.select {
+        filters.push(format!("--select {}", select));
+    }
+    if let Some(test) = &flags.test_filter {
+        filters.push(format!("--test-filter {}", test));
+    }
+    if let Some(step) = &flags.step_filter {
+        filters.push(format!("--step-filter {}", step));
+    }
+    let described = if filters.is_empty() {
+        "the rerun selection".to_string()
+    } else {
+        filters.join(" ")
+    };
+    Some(format!(
+        "no tests matched {} in {} file(s). Check the names with `tarn list`, or pass --pass-with-no-tests to allow an empty run.",
+        described,
+        files.len()
+    ))
+}
+
+fn run_command(
+    args: &RunArgs,
+    rerun_selection: Option<tarn::report::rerun::RerunSelection>,
 ) -> i32 {
+    let flags = &args.flags;
+    let path = args.path.clone();
+    let format_specs = flags.format.as_slice();
+    let json_mode = flags.json_mode.as_str();
+    let vars = flags.vars.as_slice();
+    let env_name = flags.env_name.as_deref();
+    let tag = flags.tag.as_deref();
+    let select = flags.select.as_slice();
+    let test_filter = flags.test_filter.as_deref();
+    let step_filter = flags.step_filter.as_deref();
+    let verbose = flags.verbose;
+    let verbose_responses = flags.verbose_responses;
+    let max_body = flags.max_body;
+    let only_failed = flags.only_failed;
+    let no_progress = flags.no_progress;
+    let ndjson = flags.ndjson;
+    let dry_run = flags.dry_run;
+    let watch = args.watch;
+    let parallel = flags.parallel;
+    let jobs = flags.jobs;
+    let no_parallel_warning = flags.no_parallel_warning;
+    let cookie_jar_path = flags.cookie_jar.as_deref();
+    let cookie_jar_per_test = flags.cookie_jar_per_test;
+    let cli_http_transport = flags.transport.to_config();
+    let extra_redact_headers = flags.redact_header.as_slice();
+    let no_default_excludes = args.no_default_excludes;
+    let report_json_path = flags.report_json.as_deref();
+    let no_last_run_json = flags.no_last_run_json;
+    let no_fixtures = flags.no_fixtures;
+    let fixture_retention = flags.fixture_retention;
+    let agent = args.agent;
+    let allow_exec_cli = flags.allow_exec;
     let project =
         match load_project_context(path.as_deref().map(Path::new).unwrap_or(Path::new("."))) {
             Ok(project) => project,
@@ -1309,6 +1048,13 @@ fn run_command(
     if files.is_empty() {
         eprintln!("No test files found");
         return 2;
+    }
+
+    if !flags.pass_with_no_tests {
+        if let Some(message) = no_tests_matched(&files, &tag_filter, &selectors, flags) {
+            eprintln!("Error: {}", message);
+            return 2;
+        }
     }
 
     // Only print the human-mode discovery summary when a human-mode
@@ -2677,38 +2423,9 @@ fn read_git_diff_files() -> Result<Vec<String>, String> {
 ///   malformed, or an invalid `--run <id>` is passed
 /// - otherwise whatever the underlying run produces (0 pass, 1 fail,
 ///   3 runtime error)
-#[allow(clippy::too_many_arguments)]
-fn rerun_command(
-    failed: bool,
-    run: Option<&str>,
-    format_specs: &[String],
-    json_mode: &str,
-    vars: &[String],
-    env_name: Option<&str>,
-    tag: Option<&str>,
-    select: &[String],
-    test_filter: Option<&str>,
-    step_filter: Option<&str>,
-    verbose: bool,
-    verbose_responses: bool,
-    max_body: usize,
-    only_failed: bool,
-    no_progress: bool,
-    ndjson: bool,
-    dry_run: bool,
-    parallel: bool,
-    jobs: Option<usize>,
-    no_parallel_warning: bool,
-    cookie_jar_path: Option<&str>,
-    cookie_jar_per_test: bool,
-    cli_http_transport: HttpTransportConfig,
-    extra_redact_headers: &[String],
-    report_json_path: Option<&Path>,
-    no_last_run_json: bool,
-    no_fixtures: bool,
-    fixture_retention: usize,
-    allow_exec: bool,
-) -> i32 {
+fn rerun_command(args: &RerunArgs) -> i32 {
+    let failed = args.failed;
+    let run = args.run.as_deref();
     if !failed {
         eprintln!(
             "Error: `tarn rerun` requires `--failed` so it never silently becomes a full run. \
@@ -2740,51 +2457,20 @@ fn rerun_command(
 
     announce_rerun_selection(&selection, &source);
 
-    run_command(
-        None,
-        format_specs,
-        json_mode,
-        vars,
-        env_name,
-        tag,
-        select,
-        test_filter,
-        step_filter,
-        verbose,
-        verbose_responses,
-        max_body,
-        only_failed,
-        no_progress,
-        ndjson,
-        dry_run,
-        // Rerun does not support `--watch`: rerun reads a frozen source
+    let run_args = RunArgs {
+        path: None,
+        // Rerun does not support `--watch`: it reads a frozen source
         // archive, and a watch loop on a frozen selection would invoke
-        // the same subset forever. Users who want to watch while iterating
-        // should use `tarn run --watch`.
-        false,
-        parallel,
-        jobs,
-        no_parallel_warning,
-        cookie_jar_path,
-        cookie_jar_per_test,
-        cli_http_transport,
-        extra_redact_headers,
-        // Discovery is bypassed inside `run_command` when
-        // `rerun_selection` is `Some`, so the `no_default_excludes` flag
-        // has no effect. Hard-coded to false for clarity.
-        false,
-        report_json_path,
-        no_last_run_json,
-        no_fixtures,
-        fixture_retention,
-        Some(selection),
-        // `tarn rerun` never exposes an agent mode of its own; the
-        // compact payload is specific to forward `tarn run` and we do
-        // not want the rerun path to accidentally print a second JSON
-        // blob to stdout.
-        false,
-        allow_exec,
-    )
+        // the same subset forever. Use `tarn run --watch` to iterate.
+        watch: false,
+        // Discovery is bypassed when a rerun selection is present.
+        no_default_excludes: false,
+        // The compact agent payload is specific to forward `tarn run`;
+        // the rerun path must not print a second JSON blob to stdout.
+        agent: false,
+        flags: args.flags.clone(),
+    };
+    run_command(&run_args, Some(selection))
 }
 
 /// Resolve `--run <id>` (optional) to the archive path under the current
@@ -3260,7 +2946,7 @@ fn run_files_sequential(
     // becomes the `Y` in `[X/Y]` and must be stable across the whole
     // run; a single shared `ProgressCounter` then hands out the `X`
     // positions in order as steps complete.
-    let parsed: Vec<(String, tarn::model::TestFile)> = files
+    let mut parsed: Vec<(String, tarn::model::TestFile)> = files
         .iter()
         .map(|file_path| {
             let path = Path::new(file_path);
@@ -3268,6 +2954,15 @@ fn run_files_sequential(
             Ok::<_, (i32, String)>((file_path.clone(), test_file))
         })
         .collect::<Result<Vec<_>, _>>()?;
+
+    // Files the filters exclude entirely are not run (not even their
+    // setup) and are left out of the report instead of showing up as
+    // passed files with nothing in them.
+    if !tag_filter.is_empty() || !selectors.is_empty() {
+        parsed.retain(|(file_path, test_file)| {
+            runner::planned_test_steps(file_path, test_file, tag_filter, selectors) > 0
+        });
+    }
 
     let total_planned = runner::count_planned_test_steps(&parsed, tag_filter, selectors);
     let progress_counter = if total_planned > 0 {
@@ -3336,7 +3031,7 @@ fn run_files_parallel(
     // `serial_only` and `group:` without re-reading YAML from the
     // parallel workers. Parsed `TestFile`s are also reused by the
     // actual execution below, saving a second parse per file.
-    let parsed: Vec<(String, tarn::model::TestFile)> = files
+    let mut parsed: Vec<(String, tarn::model::TestFile)> = files
         .iter()
         .map(|file_path| {
             let path = Path::new(file_path);
@@ -3344,6 +3039,15 @@ fn run_files_parallel(
             Ok::<_, (i32, String)>((file_path.clone(), test_file))
         })
         .collect::<Result<Vec<_>, _>>()?;
+
+    // Files the filters exclude entirely are not run (not even their
+    // setup) and are left out of the report instead of showing up as
+    // passed files with nothing in them.
+    if !tag_filter.is_empty() || !selectors.is_empty() {
+        parsed.retain(|(file_path, test_file)| {
+            runner::planned_test_steps(file_path, test_file, tag_filter, selectors) > 0
+        });
+    }
 
     let metadata: Vec<runner::SchedulingMetadata> = parsed
         .iter()
@@ -5817,13 +5521,9 @@ steps:
         ])
         .expect("flag should parse");
         match cli.command {
-            Commands::Run {
-                parallel,
-                no_parallel_warning,
-                ..
-            } => {
-                assert!(parallel);
-                assert!(no_parallel_warning);
+            Commands::Run(args) => {
+                assert!(args.flags.parallel);
+                assert!(args.flags.no_parallel_warning);
             }
             _ => panic!("Expected Run command"),
         }
@@ -5834,13 +5534,61 @@ steps:
         use clap::Parser;
         let cli = Cli::try_parse_from(["tarn", "run", "tests", "--parallel"]).unwrap();
         match cli.command {
-            Commands::Run {
-                no_parallel_warning,
-                ..
-            } => {
-                assert!(!no_parallel_warning);
+            Commands::Run(args) => {
+                assert!(!args.flags.no_parallel_warning);
             }
             _ => panic!("Expected Run command"),
         }
+    }
+
+    #[test]
+    fn run_and_rerun_share_flags() {
+        use clap::Parser;
+        let run = Cli::try_parse_from([
+            "tarn",
+            "run",
+            "tests",
+            "--env",
+            "staging",
+            "--var",
+            "a=1",
+            "--http2",
+            "--pass-with-no-tests",
+            "--watch",
+        ])
+        .unwrap();
+        let Commands::Run(run) = run.command else {
+            panic!("Expected Run command");
+        };
+        assert_eq!(run.path.as_deref(), Some("tests"));
+        assert!(run.watch);
+        assert_eq!(run.flags.env_name.as_deref(), Some("staging"));
+        assert_eq!(run.flags.vars, vec!["a=1"]);
+        assert!(run.flags.pass_with_no_tests);
+        assert_eq!(
+            run.flags.transport.to_config().http_version,
+            Some(HttpVersionPreference::Http2)
+        );
+
+        let rerun = Cli::try_parse_from([
+            "tarn",
+            "rerun",
+            "--failed",
+            "--run",
+            "r1",
+            "--env",
+            "staging",
+            "--insecure",
+        ])
+        .unwrap();
+        let Commands::Rerun(rerun) = rerun.command else {
+            panic!("Expected Rerun command");
+        };
+        assert!(rerun.failed);
+        assert_eq!(rerun.run.as_deref(), Some("r1"));
+        assert_eq!(rerun.flags.env_name.as_deref(), Some("staging"));
+        assert!(rerun.flags.transport.insecure);
+        // `--watch` is run-only.
+        assert!(Cli::try_parse_from(["tarn", "rerun", "--failed", "--watch"]).is_err());
     }
 }

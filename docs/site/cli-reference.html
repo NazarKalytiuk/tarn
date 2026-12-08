@@ -62,6 +62,8 @@
                   <tr><td><code>--json-mode &lt;MODE&gt;</code></td><td>verbose (default) or compact</td></tr>
                   <tr><td><code>--tag &lt;TAGS&gt;</code></td><td>Filter by tag (comma-separated)</td></tr>
                   <tr><td><code>--select FILE[::TEST[::STEP]]</code></td><td>Select file/test/step (repeatable)</td></tr>
+                  <tr><td><code>--test-filter &lt;NAME&gt;</code>, <code>--step-filter &lt;INDEX|NAME&gt;</code></td><td>Same as <code>--select</code> for every discovered file</td></tr>
+                  <tr><td><code>--pass-with-no-tests</code></td><td>Exit 0 when the filters match no test (default: exit 2)</td></tr>
                   <tr><td><code>--var KEY=VALUE</code></td><td>Override env variables (repeatable)</td></tr>
                   <tr><td><code>--env &lt;NAME&gt;</code></td><td>Load <code class="ic">tarn.env.{name}.yaml</code></td></tr>
                   <tr><td><code>--verbose</code></td><td>Print full request/response for every step</td></tr>

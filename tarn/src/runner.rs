@@ -375,41 +375,75 @@ pub fn count_planned_test_steps(
     tag_filter: &[String],
     selectors: &[Selector],
 ) -> u32 {
+    parsed
+        .iter()
+        .map(|(file_path, test_file)| {
+            planned_test_steps(file_path, test_file, tag_filter, selectors)
+        })
+        .fold(0u32, u32::saturating_add)
+}
+
+/// Whether the filters leave at least one test step to run in `files`.
+/// True when no filter is active, and when a file fails to parse (the
+/// run reports that file itself). Callers use `false` to refuse a run
+/// that would execute nothing and report green.
+pub fn filters_select_any_step(
+    files: &[String],
+    tag_filter: &[String],
+    selectors: &[Selector],
+) -> bool {
+    if tag_filter.is_empty() && selectors.is_empty() {
+        return true;
+    }
+    files
+        .iter()
+        .any(|file| match crate::parser::parse_file(Path::new(file)) {
+            Ok(test_file) => planned_test_steps(file, &test_file, tag_filter, selectors) > 0,
+            Err(_) => true,
+        })
+}
+
+/// Number of test-phase steps of one file that the tag filter and
+/// selectors keep. Zero means the run would execute nothing from this
+/// file, not even its setup.
+pub fn planned_test_steps(
+    file_path: &str,
+    test_file: &TestFile,
+    tag_filter: &[String],
+    selectors: &[Selector],
+) -> u32 {
+    if !file_matches_tag_filter(test_file, tag_filter) {
+        return 0;
+    }
+    if !selector::any_matches_file(selectors, file_path) {
+        return 0;
+    }
     let mut total: u32 = 0;
-    for (file_path, test_file) in parsed {
-        if !file_matches_tag_filter(test_file, tag_filter) {
-            continue;
-        }
-        if !selector::any_matches_file(selectors, file_path) {
-            continue;
-        }
+    if !test_file.steps.is_empty()
+        && selector::any_matches_test(selectors, file_path, &test_file.name)
+        && (tag_filter.is_empty() || matches_tags(&test_file.tags, tag_filter))
+    {
+        let selected = filter_steps(&test_file.steps, selectors, file_path, &test_file.name);
+        total = total.saturating_add(selected.len() as u32);
+    }
 
-        if !test_file.steps.is_empty()
-            && selector::any_matches_test(selectors, file_path, &test_file.name)
-            && (tag_filter.is_empty() || matches_tags(&test_file.tags, tag_filter))
-        {
-            let selected = filter_steps(&test_file.steps, selectors, file_path, &test_file.name);
-            total = total.saturating_add(selected.len() as u32);
-        }
-
-        for (name, group) in &test_file.tests {
-            if !tag_filter.is_empty() {
-                let combined: Vec<String> = test_file
-                    .tags
-                    .iter()
-                    .chain(group.tags.iter())
-                    .cloned()
-                    .collect();
-                if !matches_tags(&combined, tag_filter) {
-                    continue;
-                }
-            }
-            if !selector::any_matches_test(selectors, file_path, name) {
+    for (name, group) in &test_file.tests {
+        if !tag_filter.is_empty() {
+            let combined: Vec<String> = test_file
+                .tags
+                .iter()
+                .chain(group.tags.iter())
+                .cloned()
+                .collect();
+            if !matches_tags(&combined, tag_filter) {
                 continue;
             }
-            let selected = filter_steps(&group.steps, selectors, file_path, name);
-            total = total.saturating_add(selected.len() as u32);
         }
+        if !selector::any_matches_test(selectors, file_path, name) {
+            continue;
+        }
+        let selected = filter_steps(&group.steps, selectors, file_path, name);
+        total = total.saturating_add(selected.len() as u32);
     }
     total
 }
