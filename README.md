@@ -1255,9 +1255,9 @@ In parallel mode (`--parallel`), each file's event stream is emitted atomically 
 | Code | Meaning |
 |------|---------|
 | `0` | All tests passed |
-| `1` | One or more tests failed |
+| `1` | One or more tests failed (assertions, captures, unmet `poll:` conditions, `script:` and `command:` failures) |
 | `2` | Configuration/parse error |
-| `3` | Runtime error (network, timeout, script) |
+| `3` | A request got no response (connection refused, DNS, TLS, request timeout, too many redirects) |
 
 ## Output Formats
 

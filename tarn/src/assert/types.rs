@@ -241,6 +241,25 @@ pub struct StepResult {
 }
 
 impl StepResult {
+    /// A `poll:` step whose `until` condition never held. It shares the
+    /// `timeout` category with a request timeout but is an outcome of
+    /// the system under test, not a transport failure.
+    pub fn is_poll_timeout(&self) -> bool {
+        self.error_category == Some(FailureCategory::Timeout)
+            && self.assertion_results.iter().any(|a| a.assertion == "poll")
+    }
+
+    /// The step failed because the request never got a response
+    /// (connection refused, DNS, TLS, too many redirects, request
+    /// timeout). These — and only these — make a run exit with code 3.
+    pub fn is_transport_failure(&self) -> bool {
+        match self.error_category {
+            Some(FailureCategory::ConnectionError) => true,
+            Some(FailureCategory::Timeout) => !self.is_poll_timeout(),
+            _ => false,
+        }
+    }
+
     pub fn total_assertions(&self) -> usize {
         self.assertion_results.len()
     }
@@ -272,11 +291,7 @@ impl StepResult {
             Some(FailureCategory::ResponseShapeMismatch) => Some(ErrorCode::AssertionMismatch),
             Some(FailureCategory::CaptureError) => Some(ErrorCode::CaptureExtractionFailed),
             Some(FailureCategory::Timeout) => {
-                if self
-                    .assertion_results
-                    .iter()
-                    .any(|assertion| assertion.assertion == "poll")
-                {
+                if self.is_poll_timeout() {
                     Some(ErrorCode::PollConditionNotMet)
                 } else {
                     Some(ErrorCode::RequestTimedOut)

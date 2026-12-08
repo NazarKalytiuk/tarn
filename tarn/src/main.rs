@@ -5269,14 +5269,14 @@ steps:
     }
 
     #[test]
-    fn run_result_exit_code_prefers_runtime_failure_categories() {
-        let make_step = |category| StepResult {
+    fn run_result_exit_code_is_three_only_for_transport_failures() {
+        let make_step = |category, assertion: &str| StepResult {
             name: "step".into(),
             description: None,
             debug: false,
             passed: false,
             duration_ms: 0,
-            assertion_results: vec![AssertionResult::fail("runtime", "ok", "error", "boom")],
+            assertion_results: vec![AssertionResult::fail(assertion, "ok", "error", "boom")],
             request_info: None,
             response_info: None,
             error_category: category,
@@ -5307,17 +5307,38 @@ steps:
             teardown_results: vec![],
         };
 
-        let parse_result = RunResult {
-            file_results: vec![make_file(make_step(Some(FailureCategory::ParseError)))],
-            duration_ms: 0,
-        };
-        assert_eq!(run_result_exit_code(&parse_result), 2);
+        let cases = [
+            (Some(FailureCategory::ConnectionError), "runtime", 3),
+            (Some(FailureCategory::Timeout), "runtime", 3),
+            // The endpoint answered every attempt; the condition never held.
+            (Some(FailureCategory::Timeout), "poll", 1),
+            (Some(FailureCategory::CaptureError), "capture", 1),
+            (Some(FailureCategory::AssertionFailed), "status", 1),
+            (Some(FailureCategory::CommandFailed), "command", 1),
+            (Some(FailureCategory::ParseError), "runtime", 2),
+            (Some(FailureCategory::UnresolvedTemplate), "runtime", 2),
+        ];
+        for (category, assertion, expected) in cases {
+            let result = RunResult {
+                file_results: vec![make_file(make_step(category, assertion))],
+                duration_ms: 0,
+            };
+            assert_eq!(
+                run_result_exit_code(&result),
+                expected,
+                "{category:?} / {assertion}"
+            );
+        }
 
-        let runtime_result = RunResult {
-            file_results: vec![make_file(make_step(Some(FailureCategory::ConnectionError)))],
+        // A transport failure anywhere wins over a parse error elsewhere.
+        let mixed = RunResult {
+            file_results: vec![
+                make_file(make_step(Some(FailureCategory::ParseError), "runtime")),
+                make_file(make_step(Some(FailureCategory::ConnectionError), "runtime")),
+            ],
             duration_ms: 0,
         };
-        assert_eq!(run_result_exit_code(&runtime_result), 3);
+        assert_eq!(run_result_exit_code(&mixed), 3);
     }
 
     #[test]

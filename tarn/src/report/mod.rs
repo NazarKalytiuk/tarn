@@ -29,51 +29,28 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 /// Derive the process exit code the CLI (and MCP) should return for a
-/// finished run. Extracted from `main.rs` so both the CLI binary and
-/// the MCP server agree on exit-code semantics — an agent reading the
-/// MCP `tarn_run` response must see the same code the CLI would print.
+/// finished run. Shared by the CLI binary and the MCP server so an agent
+/// reading the MCP `tarn_run` response sees the same code the CLI would.
 ///
-/// Category precedence mirrors the documented exit codes:
-/// - 3: runtime errors (connection, timeout, capture failure)
+/// - 3: a request got no response (connection, DNS, TLS, request
+///   timeout, too many redirects)
 /// - 2: parse / unresolved template errors
-/// - 1: at least one step failed otherwise
+/// - 1: any other failure — assertions, captures, unmet `poll:`
+///   conditions, failed `command:` steps
 /// - 0: all green
 pub fn compute_exit_code(run_result: &RunResult) -> i32 {
     let mut exit_code = if run_result.passed() { 0 } else { 1 };
-
     for step in all_steps(run_result) {
-        match step.error_category {
-            Some(FailureCategory::ConnectionError)
-            | Some(FailureCategory::Timeout)
-            | Some(FailureCategory::CaptureError) => return 3,
-            Some(FailureCategory::ParseError) | Some(FailureCategory::UnresolvedTemplate) => {
-                exit_code = exit_code.max(2)
-            }
-            // Cascade fallout and fail-fast skips never bump the exit
-            // code above 1 — the root-cause step already set the
-            // correct category (usually CaptureError → 3). Treating
-            // a skip as a fresh runtime error would double-count the
-            // same failure.
-            //
-            // `SkippedByPolicy` is also benign: a `command:` step
-            // intentionally skipped because the run did not pass
-            // `--allow-exec`. Its `passed: true` already keeps the
-            // run green when nothing else failed.
-            //
-            // `CommandFailed` is treated like a regular failure (exit
-            // 1) — the underlying child process exited non-zero, but
-            // the *runner* itself is healthy.
-            Some(FailureCategory::SkippedDueToFailedCapture)
-            | Some(FailureCategory::SkippedDueToFailFast)
-            | Some(FailureCategory::SkippedByCondition)
-            | Some(FailureCategory::SkippedByPolicy)
-            | Some(FailureCategory::AssertionFailed)
-            | Some(FailureCategory::ResponseShapeMismatch)
-            | Some(FailureCategory::CommandFailed)
-            | None => {}
+        if step.is_transport_failure() {
+            return 3;
+        }
+        if matches!(
+            step.error_category,
+            Some(FailureCategory::ParseError) | Some(FailureCategory::UnresolvedTemplate)
+        ) {
+            exit_code = exit_code.max(2);
         }
     }
-
     exit_code
 }
 
