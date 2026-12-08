@@ -109,6 +109,16 @@ pub fn interpolate_headers(
         .collect()
 }
 
+/// Byte offset in `source` of the first `{{ expr }}` template whose
+/// expression is `expr`.
+pub fn find_template(source: &str, expr: &str) -> Option<usize> {
+    interpolation_regex()
+        .captures_iter(source)
+        .find(|caps| caps[1].trim() == expr)
+        .and_then(|caps| caps.get(0))
+        .map(|whole| whole.start())
+}
+
 /// Find unresolved template expressions remaining in a string after interpolation.
 /// Returns the expression names (e.g., "capture.package_id", "env.base_url").
 pub fn find_unresolved(s: &str) -> Vec<String> {
@@ -116,6 +126,30 @@ pub fn find_unresolved(s: &str) -> Vec<String> {
         .captures_iter(s)
         .map(|caps| caps[1].trim().to_string())
         .collect()
+}
+
+/// What to do about unresolved `{{ … }}` expressions (as returned by
+/// [`find_unresolved`]): a built-in typo or bad arguments get their own
+/// diagnosis ("did you mean `$uuid`?"); `env.` / `capture.` references
+/// get the advice to check captures and env vars.
+pub fn unresolved_hint(names: &[String]) -> String {
+    let mut sentences: Vec<String> = names
+        .iter()
+        .filter_map(|name| builtin::diagnose(name))
+        .map(|problem| {
+            let mut chars = problem.chars();
+            let first = chars.next().map(|c| c.to_ascii_uppercase());
+            let mut sentence: String = first.into_iter().chain(chars).collect();
+            if !sentence.ends_with(['.', '?']) {
+                sentence.push('.');
+            }
+            sentence
+        })
+        .collect();
+    if sentences.is_empty() || names.iter().any(|name| !name.trim().starts_with('$')) {
+        sentences.push("Check that prior captures succeeded and env vars are set.".to_string());
+    }
+    sentences.join(" ")
 }
 
 /// Find unresolved template expressions in all string values of a JSON value (recursive).
@@ -311,6 +345,28 @@ mod tests {
                 .collect(),
             optional_unset: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn unresolved_hint_diagnoses_builtins_and_advises_on_references() {
+        let names = |items: &[&str]| items.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            unresolved_hint(&names(&["$uuidd"])),
+            "Unknown built-in function `$uuidd`; did you mean `$uuid`?"
+        );
+        assert_eq!(
+            unresolved_hint(&names(&["$nothing_like_it"])),
+            "Unknown built-in function `$nothing_like_it`."
+        );
+        assert_eq!(
+            unresolved_hint(&names(&["capture.id", "env.base"])),
+            "Check that prior captures succeeded and env vars are set."
+        );
+        assert_eq!(
+            unresolved_hint(&names(&["$uuidd", "capture.id"])),
+            "Unknown built-in function `$uuidd`; did you mean `$uuid`? \
+             Check that prior captures succeeded and env vars are set."
+        );
     }
 
     #[test]

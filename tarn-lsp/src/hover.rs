@@ -1217,6 +1217,15 @@ pub fn text_document_hover(store: &DocumentStore, uri: &Url, position: Position)
 mod tests {
     use super::*;
 
+    #[test]
+    fn builtin_docs_cover_exactly_the_runtime_builtins() {
+        let mut documented: Vec<&str> = BUILTIN_DOCS.iter().map(|d| d.name).collect();
+        let mut runtime: Vec<&str> = tarn::builtin::BUILTINS.iter().map(|b| b.name).collect();
+        documented.sort_unstable();
+        runtime.sort_unstable();
+        assert_eq!(documented, runtime);
+    }
+
     // ---------------------------------------------------------------------
     // resolve_hover_token — pure classifier
     // ---------------------------------------------------------------------

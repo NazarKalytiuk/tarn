@@ -29,6 +29,7 @@ pub mod runner;
 pub mod scaffold;
 pub mod scripting;
 pub mod selector;
+pub mod suggest;
 pub mod update;
 pub mod validation;
 pub mod watch;

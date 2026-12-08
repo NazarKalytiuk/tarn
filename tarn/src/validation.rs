@@ -125,7 +125,14 @@ pub fn validate_document(path: &Path, source: &str) -> Vec<ValidationMessage> {
     // `tarn validate` uses, just lifted to operate on a string instead of
     // a file on disk.
     match parser::parse_str(source, path) {
-        Ok(test_file) => lint_brittle_patterns(&test_file),
+        Ok(test_file) => {
+            let mut messages = Vec::new();
+            if let Err(err) = parser::check_builtin_calls(source, path) {
+                messages.push(tarn_error_to_message(path, err));
+            }
+            messages.extend(lint_brittle_patterns(&test_file));
+            messages
+        }
         Err(err) => vec![tarn_error_to_message(path, err)],
     }
 }
@@ -456,6 +463,22 @@ mod tests {
         let source = "name: smoke\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: http://example.com\n    assert:\n      status: 200\n";
         let msgs = validate_document(Path::new(TEST_PATH), source);
         assert!(msgs.is_empty(), "expected no diagnostics, got {:?}", msgs);
+    }
+
+    #[test]
+    fn unknown_builtin_is_an_error_diagnostic_at_the_call() {
+        let source = "name: smoke\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: \"http://example.com/{{ $uuidd }}\"\n";
+        let msgs = validate_document(Path::new(TEST_PATH), source);
+        assert_eq!(msgs.len(), 1, "{msgs:?}");
+        let msg = &msgs[0];
+        assert_eq!(msg.severity, Severity::Error);
+        assert_eq!(msg.code, ValidationCode::TarnValidation);
+        assert_eq!(
+            msg.message,
+            "unknown built-in function `$uuidd`; did you mean `$uuid`? at root.steps[0].request.url"
+        );
+        let location = msg.location.as_ref().expect("location");
+        assert_eq!((location.line, location.column), (6, 32));
     }
 
     #[test]

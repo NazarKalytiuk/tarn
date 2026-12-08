@@ -163,11 +163,62 @@ const CAPTURE_EXT_FIELDS: &[(&str, &str)] = &[
 /// silently letting every response pass the gate.
 const CAPTURE_WHEN_FIELDS: &[(&str, &str)] = &[("status", "status")];
 
-/// Parse a .tarn.yaml file into a TestFile struct.
+/// Load a .tarn.yaml file to run or validate it: [`parse_str`] plus
+/// [`check_builtin_calls`].
 pub fn parse_file(path: &Path) -> Result<TestFile, TarnError> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| TarnError::Parse(format!("Failed to read {}: {}", path.display(), e)))?;
-    parse_str(&content, path)
+    let test_file = parse_str(&content, path)?;
+    check_builtin_calls(&content, path)?;
+    Ok(test_file)
+}
+
+/// Reject `{{ $name }}` calls that no built-in answers (a typo such as
+/// `{{ $uuidd }}`, with a "did you mean", or bad arguments), in the
+/// file and everything it includes.
+///
+/// Kept out of [`parse_str`] on purpose: editors load the model from
+/// half-typed documents (`{{ $` while completing a built-in) and must
+/// still get completion, hover and navigation. Diagnostics
+/// (`validation::validate_document`) and [`parse_file`] apply it.
+pub fn check_builtin_calls(content: &str, path: &Path) -> Result<(), TarnError> {
+    let mut value: serde_yaml::Value = serde_yaml::from_str(content)
+        .map_err(|e| TarnError::Parse(enhance_parse_error(content, &e, path)))?;
+    expand_includes(&mut value, content, path)?;
+    check_structure_builtins(&value, "root").map_err(|bad| {
+        // Point at the call when it is in this file (an included file's
+        // call has no position here).
+        let position = crate::interpolation::find_template(content, &bad.expr)
+            .map(|offset| {
+                let before = &content[..offset];
+                let line = before.matches('\n').count() + 1;
+                let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+                format!(":{line}:{column}")
+            })
+            .unwrap_or_default();
+        TarnError::Validation(format!(
+            "{}{}: {} at {}",
+            path.display(),
+            position,
+            bad.problem,
+            bad.context
+        ))
+    })
+}
+
+/// Replace `include:` directives in `value` (parsed from `content`,
+/// read from `path`) with the included steps.
+fn expand_includes(
+    value: &mut serde_yaml::Value,
+    content: &str,
+    path: &Path,
+) -> Result<(), TarnError> {
+    if !content.contains("include:") {
+        return Ok(());
+    }
+    let mut visited = HashSet::new();
+    visited.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()));
+    resolve_includes(value, path, &mut visited)
 }
 
 /// Collect transitive include dependencies for a Tarn file without expanding it.
@@ -196,16 +247,7 @@ pub fn parse_str(content: &str, path: &Path) -> Result<TestFile, TarnError> {
     let location_file = location_file_display(path);
     let pre_include_locations = parser_locations::extract(content, &location_file);
 
-    if content.contains("include:") {
-        let base_dir = path.parent().unwrap_or(Path::new("."));
-        let mut visited = HashSet::new();
-        if let Ok(canonical) = std::fs::canonicalize(path) {
-            visited.insert(canonical);
-        } else {
-            visited.insert(path.to_path_buf());
-        }
-        resolve_includes(&mut raw_value, base_dir, &mut visited)?;
-    }
+    expand_includes(&mut raw_value, content, path)?;
 
     validate_yaml_shape(&raw_value, path)?;
 
@@ -297,16 +339,7 @@ fn validate_formattable_test_file(
     path: &Path,
 ) -> Result<(), TarnError> {
     let mut validation_value = raw_value.clone();
-    if content.contains("include:") {
-        let base_dir = path.parent().unwrap_or(Path::new("."));
-        let mut visited = HashSet::new();
-        if let Ok(canonical) = std::fs::canonicalize(path) {
-            visited.insert(canonical);
-        } else {
-            visited.insert(path.to_path_buf());
-        }
-        resolve_includes(&mut validation_value, base_dir, &mut visited)?;
-    }
+    expand_includes(&mut validation_value, content, path)?;
 
     let test_file: TestFile = serde_yaml::from_value(validation_value)
         .map_err(|e| TarnError::Parse(format!("{}: {}", path.display(), e)))?;
@@ -589,6 +622,96 @@ fn canonical_key<'a>(key: &str, fields: &'a [(&str, &str)]) -> Option<&'a str> {
             None
         }
     })
+}
+
+/// Keys of the file, a test or a step whose values Tarn never
+/// interpolates, so `{{ $x }}` in them is plain text, not a call.
+const UNINTERPOLATED_KEYS: &[&str] = &["name", "description", "tags", "script"];
+
+/// Keys of the file or a test that hold steps (or, for `tests`, test
+/// groups) rather than data.
+const STEP_CONTAINER_KEYS: &[&str] = &["setup", "teardown", "steps"];
+
+/// A `{{ $… }}` call no built-in answers, found by
+/// [`check_builtin_calls`].
+struct BadBuiltinCall {
+    /// The expression inside `{{ }}`.
+    expr: String,
+    /// What is wrong, from [`crate::builtin::diagnose`].
+    problem: String,
+    /// Where in the document, e.g. `root.steps[0].request.url`.
+    context: String,
+}
+
+/// The file root, a test group or a step: skips the uninterpolated keys
+/// and descends into step lists and test groups structurally.
+fn check_structure_builtins(
+    value: &serde_yaml::Value,
+    context: &str,
+) -> Result<(), BadBuiltinCall> {
+    let Some(map) = value.as_mapping() else {
+        return check_data_builtins(value, context);
+    };
+    for (key, item) in map {
+        let Some(key) = key.as_str() else {
+            continue;
+        };
+        let here = format!("{context}.{key}");
+        if UNINTERPOLATED_KEYS.contains(&key) {
+            continue;
+        }
+        if STEP_CONTAINER_KEYS.contains(&key) {
+            for (index, step) in item.as_sequence().into_iter().flatten().enumerate() {
+                check_structure_builtins(step, &format!("{here}[{index}]"))?;
+            }
+        } else if key == "tests" {
+            for (name, group) in item.as_mapping().into_iter().flatten() {
+                let name = name.as_str().unwrap_or("?");
+                check_structure_builtins(group, &format!("{here}.{name}"))?;
+            }
+        } else {
+            check_data_builtins(item, &here)?;
+        }
+    }
+    Ok(())
+}
+
+/// Any value Tarn interpolates: every string in it, keys included.
+fn check_data_builtins(value: &serde_yaml::Value, context: &str) -> Result<(), BadBuiltinCall> {
+    match value {
+        serde_yaml::Value::String(text) => {
+            for expr in crate::interpolation::find_unresolved(text) {
+                if let Some(problem) = crate::builtin::diagnose(&expr) {
+                    return Err(BadBuiltinCall {
+                        expr,
+                        problem,
+                        context: context.to_string(),
+                    });
+                }
+            }
+            Ok(())
+        }
+        serde_yaml::Value::Sequence(items) => {
+            for (index, item) in items.iter().enumerate() {
+                check_data_builtins(item, &format!("{context}[{index}]"))?;
+            }
+            Ok(())
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (key, item) in map {
+                let here = match key.as_str() {
+                    Some(k) => format!("{context}.{k}"),
+                    None => context.to_string(),
+                };
+                // A templated key is reported at its mapping.
+                check_data_builtins(key, context)?;
+                check_data_builtins(item, &here)?;
+            }
+            Ok(())
+        }
+        serde_yaml::Value::Tagged(tagged) => check_data_builtins(&tagged.value, context),
+        _ => Ok(()),
+    }
 }
 
 fn validate_yaml_shape(value: &serde_yaml::Value, path: &Path) -> Result<(), TarnError> {
@@ -1103,51 +1226,33 @@ fn nearest_suggestion<'a>(unknown: &str, allowed: &'a [(&str, &'a str)]) -> Opti
     let unknown = normalize_key(unknown);
     let (distance, suggestion) = allowed
         .iter()
-        .map(|(candidate, display)| (levenshtein(&unknown, &normalize_key(candidate)), *display))
+        .map(|(candidate, display)| {
+            (
+                crate::suggest::levenshtein(&unknown, &normalize_key(candidate)),
+                *display,
+            )
+        })
         .min_by_key(|(distance, display)| (*distance, *display))?;
-
-    let threshold = match unknown.len() {
-        0..=4 => 1,
-        5..=8 => 2,
-        _ => 3,
-    };
-    (distance <= threshold).then_some(suggestion)
+    (distance <= crate::suggest::max_distance(&unknown)).then_some(suggestion)
 }
 
 fn normalize_key(key: &str) -> String {
     key.to_ascii_lowercase().replace('-', "_")
 }
 
-fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut curr = vec![0; b.len() + 1];
-
-    for (i, ca) in a.iter().enumerate() {
-        curr[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let cost = usize::from(ca != cb);
-            curr[j + 1] = (curr[j] + 1).min(prev[j + 1] + 1).min(prev[j] + cost);
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-
-    prev[b.len()]
-}
-
 /// Resolve `include:` directives in step arrays at the YAML value level.
 /// Replaces `{ include: "./path.tarn.yaml" }` entries with the steps from the included file.
+/// `file` is the file `value` was read from: include paths resolve from
+/// its directory and errors name it.
 fn resolve_includes(
     value: &mut serde_yaml::Value,
-    base_dir: &Path,
+    file: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), TarnError> {
     // Process setup, teardown, steps arrays
     for key in &["setup", "teardown", "steps"] {
         if let Some(steps) = value.get_mut(*key) {
-            resolve_step_includes(steps, base_dir, visited)?;
+            resolve_step_includes(steps, file, visited)?;
         }
     }
 
@@ -1157,7 +1262,7 @@ fn resolve_includes(
         for key in keys {
             if let Some(test_group) = tests.get_mut(&key) {
                 if let Some(steps) = test_group.get_mut("steps") {
-                    resolve_step_includes(steps, base_dir, visited)?;
+                    resolve_step_includes(steps, file, visited)?;
                 }
             }
         }
@@ -1169,9 +1274,10 @@ fn resolve_includes(
 /// Resolve include directives within a step array (YAML sequence).
 fn resolve_step_includes(
     steps: &mut serde_yaml::Value,
-    base_dir: &Path,
+    file: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), TarnError> {
+    let base_dir = file.parent().unwrap_or(Path::new("."));
     if let serde_yaml::Value::Sequence(seq) = steps {
         let mut new_seq = Vec::new();
 
@@ -1190,7 +1296,8 @@ fn resolve_step_includes(
                 let full_path = base_dir.join(include_path);
                 let canonical = std::fs::canonicalize(&full_path).map_err(|e| {
                     TarnError::Parse(format!(
-                        "Include file not found: {} (resolved to {}): {}",
+                        "{}: Include file not found: {} (resolved to {}): {}",
+                        file.display(),
                         include_path,
                         full_path.display(),
                         e
@@ -1199,31 +1306,26 @@ fn resolve_step_includes(
 
                 if !visited.insert(canonical.clone()) {
                     return Err(TarnError::Parse(format!(
-                        "Circular include detected: {}",
+                        "{}: Circular include detected: {}",
+                        file.display(),
                         canonical.display()
                     )));
                 }
 
                 let content = std::fs::read_to_string(&canonical).map_err(|e| {
                     TarnError::Parse(format!(
-                        "Failed to read include file {}: {}",
+                        "{}: Failed to read include file {}: {}",
+                        file.display(),
                         canonical.display(),
                         e
                     ))
                 })?;
 
-                let mut included: serde_yaml::Value =
-                    serde_yaml::from_str(&content).map_err(|e| {
-                        TarnError::Parse(format!(
-                            "Failed to parse include file {}: {}",
-                            canonical.display(),
-                            e
-                        ))
-                    })?;
+                let mut included: serde_yaml::Value = serde_yaml::from_str(&content)
+                    .map_err(|e| TarnError::Parse(enhance_parse_error(&content, &e, &canonical)))?;
 
                 // Recursively resolve includes in the included file
-                let included_base = canonical.parent().unwrap_or(Path::new("."));
-                resolve_includes(&mut included, included_base, visited)?;
+                resolve_includes(&mut included, &canonical, visited)?;
                 apply_include_params(&mut included, include_params);
 
                 // Extract steps from the included file: setup + steps
@@ -1671,8 +1773,142 @@ mod tests {
         parse_str(yaml, Path::new("test.tarn.yaml"))
     }
 
+    /// What `tarn run` / `tarn validate` load: the model plus the
+    /// built-in call check.
+    fn parse_checked(yaml: &str) -> Result<TestFile, TarnError> {
+        let path = Path::new("test.tarn.yaml");
+        let test_file = parse_str(yaml, path)?;
+        check_builtin_calls(yaml, path)?;
+        Ok(test_file)
+    }
+
     fn format_yaml(yaml: &str) -> Result<String, TarnError> {
         format_str(yaml, Path::new("test.tarn.yaml"))
+    }
+
+    #[test]
+    fn unknown_builtin_is_rejected_with_a_suggestion_and_its_location() {
+        let err = parse_checked(
+            r#"
+name: Builtins
+tests:
+  signup:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: "http://localhost/users"
+          body:
+            name: "{{ $first_nam }}"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            err,
+            "Validation error: test.tarn.yaml:11:20: unknown built-in function `$first_nam`; \
+             did you mean `$first_name`? at root.tests.signup.steps[0].request.body.name"
+        );
+    }
+
+    #[test]
+    fn builtin_with_bad_arguments_is_rejected() {
+        let err = parse_checked(
+            r#"
+name: Builtins
+steps:
+  - name: s
+    request:
+      method: GET
+      url: "http://localhost/?n={{ $random_int(5) }}"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("invalid arguments in `$random_int(5)`")
+                && err.contains("root.steps[0].request.url"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn builtin_check_covers_setup_teardown_defaults_and_keys() {
+        for (yaml, location) in [
+            (
+                "setup:\n  - name: s\n    request: { method: GET, url: \"http://x/{{ $nope }}\" }\nsteps:\n  - name: ok\n    request: { method: GET, url: \"http://x\" }",
+                "root.setup[0].request.url",
+            ),
+            (
+                "teardown:\n  - name: s\n    request: { method: GET, url: \"http://x/{{ $nope }}\" }\nsteps:\n  - name: ok\n    request: { method: GET, url: \"http://x\" }",
+                "root.teardown[0].request.url",
+            ),
+            (
+                "defaults:\n  headers:\n    X-Id: \"{{ $nope }}\"\nsteps:\n  - name: ok\n    request: { method: GET, url: \"http://x\" }",
+                "root.defaults.headers.X-Id",
+            ),
+            (
+                "steps:\n  - name: s\n    request:\n      method: GET\n      url: http://x\n      headers:\n        \"{{ $nope }}\": v",
+                "root.steps[0].request.headers",
+            ),
+        ] {
+            let err = parse_checked(&format!("name: f\n{yaml}\n")).unwrap_err().to_string();
+            assert!(
+                err.contains("unknown built-in function `$nope`") && err.ends_with(location),
+                "{location}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn model_loads_while_a_builtin_is_half_typed() {
+        // Editors load the model mid-edit; only the check rejects it.
+        let yaml = "name: f\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: \"http://x/{{ $ }}\"\n";
+        assert!(parse_yaml(yaml).is_ok());
+        assert!(parse_checked(yaml)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown built-in function `$`"));
+    }
+
+    #[test]
+    fn builtin_check_follows_includes() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("shared.tarn.yaml"),
+            "name: shared\nsteps:\n  - name: login\n    request:\n      method: POST\n      url: \"http://x/{{ $uuidd }}\"\n",
+        )
+        .unwrap();
+        let main = dir.path().join("main.tarn.yaml");
+        std::fs::write(
+            &main,
+            "name: main\nsteps:\n  - include: ./shared.tarn.yaml\n",
+        )
+        .unwrap();
+        let err = parse_file(&main).unwrap_err().to_string();
+        assert!(err.contains("did you mean `$uuid`?"), "{err}");
+    }
+
+    #[test]
+    fn builtin_check_skips_text_that_is_never_interpolated() {
+        parse_checked(
+            r#"
+name: "Docs mention {{ $not_a_builtin }}"
+description: "{{ $also_text }}"
+tags: ["{{ $tag_text }}"]
+tests:
+  t:
+    description: "{{ $text }}"
+    steps:
+      - name: "Step {{ $literal }}"
+        description: "{{ $literal }}"
+        script: "-- {{ $lua_comment }}"
+        request:
+          method: GET
+          url: "http://localhost/{{ $uuid }}/{{ env.id }}/{{ capture.x }}"
+"#,
+        )
+        .unwrap();
     }
 
     #[test]

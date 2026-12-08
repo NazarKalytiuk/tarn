@@ -614,6 +614,8 @@ request:
 "{{ $ipv4 }}" "{{ $ipv6 }}"
 ```
 
+**Typos are caught early.** `tarn validate` and `tarn run` reject a call no built-in answers, before any request is sent, and suggest the nearest name (``unknown built-in function `$uuidd`; did you mean `$uuid`?``). Wrong arguments (`$random_int(5)`) are reported with the expected signature. Editors show the same error at the call.
+
 **Reproducible runs.** Set `TARN_FAKER_SEED=<u64>` (or `faker.seed: <u64>` in `tarn.config.yaml`) to freeze every RNG-backed built-in for the process. Wall-clock values (`$timestamp`, `$now_iso`, the timestamp prefix of `$uuid_v7`) stay real-time.
 
 ### UUID Version Assertions

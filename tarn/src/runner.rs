@@ -1842,6 +1842,7 @@ fn unresolved_template_step(
     }
 
     let names = classification.unresolved.join(", ");
+    let hint = interpolation::unresolved_hint(&classification.unresolved);
     Some(StepResult {
         name: step.name.clone(),
         description: step.description.clone(),
@@ -1852,10 +1853,7 @@ fn unresolved_template_step(
             "interpolation",
             "all templates resolved",
             format!("unresolved: {}", names),
-            format!(
-                "Unresolved template variables: {}. Check that prior captures succeeded and env vars are set.",
-                names
-            ),
+            format!("Unresolved template variables: {}. {}", names, hint),
         )],
         request_info: Some(request_info.clone()),
         response_info: None,

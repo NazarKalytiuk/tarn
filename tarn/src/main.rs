@@ -2336,7 +2336,7 @@ fn impact_command(
         let parsed = match parser::parse_str(&source, Path::new(file)) {
             Ok(tf) => tf,
             Err(e) => {
-                eprintln!("Error: failed to parse {}: {}", file, e);
+                eprintln!("Error: {}", e);
                 return 2;
             }
         };
@@ -3793,7 +3793,9 @@ fn validate_files_human(files: &[String]) -> i32 {
                 }
             }
             Err(e) => {
-                println!("  ✗ {}: {}", file_path, e);
+                // Parser errors already start with the file path (and
+                // line:col when known).
+                println!("  ✗ {}", e);
                 all_valid = false;
             }
         }
@@ -4035,7 +4037,9 @@ fn lint_command(
     };
 
     let mut all_findings: Vec<(String, tarn::lint::Finding)> = Vec::new();
-    let mut had_io_error = false;
+    // Files that could not be read or parsed, so were not linted. They
+    // make the run exit 2 — same semantics as `tarn validate`.
+    let mut unlinted: Vec<(String, String)> = Vec::new();
     for file_path in &files {
         match tarn::lint::lint_path(Path::new(file_path), &opts) {
             Ok(findings) => {
@@ -4044,13 +4048,10 @@ fn lint_command(
                 }
             }
             Err(msg) => {
-                // Parse/read failures exit 2 — same semantics as
-                // `tarn validate`. Emit through the chosen format so
-                // downstream tooling stays consistent.
-                had_io_error = true;
                 if !json_format {
                     eprintln!("Error: {}", msg);
                 }
+                unlinted.push((file_path.clone(), msg.to_string()));
             }
         }
     }
@@ -4068,25 +4069,43 @@ fn lint_command(
             "files_scanned": files.len(),
             "findings": findings_json,
         });
-        if had_io_error {
+        if !unlinted.is_empty() {
             output["error"] = serde_json::Value::String(
                 "one or more files could not be read or parsed".to_string(),
             );
+            output["errors"] = unlinted
+                .iter()
+                .map(|(file, message)| serde_json::json!({ "file": file, "message": message }))
+                .collect();
         }
         println!("{}", serde_json::to_string_pretty(&output).unwrap());
     } else {
-        render_findings_human(&visible);
+        // "No lint findings." would be false comfort when some files
+        // were never linted.
+        if !visible.is_empty() || unlinted.is_empty() {
+            render_findings_human(&visible);
+        }
+        let not_linted = if unlinted.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " ({} could not be parsed and {} not linted)",
+                unlinted.len(),
+                if unlinted.len() == 1 { "was" } else { "were" }
+            )
+        };
         println!(
-            "\n{} file{} scanned, {} finding{} at severity >= {}",
+            "\n{} file{} scanned{}, {} finding{} at severity >= {}",
             files.len(),
             if files.len() == 1 { "" } else { "s" },
+            not_linted,
             visible.len(),
             if visible.len() == 1 { "" } else { "s" },
             threshold.as_str(),
         );
     }
 
-    if had_io_error {
+    if !unlinted.is_empty() {
         return 2;
     }
     if visible.is_empty() {
@@ -4362,7 +4381,8 @@ fn list_files_human(files: &[String], tag_filter: &[String]) -> i32 {
                 println!();
             }
             Err(e) => {
-                eprintln!("  ✗ {}: {}", file_path, e);
+                // The parser error names the file itself.
+                eprintln!("  ✗ {}", e);
             }
         }
     }

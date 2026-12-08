@@ -189,11 +189,11 @@ fn assert_operator_map(
                 &label,
                 format!("exists: {}", should_exist),
                 format!("exists: {}", does_exist),
-                format!(
-                    "JSONPath {}: expected field to {} exist",
-                    path,
-                    if should_exist { "" } else { "not " }
-                ),
+                if should_exist {
+                    format!("JSONPath {}: expected field to exist", path)
+                } else {
+                    format!("JSONPath {}: expected field not to exist", path)
+                },
             ));
         }
 
@@ -2042,6 +2042,10 @@ mod tests {
     fn exists_true_missing() {
         let results = run(r#"{"name": "Alice"}"#, r#""$.missing": { exists: true }"#);
         assert!(!results[0].passed);
+        assert_eq!(
+            results[0].message,
+            "JSONPath $.missing: expected field to exist"
+        );
     }
 
     #[test]
@@ -2054,6 +2058,10 @@ mod tests {
     fn exists_false_present() {
         let results = run(r#"{"name": "Alice"}"#, r#""$.name": { exists: false }"#);
         assert!(!results[0].passed);
+        assert_eq!(
+            results[0].message,
+            "JSONPath $.name: expected field not to exist"
+        );
     }
 
     // --- Combined assertions ---

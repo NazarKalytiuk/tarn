@@ -9,6 +9,78 @@ use uuid::Uuid;
 
 use crate::faker::with_rng;
 
+/// A built-in function `{{ $name }}` / `{{ $name(args) }}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Builtin {
+    /// Name without the leading `$`.
+    pub name: &'static str,
+    /// How it is called, e.g. `$random_int(min, max)`.
+    pub signature: &'static str,
+    /// A call [`evaluate`] accepts, used in error hints.
+    pub example: &'static str,
+}
+
+const fn builtin(name: &'static str, signature: &'static str, example: &'static str) -> Builtin {
+    Builtin {
+        name,
+        signature,
+        example,
+    }
+}
+
+/// Every built-in [`evaluate`] understands. Editors (completion, hover)
+/// and diagnostics read this list; a test checks that each example
+/// evaluates.
+pub const BUILTINS: &[Builtin] = &[
+    builtin("uuid", "$uuid", "$uuid"),
+    builtin("uuid_v4", "$uuid_v4", "$uuid_v4"),
+    builtin("uuid_v7", "$uuid_v7", "$uuid_v7"),
+    builtin("timestamp", "$timestamp", "$timestamp"),
+    builtin("now_iso", "$now_iso", "$now_iso"),
+    builtin("random_hex", "$random_hex(n)", "$random_hex(8)"),
+    builtin("random_int", "$random_int(min, max)", "$random_int(1, 100)"),
+    builtin("email", "$email", "$email"),
+    builtin("first_name", "$first_name", "$first_name"),
+    builtin("last_name", "$last_name", "$last_name"),
+    builtin("name", "$name", "$name"),
+    builtin("username", "$username", "$username"),
+    builtin("phone", "$phone", "$phone"),
+    builtin("word", "$word", "$word"),
+    builtin("words", "$words(n)", "$words(3)"),
+    builtin("sentence", "$sentence", "$sentence"),
+    builtin("slug", "$slug", "$slug"),
+    builtin("alpha", "$alpha(n)", "$alpha(8)"),
+    builtin("alnum", "$alnum(n)", "$alnum(8)"),
+    builtin("choice", "$choice(a, b, …)", "$choice(red, green)"),
+    builtin("bool", "$bool", "$bool"),
+    builtin("ipv4", "$ipv4", "$ipv4"),
+    builtin("ipv6", "$ipv6", "$ipv6"),
+];
+
+/// Explain why `expr` (the text inside `{{ }}`, starting with `$`) is
+/// not a valid built-in call: an unknown name (with the closest known
+/// one, if any) or arguments [`evaluate`] rejects. `None` when it
+/// evaluates or is not a built-in reference at all.
+pub fn diagnose(expr: &str) -> Option<String> {
+    let expr = expr.trim();
+    let call = expr.strip_prefix('$')?;
+    if evaluate(expr).is_some() {
+        return None;
+    }
+    let name = call.split('(').next().unwrap_or_default().trim();
+    if let Some(known) = BUILTINS.iter().find(|b| b.name == name) {
+        return Some(format!(
+            "invalid arguments in `{}`: expected `{}`, e.g. `{}`",
+            expr, known.signature, known.example
+        ));
+    }
+    let mut message = format!("unknown built-in function `${}`", name);
+    if let Some(suggestion) = crate::suggest::closest(name, BUILTINS.iter().map(|b| b.name)) {
+        message.push_str(&format!("; did you mean `${}`?", suggestion));
+    }
+    Some(message)
+}
+
 /// Evaluate a built-in function expression.
 /// Returns Some(result) if the expression is a recognized built-in, None otherwise.
 pub fn evaluate(expr: &str) -> Option<String> {
@@ -190,6 +262,63 @@ mod tests {
 
     fn reset() {
         faker::reset_for_test(None);
+    }
+
+    #[test]
+    fn every_registered_builtin_example_evaluates() {
+        for builtin in BUILTINS {
+            assert!(
+                evaluate(builtin.example).is_some(),
+                "{} does not evaluate",
+                builtin.example
+            );
+            assert!(builtin.example.starts_with(&format!("${}", builtin.name)));
+            assert!(builtin.signature.starts_with(&format!("${}", builtin.name)));
+            assert_eq!(diagnose(builtin.example), None);
+        }
+    }
+
+    #[test]
+    fn diagnose_suggests_the_closest_builtin_for_a_typo() {
+        assert_eq!(
+            diagnose("$uuidd").as_deref(),
+            Some("unknown built-in function `$uuidd`; did you mean `$uuid`?")
+        );
+        assert_eq!(
+            diagnose("$emial").as_deref(),
+            Some("unknown built-in function `$emial`; did you mean `$email`?")
+        );
+        assert_eq!(
+            diagnose("$randon_int(1, 2)").as_deref(),
+            Some("unknown built-in function `$randon_int`; did you mean `$random_int`?")
+        );
+    }
+
+    #[test]
+    fn diagnose_without_a_close_match_names_only_the_unknown_function() {
+        assert_eq!(
+            diagnose("$completely_unknown").as_deref(),
+            Some("unknown built-in function `$completely_unknown`")
+        );
+    }
+
+    #[test]
+    fn diagnose_reports_bad_arguments_of_a_known_builtin() {
+        assert_eq!(
+            diagnose("$random_int(1)").as_deref(),
+            Some("invalid arguments in `$random_int(1)`: expected `$random_int(min, max)`, e.g. `$random_int(1, 100)`")
+        );
+        assert!(diagnose("$random_hex(abc)")
+            .unwrap()
+            .starts_with("invalid arguments in `$random_hex(abc)`"));
+    }
+
+    #[test]
+    fn diagnose_ignores_valid_calls_and_non_builtins() {
+        assert_eq!(diagnose("$uuid"), None);
+        assert_eq!(diagnose(" $random_int(1, 5) "), None);
+        assert_eq!(diagnose("env.base_url"), None);
+        assert_eq!(diagnose("capture.id"), None);
     }
 
     #[test]
