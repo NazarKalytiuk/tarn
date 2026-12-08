@@ -1021,6 +1021,18 @@ fn uri_to_path(uri: &Url) -> std::path::PathBuf {
 mod tests {
     use super::*;
 
+    #[test]
+    fn builtin_completions_cover_exactly_the_runtime_builtins() {
+        let mut offered: Vec<String> = builtin_completions().into_iter().map(|i| i.label).collect();
+        let mut runtime: Vec<String> = tarn::builtin::BUILTINS
+            .iter()
+            .map(|b| b.name.to_string())
+            .collect();
+        offered.sort_unstable();
+        runtime.sort_unstable();
+        assert_eq!(offered, runtime);
+    }
+
     // -------- resolve_completion_context: interpolation scopes ---------
 
     fn ctx(source: &str, line: u32, col: u32) -> Option<CompletionContext> {

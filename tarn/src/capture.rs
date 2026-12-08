@@ -416,11 +416,11 @@ fn ensure_resolved_yaml(
         remaining.sort();
         remaining.dedup();
         Err(TarnError::Capture(format!(
-            "Failed to capture '{}': unresolved template variable(s) in {} predicate: {}. \
-             Check that prior captures succeeded and env vars are set.",
+            "Failed to capture '{}': unresolved template variable(s) in {} predicate: {}. {}",
             name,
             field,
-            remaining.join(", ")
+            remaining.join(", "),
+            interpolation::unresolved_hint(&remaining)
         )))
     }
 }
@@ -453,12 +453,12 @@ fn ensure_resolved(name: &str, field: &str, value: &str) -> Result<(), TarnError
         names.sort();
         names.dedup();
         Err(TarnError::Capture(format!(
-            "Failed to capture '{}': unresolved template variable(s) in {} expression '{}': {}. \
-             Check that prior captures succeeded and env vars are set.",
+            "Failed to capture '{}': unresolved template variable(s) in {} expression '{}': {}. {}",
             name,
             field,
             value,
-            names.join(", ")
+            names.join(", "),
+            interpolation::unresolved_hint(&names)
         )))
     }
 }

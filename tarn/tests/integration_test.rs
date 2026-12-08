@@ -9156,3 +9156,85 @@ steps:
         String::from_utf8_lossy(&output.stdout)
     );
 }
+
+// B12: a file lint cannot parse must not end in "No lint findings."
+#[test]
+fn lint_reports_unparsable_files_instead_of_no_findings() {
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "broken.tarn.yaml",
+        "name: x\nsteps:\n  - name: a\n    request: [\n",
+    );
+
+    let output = tarn().args(["lint", &file]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("No lint findings"), "{stdout}");
+    assert!(
+        stdout.contains("1 file scanned (1 could not be parsed and was not linted)"),
+        "{stdout}"
+    );
+
+    let output = tarn()
+        .args(["lint", &file, "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(parsed["errors"][0]["file"], file.as_str());
+    assert!(parsed["errors"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("broken.tarn.yaml:5:1"));
+}
+
+// B12: validate names the file once, and a misspelled built-in is a
+// validation error with a suggestion rather than a run-time failure.
+#[test]
+fn validate_names_the_file_once_and_suggests_builtin_names() {
+    let dir = TempDir::new().unwrap();
+    let missing_url = write_test_file(
+        &dir,
+        "missing-url.tarn.yaml",
+        "name: x\nsteps:\n  - name: a\n    request:\n      method: GET\n",
+    );
+    let output = tarn().args(["validate", &missing_url]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.matches("missing-url.tarn.yaml").count(),
+        1,
+        "{stdout}"
+    );
+    assert!(stdout.contains("missing field `url`"), "{stdout}");
+
+    let typo = write_test_file(
+        &dir,
+        "typo.tarn.yaml",
+        r#"name: x
+steps:
+  - name: a
+    request:
+      method: GET
+      url: "http://127.0.0.1:1/{{ $uuidd }}"
+"#,
+    );
+    let output = tarn().args(["validate", &typo]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(
+            "unknown built-in function `$uuidd`; did you mean `$uuid`? at root.steps[0].request.url"
+        ),
+        "{stdout}"
+    );
+
+    // `tarn run` rejects the file before sending anything.
+    let output = tarn()
+        .args(["run", &typo, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("did you mean `$uuid`?"));
+}

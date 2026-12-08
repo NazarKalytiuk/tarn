@@ -586,6 +586,7 @@
             </div>
 
             <p>See <a href="./reference/builtins.html">Built-in Functions Reference</a> for the full list.</p>
+            <p><code class="ic">tarn validate</code> and <code class="ic">tarn run</code> reject a call that no built-in answers before any request is sent, and suggest the nearest name (<code class="ic">unknown built-in function `$uuidd`; did you mean `$uuid`?</code>). Wrong arguments, such as <code class="ic">$random_int(5)</code>, are reported with the expected signature.</p>
 
             <h2 id="cookies">8. Cookies</h2>
             <p>Automatic cookie handling is ON by default:</p>
