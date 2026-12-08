@@ -107,7 +107,11 @@ pub fn run_script(
     register_json_module(&lua)?;
 
     // Execute script
+    // Name the chunk after the step so Lua errors read
+    // `[string "script of step 'x'"]:3: ...` instead of pointing at this
+    // Rust source file.
     lua.load(script)
+        .set_name(format!("script of step '{}'", step_name))
         .exec()
         .map_err(|e| TarnError::Script(format!("Lua error in step '{}': {}", step_name, e)))?;
 
@@ -331,6 +335,17 @@ mod tests {
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(matches!(err, TarnError::Script(_)));
+    }
+
+    #[test]
+    fn script_error_names_the_step_not_the_rust_source() {
+        let resp = make_response(200, json!({}));
+        let err = run_script("error('boom')", &resp, &HashMap::new(), "login")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("script of step 'login'"), "{err}");
+        assert!(err.contains("boom"), "{err}");
+        assert!(!err.contains("scripting.rs"), "{err}");
     }
 
     #[test]

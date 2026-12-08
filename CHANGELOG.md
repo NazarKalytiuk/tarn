@@ -14,6 +14,8 @@
 - **`--env` with an unknown name is an error.** It used to fall back silently to the default environment; the error lists the known environments.
 - **An unset `${VAR}` in an env file is an error** naming the key and file, instead of silently becoming an empty string (an empty base URL or token). New `${VAR:-default}` gives a fallback; `--var` on the key also satisfies it. Placeholders are expanded in one pass, so a shell value containing `${...}` is no longer expanded again. Docs no longer claim shell variables are a priority layer of their own.
 - `tarn rerun --failed` reuses the source run's `--env` and `--var` values (read from its `state.json`), so a rerun hits the same environment. An explicit `--env` / `--var` on the rerun wins.
+- **One broken file or script no longer aborts the whole run.** A Lua error in `script:` fails that step (the next steps, the teardown and the other files still run). A file that does not parse, or whose inline `env:` cannot be resolved, is reported as a failed file with a `load file` step (`failure_category: parse_error`, exit code 2) while the other files run; before, the run stopped with no report. Project-wide problems (unknown `--env`, unset `${VAR}` in a shared env file, a missing `cacert`) are still refused up front. The same applies to MCP `tarn_run` / `tarn_run_agent`.
+- Lua errors name the step (`script of step 'login'`) instead of a Rust source path.
 - `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
 - `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
 

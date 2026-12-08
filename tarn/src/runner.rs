@@ -1882,13 +1882,67 @@ fn stamp_assertion_locations(step: &Step, results: Vec<AssertionResult>) -> Vec<
         .collect()
 }
 
-fn runtime_failure_step(
-    step: &Step,
-    duration_ms: u64,
-    request_info: RequestInfo,
-    error: TarnError,
-) -> StepResult {
-    let error_category = match &error {
+/// Result for a file that could not be run at all: it failed to parse,
+/// its project config or inline `env:` could not be resolved, or the
+/// runner hit a setup-level error. The file is reported as failed with
+/// one synthetic `load file` step carrying the error (category from the
+/// error kind, `parse_error` for YAML/config problems) so the rest of
+/// the run continues and the report still accounts for the file.
+pub fn file_error_result(file_path: &str, error: &TarnError) -> FileResult {
+    let step = StepResult {
+        name: "load file".to_string(),
+        passed: false,
+        assertion_results: vec![AssertionResult::fail(
+            "file",
+            "file loads and resolves",
+            "error",
+            error.to_string(),
+        )],
+        error_category: error_failure_category(error),
+        ..Default::default()
+    };
+    FileResult {
+        file: file_path.to_string(),
+        name: file_path.to_string(),
+        passed: false,
+        duration_ms: 0,
+        redaction: RedactionConfig::default(),
+        redacted_values: vec![],
+        setup_results: vec![step],
+        test_results: vec![],
+        teardown_results: vec![],
+    }
+}
+
+/// [`file_error_result`] plus the observer notifications a normal file
+/// run emits, so streaming reporters and `events.jsonl` show the failed
+/// file in order instead of only the final report.
+pub fn report_file_error(
+    file_path: &str,
+    error: &TarnError,
+    observers: &RunObservers<'_>,
+) -> FileResult {
+    let result = file_error_result(file_path, error);
+    if let Some(p) = observers.progress {
+        p.file_started(file_path, &result.name);
+        p.setup_finished(
+            &result.setup_results,
+            &ReportContext {
+                redaction: &result.redaction,
+                redacted_values: &[],
+            },
+        );
+        p.file_finished(&result);
+    }
+    if let Some(ev) = observers.events {
+        ev.emit_file_started(file_path);
+        ev.emit_file_completed(&result);
+    }
+    result
+}
+
+fn error_failure_category(error: &TarnError) -> Option<FailureCategory> {
+    match error {
         TarnError::Http(message) => Some(http_failure_category(message)),
         TarnError::Capture(_) => Some(FailureCategory::CaptureError),
         TarnError::Parse(_)
@@ -1897,7 +1951,16 @@ fn runtime_failure_step(
         | TarnError::Validation(_) => Some(FailureCategory::ParseError),
         TarnError::Io(_) => Some(FailureCategory::ConnectionError),
         TarnError::Script(_) => None,
-    };
+    }
+}
+
+fn runtime_failure_step(
+    step: &Step,
+    duration_ms: u64,
+    request_info: RequestInfo,
+    error: TarnError,
+) -> StepResult {
+    let error_category = error_failure_category(&error);
 
     StepResult {
         name: step.name.clone(),
@@ -2824,7 +2887,7 @@ fn run_step_inner(
                 assertion_results,
                 redaction,
                 redacted_values,
-            )?;
+            );
 
             // Always populate response_info so the fixture writer can
             // persist passing responses (for debug / diff / hover in the
@@ -3097,7 +3160,7 @@ fn run_step_poll(
                 assertion_results,
                 redaction,
                 redacted_values,
-            )?;
+            );
 
             // Always populate response_info so the fixture writer has
             // data for passing polled steps too. Render-time gates
@@ -3264,7 +3327,10 @@ struct PollSnapshot {
 }
 
 /// Run Lua script after HTTP step if `script:` field is present.
-/// Returns combined assertion results and overall pass/fail.
+/// Returns combined assertion results and overall pass/fail. A script
+/// that fails to load or raises an error fails this step with a
+/// `script` assertion; it never aborts the run, so later files and the
+/// file's teardown still execute.
 fn run_script_if_present(
     step: &Step,
     response: &http::HttpResponse,
@@ -3272,15 +3338,24 @@ fn run_script_if_present(
     mut assertion_results: Vec<AssertionResult>,
     redaction: &RedactionConfig,
     redacted_values: &mut BTreeSet<String>,
-) -> Result<(Vec<AssertionResult>, bool), TarnError> {
+) -> (Vec<AssertionResult>, bool) {
     if let Some(ref script) = step.script {
-        let script_result = scripting::run_script(script, response, captures, &step.name)?;
-        record_redacted_named_values(&script_result.captures, redaction, redacted_values);
-        captures.extend(script_result.captures);
-        assertion_results.extend(script_result.assertion_results);
+        match scripting::run_script(script, response, captures, &step.name) {
+            Ok(script_result) => {
+                record_redacted_named_values(&script_result.captures, redaction, redacted_values);
+                captures.extend(script_result.captures);
+                assertion_results.extend(script_result.assertion_results);
+            }
+            Err(error) => assertion_results.push(AssertionResult::fail(
+                "script",
+                "script runs without error",
+                "script error",
+                error.to_string(),
+            )),
+        }
     }
     let passed = assertion_results.iter().all(|a| a.passed);
-    Ok((assertion_results, passed))
+    (assertion_results, passed)
 }
 
 /// Generate a brief summary of an HTTP response for AI-friendly output.
