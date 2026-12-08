@@ -251,15 +251,7 @@ fn basename_from_uri(uri: &Url) -> Option<String> {
     if basename.is_empty() {
         return None;
     }
-    // Strip both `.tarn.yaml` and `.tarn.yml` — the ordering matters so
-    // we match the longer suffix first.
-    if let Some(stripped) = basename.strip_suffix(".tarn.yaml") {
-        return Some(stripped.to_owned());
-    }
-    if let Some(stripped) = basename.strip_suffix(".tarn.yml") {
-        return Some(stripped.to_owned());
-    }
-    Some(basename.to_owned())
+    Some(tarn::runner::strip_test_file_suffix(basename).to_owned())
 }
 
 /// Convert an LSP `Url` to a `PathBuf` for the outline extractor. Mirrors

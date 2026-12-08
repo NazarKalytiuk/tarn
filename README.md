@@ -1047,11 +1047,12 @@ Each entry under `command.capture:` must use exactly one of:
 ## CLI Reference
 
 ```
-tarn run [PATH] [OPTIONS]          Run test files
+tarn run [PATH...] [OPTIONS]       Run test files
 tarn bench <PATH> [OPTIONS]        Benchmark a step
-tarn validate [PATH] [--format]    Validate YAML (--format human|json)
-tarn fmt [PATH] [--check]          Normalize Tarn YAML
-tarn list                          List all tests
+tarn validate [PATH...] [--format] Validate YAML (--format human|json)
+tarn lint [PATH...]                Flag brittle test patterns
+tarn fmt [PATH...] [--check]       Normalize Tarn YAML
+tarn list [PATH...]                List all tests
 tarn summary <PATH|->              Re-render a prior JSON report (llm/compact)
 tarn import-hurl <PATH>            Convert common-case Hurl files to Tarn
 tarn init                          Scaffold a new project
@@ -1059,6 +1060,8 @@ tarn update                        Update to the latest version
 tarn update --check                Check for updates without installing
 tarn completions <SHELL>           Generate shell completions
 ```
+
+`PATH...` is any mix of test files, directories (searched recursively for `*.tarn.yaml` and `*.tarn.yml`) and glob patterns; quoted globs such as `'tests/**/*.tarn.yaml'` are expanded by Tarn, so they work on Windows too. Without a path, commands use the project's `test_dir`.
 
 ### `tarn run` Options
 

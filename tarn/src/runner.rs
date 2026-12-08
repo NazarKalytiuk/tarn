@@ -4015,6 +4015,121 @@ pub struct DiscoveryReport {
     pub duplicate_test_trees: Vec<String>,
 }
 
+/// File name suffixes of Tarn test files.
+pub const TEST_FILE_SUFFIXES: &[&str] = &[".tarn.yaml", ".tarn.yml"];
+
+/// Whether `name` (a file name or path) names a Tarn test file.
+pub fn is_test_file_name(name: &str) -> bool {
+    TEST_FILE_SUFFIXES
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+/// `name` without its test file suffix (`users.tarn.yml` → `users`), or
+/// `name` unchanged when it has none.
+pub fn strip_test_file_suffix(name: &str) -> &str {
+    TEST_FILE_SUFFIXES
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name)
+}
+
+/// Resolve command-line inputs — test files, directories (searched
+/// recursively) and glob patterns (`'tests/**/*.tarn.yaml'`, expanded
+/// here for shells that leave them alone) — into one de-duplicated file
+/// list in argument order. A file named explicitly is taken whatever its
+/// name; directories yield only test files.
+pub fn discover_inputs(
+    inputs: &[String],
+    opts: &DiscoveryOptions,
+) -> Result<DiscoveryReport, TarnError> {
+    let mut files: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut excluded: Vec<String> = Vec::new();
+    let mut duplicate_test_trees: Vec<String> = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+
+    for input in inputs {
+        for path in expand_input(input)? {
+            if path.is_file() {
+                roots.push(
+                    path.parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from(".")),
+                );
+                let file = path.display().to_string();
+                if seen.insert(file.clone()) {
+                    files.push(file);
+                }
+            } else {
+                let report = discover_test_files_with_report(&path, opts)?;
+                roots.push(report.root);
+                for file in report.files {
+                    if seen.insert(file.clone()) {
+                        files.push(file);
+                    }
+                }
+                excluded.extend(report.excluded_roots);
+                duplicate_test_trees.extend(report.duplicate_test_trees);
+            }
+        }
+    }
+    excluded.sort();
+    excluded.dedup();
+    duplicate_test_trees.sort();
+    duplicate_test_trees.dedup();
+
+    Ok(DiscoveryReport {
+        root: common_ancestor(&roots),
+        files,
+        excluded_roots: excluded,
+        duplicate_test_trees,
+    })
+}
+
+/// The existing paths one input stands for: itself, or the matches of a
+/// glob pattern.
+fn expand_input(input: &str) -> Result<Vec<PathBuf>, TarnError> {
+    let path = Path::new(input);
+    if path.exists() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    if !input.contains(['*', '?', '[']) {
+        return Err(TarnError::Config(format!("Path not found: {}", input)));
+    }
+    let pattern = glob::glob(input)
+        .map_err(|e| TarnError::Config(format!("Invalid glob pattern '{}': {}", input, e)))?;
+    let mut matches: Vec<PathBuf> = pattern.filter_map(Result::ok).collect();
+    matches.sort();
+    if matches.is_empty() {
+        return Err(TarnError::Config(format!("No files match '{}'", input)));
+    }
+    Ok(matches)
+}
+
+/// Deepest directory containing every path in `roots` ("." when they
+/// share none, e.g. a relative and an absolute path).
+fn common_ancestor(roots: &[PathBuf]) -> PathBuf {
+    let Some((first, rest)) = roots.split_first() else {
+        return PathBuf::from(".");
+    };
+    let mut common: Vec<std::path::Component<'_>> = first.components().collect();
+    for root in rest {
+        let shared = common
+            .iter()
+            .zip(root.components())
+            .take_while(|(a, b)| *a == b)
+            .count();
+        common.truncate(shared);
+    }
+    if common.is_empty() {
+        PathBuf::from(".")
+    } else {
+        common.iter().collect()
+    }
+}
+
 /// Discover `.tarn.yaml` files recursively under `dir`, applying the
 /// default ignore rules. Equivalent to
 /// `discover_test_files_with_report(dir, &DiscoveryOptions::default())?.files`
@@ -4075,7 +4190,7 @@ pub fn discover_test_files_with_report(
                 stack.push(path);
             } else if file_type.is_file() {
                 let name = entry.file_name();
-                if name.to_string_lossy().ends_with(".tarn.yaml") {
+                if is_test_file_name(&name.to_string_lossy()) {
                     files.push(path.display().to_string());
                 }
             }
@@ -4126,6 +4241,96 @@ fn detect_duplicate_test_trees(root: &Path, files: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discover_inputs_merges_files_dirs_and_globs_without_duplicates() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("api/users")).unwrap();
+        for file in [
+            "api/a.tarn.yaml",
+            "api/users/b.tarn.yml",
+            "api/notes.yaml",
+            "c.tarn.yaml",
+        ] {
+            std::fs::write(root.join(file), "").unwrap();
+        }
+        let p = |rel: &str| root.join(rel).display().to_string();
+        let report = discover_inputs(
+            &[
+                p("c.tarn.yaml"),
+                p("api"),
+                // A quoted glob the shell left alone; its match was
+                // already found through `api` and is not repeated.
+                p("api/*.tarn.yaml"),
+            ],
+            &DiscoveryOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            report.files,
+            vec![
+                p("c.tarn.yaml"),
+                p("api/a.tarn.yaml"),
+                p("api/users/b.tarn.yml")
+            ]
+        );
+        assert_eq!(report.root, root.to_path_buf());
+    }
+
+    #[test]
+    fn discover_inputs_reports_missing_paths_and_empty_globs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("nope.tarn.yaml").display().to_string();
+        let err = discover_inputs(std::slice::from_ref(&missing), &DiscoveryOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("Path not found: {missing}")), "{err}");
+
+        let pattern = dir.path().join("*.tarn.yaml").display().to_string();
+        let err = discover_inputs(std::slice::from_ref(&pattern), &DiscoveryOptions::default())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains(&format!("No files match '{pattern}'")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn explicit_file_is_taken_whatever_its_name() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("smoke.yaml");
+        std::fs::write(&file, "").unwrap();
+        let input = file.display().to_string();
+        let report =
+            discover_inputs(std::slice::from_ref(&input), &DiscoveryOptions::default()).unwrap();
+        assert_eq!(report.files, vec![input]);
+        assert_eq!(report.root, dir.path().to_path_buf());
+    }
+
+    #[test]
+    fn test_file_names_cover_both_extensions() {
+        assert!(is_test_file_name("users.tarn.yaml"));
+        assert!(is_test_file_name("dir/users.tarn.yml"));
+        assert!(!is_test_file_name("users.yaml"));
+        assert!(!is_test_file_name("tarn.config.yaml"));
+        assert_eq!(strip_test_file_suffix("users.tarn.yml"), "users");
+        assert_eq!(strip_test_file_suffix("users.tarn.yaml"), "users");
+        assert_eq!(strip_test_file_suffix("users.yaml"), "users.yaml");
+    }
+
+    #[test]
+    fn common_ancestor_of_inputs() {
+        let paths = |items: &[&str]| items.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(
+            common_ancestor(&paths(&["a/b", "a/c/d"])),
+            PathBuf::from("a")
+        );
+        assert_eq!(common_ancestor(&paths(&["a/b"])), PathBuf::from("a/b"));
+        assert_eq!(common_ancestor(&paths(&["a", "/abs"])), PathBuf::from("."));
+        assert_eq!(common_ancestor(&[]), PathBuf::from("."));
+    }
 
     #[test]
     fn discover_test_files_in_temp_dir() {

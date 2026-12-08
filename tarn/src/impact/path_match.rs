@@ -110,7 +110,7 @@ fn topic_segments(path: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for component in p.components() {
         let raw = component.as_os_str().to_string_lossy();
-        let stem = raw.trim_end_matches(".tarn.yaml");
+        let stem = crate::runner::strip_test_file_suffix(&raw);
         // Also strip generic extensions so `users.ts` contributes `users`.
         let without_ext = match stem.rfind('.') {
             Some(i) => &stem[..i],

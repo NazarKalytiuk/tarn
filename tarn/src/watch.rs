@@ -140,7 +140,7 @@ fn should_watch_event(paths: &[PathBuf]) -> bool {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("");
-            name.ends_with(".tarn.yaml") || is_global_rerun_trigger(path)
+            crate::runner::is_test_file_name(name) || is_global_rerun_trigger(path)
         })
 }
 

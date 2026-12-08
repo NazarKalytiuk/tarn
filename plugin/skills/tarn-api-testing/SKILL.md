@@ -390,7 +390,7 @@ Set `TARN_FAKER_SEED=<u64>` or `tarn.config.yaml: faker.seed: <u64>` to freeze e
 
 Tarn ships `tarn fmt`, a canonical `.tarn.yaml` formatter.
 
-- `tarn fmt [PATH]` reformats whole files in place. Omit `PATH` to reformat every `.tarn.yaml` under the current working directory.
+- `tarn fmt [PATH...]` reformats whole files in place. Paths may be files, directories or globs; omit them to reformat every test file in the project's `test_dir`.
 - `tarn fmt --check` is the CI variant: exit `0` if every file is already formatted, `1` if any file would change. No files are written in check mode.
 - The `tarn::format::format_document` library surface is shared with `tarn-lsp`'s `textDocument/formatting` request, so CLI and editor output are byte-identical.
 - Range formatting is deliberately unsupported — `tarn fmt` is whole-document only.
