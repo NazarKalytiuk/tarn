@@ -290,13 +290,7 @@ fn assert_operator_map(
             "contains" => {
                 let needle = yaml_to_json(val);
                 let found = match actual_val {
-                    Value::String(s) => {
-                        if let Value::String(n) = &needle {
-                            s.contains(n.as_str())
-                        } else {
-                            false
-                        }
-                    }
+                    Value::String(s) => expected_text(val).is_some_and(|n| s.contains(&n)),
                     Value::Array(arr) => arr.contains(&needle),
                     _ => false,
                 };
@@ -322,13 +316,7 @@ fn assert_operator_map(
             "not_contains" => {
                 let needle = yaml_to_json(val);
                 let found = match actual_val {
-                    Value::String(s) => {
-                        if let Value::String(n) = &needle {
-                            s.contains(n.as_str())
-                        } else {
-                            false
-                        }
-                    }
+                    Value::String(s) => expected_text(val).is_some_and(|n| s.contains(&n)),
                     Value::Array(arr) => arr.contains(&needle),
                     _ => false,
                 };
@@ -352,7 +340,11 @@ fn assert_operator_map(
                 }
             }
             "starts_with" => {
-                let prefix = val.as_str().unwrap_or("");
+                let Some(prefix) = expected_text(val) else {
+                    results.push(non_text_expectation(&label, path, "starts_with", val));
+                    continue;
+                };
+                let prefix = prefix.as_str();
                 let passes = actual_val
                     .as_str()
                     .map(|s| s.starts_with(prefix))
@@ -376,7 +368,11 @@ fn assert_operator_map(
                 }
             }
             "ends_with" => {
-                let suffix = val.as_str().unwrap_or("");
+                let Some(suffix) = expected_text(val) else {
+                    results.push(non_text_expectation(&label, path, "ends_with", val));
+                    continue;
+                };
+                let suffix = suffix.as_str();
                 let passes = actual_val
                     .as_str()
                     .map(|s| s.ends_with(suffix))
@@ -397,7 +393,11 @@ fn assert_operator_map(
                 }
             }
             "matches" => {
-                let pattern = val.as_str().unwrap_or("");
+                let Some(pattern) = expected_text(val) else {
+                    results.push(non_text_expectation(&label, path, "matches", val));
+                    continue;
+                };
+                let pattern = pattern.as_str();
                 match regex_cache::get(pattern) {
                     Ok(re) => {
                         let actual_str = match actual_val {
@@ -613,7 +613,10 @@ fn assert_operator_map(
                 }
             }
             "length" => {
-                let expected_len = val.as_u64().unwrap_or(0) as usize;
+                let Some(expected_len) = expected_count(val) else {
+                    results.push(non_count_expectation(&label, path, "length", val));
+                    continue;
+                };
                 let actual_len = value_length(actual_val);
                 if actual_len == Some(expected_len) {
                     results.push(AssertionResult::pass(
@@ -637,7 +640,10 @@ fn assert_operator_map(
                 }
             }
             "length_gt" => {
-                let threshold = val.as_u64().unwrap_or(0) as usize;
+                let Some(threshold) = expected_count(val) else {
+                    results.push(non_count_expectation(&label, path, "length_gt", val));
+                    continue;
+                };
                 let actual_len = value_length(actual_val);
                 let passes = actual_len.map(|l| l > threshold).unwrap_or(false);
                 if passes {
@@ -662,7 +668,10 @@ fn assert_operator_map(
                 }
             }
             "length_gte" => {
-                let threshold = val.as_u64().unwrap_or(0) as usize;
+                let Some(threshold) = expected_count(val) else {
+                    results.push(non_count_expectation(&label, path, "length_gte", val));
+                    continue;
+                };
                 let actual_len = value_length(actual_val);
                 let passes = actual_len.map(|l| l >= threshold).unwrap_or(false);
                 if passes {
@@ -687,7 +696,10 @@ fn assert_operator_map(
                 }
             }
             "length_lte" => {
-                let threshold = val.as_u64().unwrap_or(0) as usize;
+                let Some(threshold) = expected_count(val) else {
+                    results.push(non_count_expectation(&label, path, "length_lte", val));
+                    continue;
+                };
                 let actual_len = value_length(actual_val);
                 let passes = actual_len.map(|l| l <= threshold).unwrap_or(false);
                 if passes {
@@ -1216,6 +1228,63 @@ fn yaml_to_json(val: &serde_yaml::Value) -> Value {
     }
 }
 
+/// Text form of a scalar expectation. Interpolated captures keep their
+/// JSON type, so `starts_with: "{{ capture.id }}"` may hold a number.
+fn expected_text(val: &serde_yaml::Value) -> Option<String> {
+    match val {
+        serde_yaml::Value::String(s) => Some(s.clone()),
+        serde_yaml::Value::Number(n) => Some(n.to_string()),
+        serde_yaml::Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// A non-negative count from a number or a numeric string (an
+/// interpolated capture can be either).
+fn expected_count(val: &serde_yaml::Value) -> Option<usize> {
+    match val {
+        serde_yaml::Value::Number(n) => n.as_u64().map(|v| v as usize),
+        serde_yaml::Value::String(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn non_text_expectation(
+    label: &str,
+    path: &str,
+    op: &str,
+    val: &serde_yaml::Value,
+) -> AssertionResult {
+    let shown = format_value(&yaml_to_json(val));
+    AssertionResult::fail(
+        label,
+        format!("{} <text>", op),
+        shown.clone(),
+        format!(
+            "JSONPath {}: `{}` needs a text value, got {}",
+            path, op, shown
+        ),
+    )
+}
+
+fn non_count_expectation(
+    label: &str,
+    path: &str,
+    op: &str,
+    val: &serde_yaml::Value,
+) -> AssertionResult {
+    let shown = format_value(&yaml_to_json(val));
+    AssertionResult::fail(
+        label,
+        format!("{} <count>", op),
+        shown.clone(),
+        format!(
+            "JSONPath {}: `{}` needs a non-negative integer, got {}",
+            path, op, shown
+        ),
+    )
+}
+
 fn yaml_to_f64(val: &serde_yaml::Value) -> Option<f64> {
     match val {
         serde_yaml::Value::Number(n) => n.as_f64(),
@@ -1238,6 +1307,52 @@ mod tests {
 
     fn make_assertions(yaml: &str) -> IndexMap<String, serde_yaml::Value> {
         serde_yaml::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn text_operators_accept_numeric_expectations() {
+        // An interpolated numeric capture reaches these operators as a number.
+        let body = serde_json::json!({"code": "42-abc", "tags": ["a", "42"]});
+        let mut a = IndexMap::new();
+        let mut ops = serde_yaml::Mapping::new();
+        ops.insert("starts_with".into(), serde_yaml::Value::from(42));
+        ops.insert("contains".into(), serde_yaml::Value::from(42));
+        ops.insert("matches".into(), serde_yaml::Value::from(42));
+        a.insert("$.code".to_string(), serde_yaml::Value::Mapping(ops));
+        let results = assert_body(&body, b"", &a);
+        assert!(results.iter().all(|r| r.passed), "{results:?}");
+    }
+
+    #[test]
+    fn text_operators_reject_non_scalar_expectations() {
+        // Used to fall back to "" and pass every value.
+        for op in ["starts_with", "ends_with", "matches"] {
+            let body = serde_json::json!({"code": "abc"});
+            let mut ops = serde_yaml::Mapping::new();
+            ops.insert(op.into(), serde_yaml::Value::Null);
+            let mut a = IndexMap::new();
+            a.insert("$.code".to_string(), serde_yaml::Value::Mapping(ops));
+            let results = assert_body(&body, b"", &a);
+            assert!(!results[0].passed, "{op}: {results:?}");
+            assert!(results[0].message.contains("needs a text value"), "{op}");
+        }
+    }
+
+    #[test]
+    fn length_operators_accept_numeric_strings_and_reject_garbage() {
+        let body = serde_json::json!({"items": [1, 2, 3]});
+        let ok = make_assertions(
+            r#"
+"$.items": { length: "3", length_gt: "2", length_gte: 3, length_lte: "3" }
+"#,
+        );
+        assert!(assert_body(&body, b"", &ok).iter().all(|r| r.passed));
+
+        // Used to silently become 0, so `length_gte: abc` passed.
+        let bad = make_assertions(r#""$.items": { length_gte: "abc" }"#);
+        let results = assert_body(&body, b"", &bad);
+        assert!(!results[0].passed);
+        assert!(results[0].message.contains("non-negative integer"));
     }
 
     fn run(body_json: &str, assertions_yaml: &str) -> Vec<AssertionResult> {

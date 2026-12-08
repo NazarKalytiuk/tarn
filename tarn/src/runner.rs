@@ -1743,7 +1743,15 @@ fn unresolved_template_step(
     request_info: &RequestInfo,
     ctx: &Context,
 ) -> Option<StepResult> {
-    let raw = unresolved_request_refs(request);
+    let mut raw = unresolved_request_refs(request);
+    // Assertion expectations are interpolated with the same context; an
+    // unresolved `{{ capture.x }}` there would otherwise be compared as
+    // literal text, which silently passes `not_eq` / `not_contains`.
+    if let Some(ref assertion) = step.assertions {
+        raw.extend(unresolved_assertion_refs(&interpolate_assertion(
+            assertion, ctx,
+        )));
+    }
     if raw.is_empty() {
         return None;
     }
@@ -3326,7 +3334,7 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
     if let Some(ref body) = assertion.body {
         let interpolated: indexmap::IndexMap<String, serde_yaml::Value> = body
             .iter()
-            .map(|(k, v)| (k.clone(), interpolate_yaml_value(v, ctx)))
+            .map(|(k, v)| (k.clone(), interpolation::interpolate_yaml(v, ctx)))
             .collect();
         result.body = Some(interpolated);
     }
@@ -3381,26 +3389,6 @@ pub(crate) fn unresolved_assertion_refs(assertion: &Assertion) -> Vec<String> {
         raw.extend(interpolation::find_unresolved(url));
     }
     raw
-}
-
-/// Interpolate `{{ }}` templates within a serde_yaml::Value.
-fn interpolate_yaml_value(value: &serde_yaml::Value, ctx: &Context) -> serde_yaml::Value {
-    match value {
-        serde_yaml::Value::String(s) => {
-            serde_yaml::Value::String(interpolation::interpolate(s, ctx))
-        }
-        serde_yaml::Value::Mapping(map) => {
-            let new_map: serde_yaml::Mapping = map
-                .iter()
-                .map(|(k, v)| (k.clone(), interpolate_yaml_value(v, ctx)))
-                .collect();
-            serde_yaml::Value::Mapping(new_map)
-        }
-        serde_yaml::Value::Sequence(seq) => serde_yaml::Value::Sequence(
-            seq.iter().map(|v| interpolate_yaml_value(v, ctx)).collect(),
-        ),
-        other => other.clone(),
-    }
 }
 
 /// Direction given by a debug session callback after each step outcome.
@@ -4835,6 +4823,75 @@ steps:
         let info = build_request_info(&tf.steps[0], &request, Path::new("."));
 
         assert!(unresolved_template_step(&tf.steps[0], &request, &info, &request.ctx).is_none());
+    }
+
+    /// An unresolved `{{ capture.* }}` inside an assertion used to be
+    /// compared as literal text, so `not_eq` passed silently.
+    #[test]
+    fn unresolved_template_step_fails_on_unresolved_assertion_value() {
+        let yaml = r#"
+name: t
+steps:
+  - name: check
+    request:
+      method: GET
+      url: "https://api.example.com/x"
+    assert:
+      body:
+        "$.id": { not_eq: "{{ capture.typo }}" }
+"#;
+        let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
+        let request = prepare_request(
+            &tf.steps[0],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &tf,
+            None,
+            Path::new("."),
+        );
+        let info = build_request_info(&tf.steps[0], &request, Path::new("."));
+        let result = unresolved_template_step(&tf.steps[0], &request, &info, &request.ctx)
+            .expect("unresolved assertion value must fail the step");
+        assert_eq!(
+            result.error_category,
+            Some(FailureCategory::UnresolvedTemplate)
+        );
+        assert!(result.assertion_results[0].message.contains("capture.typo"));
+    }
+
+    #[test]
+    fn interpolate_assertion_keeps_capture_types() {
+        let assertion: Assertion = serde_yaml::from_str(
+            r#"
+body:
+  "$.id": "{{ capture.id }}"
+  "$.active": { eq: "{{ capture.active }}" }
+  "$.label": "user-{{ capture.id }}"
+"#,
+        )
+        .unwrap();
+        let ctx = Context {
+            env: HashMap::new(),
+            captures: HashMap::from([
+                ("id".to_string(), serde_json::json!(42)),
+                ("active".to_string(), serde_json::json!(true)),
+            ]),
+            optional_unset: HashSet::new(),
+        };
+        let body = interpolate_assertion(&assertion, &ctx).body.unwrap();
+        assert_eq!(body["$.id"], serde_yaml::Value::from(42));
+        assert_eq!(body["$.active"]["eq"], serde_yaml::Value::Bool(true));
+        // Mixed text stays text.
+        assert_eq!(body["$.label"], serde_yaml::Value::from("user-42"));
+
+        let response_body = serde_json::json!({"id": 42, "active": true, "label": "user-42"});
+        let results = crate::assert::body::assert_body(
+            &response_body,
+            response_body.to_string().as_bytes(),
+            &body,
+        );
+        assert!(results.iter().all(|r| r.passed), "{results:?}");
     }
 
     // --- Model deserializes new fields ---

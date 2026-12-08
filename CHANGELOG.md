@@ -7,6 +7,9 @@
 - **`tarn bench` checks responses the way `tarn run` does** (issue #9). Every response is evaluated against the step's whole `assert:` block, so `status: { in: [...] }`, ranges, `"2xx"` and body/header assertions now count mismatches as failures; before, only an exact `status: 200` was checked and everything else was reported as success. A step without `assert.status` counts 4xx/5xx as failures.
 - `tarn bench` builds requests through the runner: `graphql`, `multipart` and `body_file` are sent (they were silently dropped), templates are interpolated per request (fresh `$uuid` each time), and the step's `timeout` / redirect settings apply instead of a fixed 30 s.
 - `tarn bench -c 0` no longer hangs; `-n 0`, malformed `--ramp-up` and unknown `--format` values are rejected instead of being ignored.
+- Assertion expectations keep the captured JSON type: `"$.id": "{{ capture.user_id }}"` now compares a numeric id as a number (it compared the string `"42"` with the number `42` and failed). Mixed text such as `"user-{{ capture.id }}"` stays a string.
+- An unresolved `{{ capture.* }}` / `{{ env.* }}` inside `assert:` fails the step as `unresolved_template` instead of being compared as literal text (which made `not_eq` / `not_contains` pass silently).
+- `starts_with`, `ends_with` and `matches` with a non-text expectation fail with a clear message instead of matching everything; `length*` with a non-integer expectation fails instead of being treated as 0.
 - `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
 - `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
 
