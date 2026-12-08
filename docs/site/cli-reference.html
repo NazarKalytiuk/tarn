@@ -134,7 +134,7 @@
             </div>
 
             <h2 id="tarn-fmt">tarn fmt</h2>
-            <p><strong>Purpose:</strong> Format test files into canonical YAML.</p>
+            <p><strong>Purpose:</strong> Format test files into canonical YAML. Files that contain comments are skipped with a note on stderr, because the formatter cannot keep comments yet (the <code>yaml-language-server</code> schema directive is kept).</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>

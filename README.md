@@ -1097,6 +1097,8 @@ tarn fmt tests/                                  # rewrite a directory in place
 tarn fmt tests/auth.tarn.yaml --check            # CI-style formatting check
 ```
 
+`tarn fmt` skips files that contain comments (with a note on stderr) instead of rewriting them without the comments. The `# yaml-language-server: $schema=...` directive is not counted and stays at the top.
+
 ### LLM-friendly output (`--format llm`)
 
 `--format llm` emits a grep-friendly summary line followed by only the

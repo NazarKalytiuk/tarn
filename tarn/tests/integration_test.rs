@@ -9074,3 +9074,35 @@ steps:
         assert_eq!(d["setup"][0]["failure_category"], "parse_error");
     }
 }
+
+// B7: `tarn fmt` used to strip every comment (including the `# TODO`
+// notes `tarn scaffold` writes). Commented files are now left alone.
+#[test]
+fn fmt_does_not_rewrite_files_with_comments() {
+    let dir = TempDir::new().unwrap();
+    let commented = "steps:\n  - name: ping\n    request:\n      method: GET\n      url: http://localhost/x # TODO real host\nname: Commented\n";
+    let plain = "steps:\n  - name: ping\n    request:\n      method: GET\n      url: http://localhost/x\nname: Plain\n";
+    let commented_path = write_test_file(&dir, "a.tarn.yaml", commented);
+    let plain_path = write_test_file(&dir, "b.tarn.yaml", plain);
+
+    let output = tarn()
+        .args(["fmt", dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a.tarn.yaml: line 5 has a comment"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read_to_string(&commented_path).unwrap(), commented);
+    let formatted = std::fs::read_to_string(&plain_path).unwrap();
+    assert!(formatted.starts_with("name: Plain\n"), "{formatted}");
+
+    // --check does not report the commented file as needing formatting.
+    let output = tarn()
+        .args(["fmt", "--check", dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+}

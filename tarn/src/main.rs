@@ -4184,6 +4184,13 @@ fn fmt_command(path: Option<String>, check: bool) -> i32 {
                 }
             }
         }
+        if let Some(line) = format::first_comment_line(&original) {
+            eprintln!(
+                "skipped {}: line {} has a comment, and tarn fmt cannot keep comments yet",
+                file_path, line
+            );
+            continue;
+        }
         let formatted = match format::format_document(&original) {
             Ok(formatted) => formatted,
             Err(e) => {
