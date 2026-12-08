@@ -263,7 +263,7 @@
         },
         "timeout": {
           "type": "integer",
-          "description": "Step-level timeout in milliseconds (overrides defaults)",
+          "description": "Step-level timeout in milliseconds (overrides defaults). On a `command:` step it limits the child process: when it runs longer, it is killed together with every process it started and the step fails as `command_failed`. `defaults.timeout` does not apply to `command:` steps.",
           "minimum": 0
         },
         "connect_timeout": {
@@ -395,7 +395,7 @@
         },
         "workdir": {
           "type": "string",
-          "description": "Working directory for the child process. Relative paths resolve from the test file's project root; absolute paths are used verbatim. Templates interpolate before path resolution."
+          "description": "Working directory for the child process. Defaults to the project root (the nearest directory above the test file with tarn.config.yaml or tarn.env.yaml, else the test file's directory). Relative paths resolve from that root; absolute paths are used verbatim. Templates interpolate before path resolution."
         },
         "capture": {
           "type": "object",

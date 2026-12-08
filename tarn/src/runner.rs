@@ -1537,7 +1537,15 @@ fn run_command_step(
     };
 
     let started = std::time::Instant::now();
-    let result = command::run_command(spec, &ctx, base_dir, &command::ProcessEnv);
+    // `workdir:` and the default working directory are the project
+    // root (the nearest directory with tarn.config.yaml / tarn.env.yaml),
+    // as documented; the test file's directory when there is none.
+    let project_root =
+        crate::config::find_project_root(base_dir).unwrap_or_else(|| base_dir.to_path_buf());
+    // Only the step's own `timeout:` applies: `defaults.timeout` is an
+    // HTTP request budget and would cut off long-running setup scripts.
+    let timeout = step.timeout.map(std::time::Duration::from_millis);
+    let result = command::run_command(spec, &ctx, &project_root, &command::ProcessEnv, timeout);
     let elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
 
     match result {
@@ -1632,6 +1640,13 @@ fn format_command_failure(reason: &command::CommandFailureReason) -> (String, St
         command::CommandFailureReason::InvalidRegex { name, error } => (
             "invalid regex".into(),
             format!("capture '{}' regex did not compile: {}", name, error),
+        ),
+        command::CommandFailureReason::TimedOut { after_ms } => (
+            "timed out".into(),
+            format!(
+                "command was still running after {} ms and was killed (raise the step's `timeout:`)",
+                after_ms
+            ),
         ),
     }
 }

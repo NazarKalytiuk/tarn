@@ -1002,6 +1002,20 @@ Shell commands inside a `.tarn.yaml` could otherwise be a supply-chain attack ve
 
 Without an opt-in, every `command:` step is recorded with `failure_category: skipped_by_policy` and `passed: true`. The child process is never spawned. A freshly cloned repo therefore never executes shell on a default `tarn run`.
 
+### Working directory, timeout and quoting
+
+- The command runs in the **project root** &mdash; the nearest directory above the test file with `tarn.config.yaml` or `tarn.env.yaml` (the test file's directory when there is none). A relative `workdir:` resolves from that root.
+- A step-level `timeout:` (milliseconds) limits the command. When it runs longer, Tarn kills it together with every process it started and the step fails with `failure_category: command_failed`. Without `timeout:` the command may run indefinitely; `defaults.timeout` is an HTTP budget and does not apply to `command:` steps.
+- Templates are substituted into `run:` **as plain text, before the shell parses it** &mdash; Tarn does not quote them. A value containing spaces, quotes, `;`, `$(...)` or a newline changes the command. Keep untrusted values (response captures, anything from the API) out of `run:`, or wrap them in single quotes when you know they cannot contain `'`.
+
+```yaml
+- name: Seed fixtures
+  timeout: 60000
+  command:
+    run: "./bin/seed --tenant '{{ env.tenant }}'"
+    workdir: "scripts"
+```
+
 ### Env scrubbing &mdash; `pass_env`
 
 The child process gets a tiny baseline env: `PATH`, `HOME` (`USERPROFILE` on Windows), and `TMPDIR` / `TEMP` / `TMP`. **Tarn's own `{{ env.x }}` chain is never implicitly forwarded** &mdash; secrets in `tarn.env.local.yaml` stay scoped to template interpolation. To forward an additional parent-process variable to the child:

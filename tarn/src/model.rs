@@ -307,7 +307,9 @@ pub struct Step {
     #[serde(default)]
     pub retries: Option<u32>,
 
-    /// Step-level timeout in milliseconds (overrides defaults)
+    /// Step-level timeout in milliseconds (overrides defaults). On a
+    /// `command:` step it limits the child process, which is killed with
+    /// everything it started; `defaults.timeout` does not apply there.
     pub timeout: Option<u64>,
 
     /// Step-level connect timeout in milliseconds (overrides defaults)
@@ -573,9 +575,11 @@ pub struct CommandStep {
     #[serde(default)]
     pub pass_env: Vec<String>,
 
-    /// Working directory for the child process, relative to the test
-    /// file (or absolute). Defaults to the project root when unset so
-    /// `python3 bin/...` resolves the same way as for a manual invocation.
+    /// Working directory for the child process, relative to the project
+    /// root (or absolute). Defaults to the project root (nearest directory
+    /// with `tarn.config.yaml` / `tarn.env.yaml`, else the test file's
+    /// directory) so `python3 bin/...` resolves the same way as for a
+    /// manual invocation from the repo root.
     pub workdir: Option<String>,
 
     /// Capture spec extracting values from the child process result.
