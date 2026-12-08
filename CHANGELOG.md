@@ -16,6 +16,7 @@
 - `tarn rerun --failed` reuses the source run's `--env` and `--var` values (read from its `state.json`), so a rerun hits the same environment. An explicit `--env` / `--var` on the rerun wins.
 - **One broken file or script no longer aborts the whole run.** A Lua error in `script:` fails that step (the next steps, the teardown and the other files still run). A file that does not parse, or whose inline `env:` cannot be resolved, is reported as a failed file with a `load file` step (`failure_category: parse_error`, exit code 2) while the other files run; before, the run stopped with no report. Project-wide problems (unknown `--env`, unset `${VAR}` in a shared env file, a missing `cacert`) are still refused up front. The same applies to MCP `tarn_run` / `tarn_run_agent`.
 - Lua errors name the step (`script of step 'login'`) instead of a Rust source path.
+- **`tarn fmt` no longer deletes comments.** It used to drop every comment (including the `# TODO` notes `tarn scaffold` writes); files with comments are now skipped with a note on stderr, and LSP formatting leaves them unchanged.
 - `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
 - `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
 

@@ -133,10 +133,107 @@ pub fn format_document(source: &str) -> Result<String, FormatError> {
         return Ok(source.to_string());
     }
 
+    // The formatter re-renders the document from a parsed value, which
+    // drops comments. Until it can carry them over, a document with
+    // comments is left exactly as written rather than silently losing
+    // `# TODO` notes and explanations. Callers that want to tell the
+    // user (the CLI) check [`first_comment_line`] themselves.
+    if first_comment_line(source).is_some() {
+        return Ok(source.to_string());
+    }
+
     match parser::format_str(source, Path::new(BUFFER_PATH)) {
         Ok(formatted) => Ok(formatted),
         Err(err) => Err(tarn_error_to_format_error(err)),
     }
+}
+
+/// 1-based line of the first YAML comment the formatter would drop, or
+/// `None`. The `# yaml-language-server: $schema=...` directive is not
+/// counted: the formatter re-attaches it.
+///
+/// A `#` starts a comment at the start of a line or after whitespace,
+/// outside single- and double-quoted scalars and outside block scalars
+/// (`|` / `>`), following the YAML 1.2 rules for the constructs Tarn
+/// files use.
+pub fn first_comment_line(source: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    // Indentation of the line that opened a block scalar; lines indented
+    // deeper (or blank) belong to the scalar.
+    let mut block_parent_indent: Option<usize> = None;
+
+    for (index, line) in source.lines().enumerate() {
+        let indent = line.len() - line.trim_start().len();
+        if let Some(parent) = block_parent_indent {
+            if line.trim().is_empty() || indent > parent {
+                continue;
+            }
+            block_parent_indent = None;
+        }
+        if quote.is_none()
+            && line
+                .trim_start()
+                .starts_with("# yaml-language-server: $schema=")
+        {
+            continue;
+        }
+
+        let mut previous: Option<char> = None;
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            match quote {
+                Some('\'') => {
+                    if c == '\'' {
+                        if chars.peek() == Some(&'\'') {
+                            chars.next();
+                        } else {
+                            quote = None;
+                        }
+                    }
+                }
+                Some(_) => {
+                    if c == '\\' {
+                        chars.next();
+                    } else if c == '"' {
+                        quote = None;
+                    }
+                }
+                None => {
+                    if c == '#' && previous.is_none_or(char::is_whitespace) {
+                        return Some(index + 1);
+                    }
+                    // A quote opens a quoted scalar only where a scalar
+                    // can start; `it's` inside a plain scalar does not.
+                    let at_scalar_start =
+                        previous.is_none_or(|p| p.is_whitespace() || "[{,".contains(p));
+                    if (c == '\'' || c == '"') && at_scalar_start {
+                        quote = Some(c);
+                    }
+                }
+            }
+            previous = Some(c);
+        }
+
+        if quote.is_none() && opens_block_scalar(line.trim_end()) {
+            block_parent_indent = Some(indent);
+        }
+    }
+    None
+}
+
+/// Whether a line ends with a block scalar header: `|` or `>` optionally
+/// followed by chomping (`+`/`-`) and indentation (digit) indicators,
+/// after `key:` or a sequence dash.
+fn opens_block_scalar(code: &str) -> bool {
+    let header = code.trim_end_matches(|c: char| c == '+' || c == '-' || c.is_ascii_digit());
+    let Some(before) = header
+        .strip_suffix('|')
+        .or_else(|| header.strip_suffix('>'))
+    else {
+        return false;
+    };
+    let before = before.trim_end();
+    before.ends_with(':') || before.ends_with('-') || before.is_empty()
 }
 
 /// Lift a [`TarnError`] returned by [`parser::format_str`] into a
@@ -216,9 +313,54 @@ name: Format me
     }
 
     #[test]
+    fn format_document_leaves_documents_with_comments_untouched() {
+        // Not canonical (steps before name) *and* commented: the comment
+        // would be lost, so the document is returned as written.
+        let input = "steps:\n  - name: ping # keep me\n    request:\n      method: GET\n      url: http://x\nname: Commented\n";
+        assert_eq!(format_document(input).unwrap(), input);
+    }
+
+    #[test]
+    fn first_comment_line_finds_real_comments_only() {
+        let cases: &[(&str, Option<usize>)] = &[
+            ("name: x\n# TODO: add asserts\n", Some(2)),
+            ("name: x # trailing\n", Some(1)),
+            ("  - name: x\n    # indented\n", Some(2)),
+            // `#` inside scalars is data.
+            ("url: http://x/#frag\n", None),
+            ("name: 'a # b'\n", None),
+            ("name: \"a # b\"\n", None),
+            ("name: 'it''s # fine'\n", None),
+            ("name: \"esc \\\" # still string\"\n", None),
+            ("name: it's #really a comment\n", Some(1)),
+            ("color: #fff\n", Some(1)),
+            ("tag: a#b\n", None),
+            // Block scalars keep `#` lines as content...
+            (
+                "script: |\n  -- lua\n  # not a comment\n  x = 1\nname: y\n",
+                None,
+            ),
+            ("body: >-\n  # folded text\nname: y\n", None),
+            // ...until the indentation drops back.
+            ("script: |\n  x = 1\n# comment after block\n", Some(3)),
+            // The schema directive is re-attached by the formatter.
+            (
+                "# yaml-language-server: $schema=https://example.com/s.json\nname: x\n",
+                None,
+            ),
+            // Multi-line double-quoted scalar.
+            ("name: \"a\n  # inside\"\n", None),
+        ];
+        for (source, expected) in cases {
+            assert_eq!(first_comment_line(source), *expected, "{source:?}");
+        }
+    }
+
+    #[test]
     fn format_document_preserves_schema_directive_comment() {
-        // Comments are lost by serde_yaml → re-render, with one exception:
-        // the `# yaml-language-server:` directive, which the formatter
+        // Comments are lost by serde_yaml → re-render, so commented
+        // documents are left untouched — with one exception: the
+        // `# yaml-language-server:` directive, which the formatter
         // re-attaches to the top of the document. This test locks that
         // exception in.
         let input = r#"# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
