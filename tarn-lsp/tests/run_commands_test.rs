@@ -142,7 +142,7 @@ fn run_file_merges_project_cacert_into_runtime() {
     let bogus_cacert = dir.path().join("missing-ca.pem");
     fs::write(
         dir.path().join("tarn.config.yaml"),
-        format!("test_dir: \".\"\ncacert: \"{}\"\n", bogus_cacert.display()),
+        format!("test_dir: \".\"\ncacert: '{}'\n", bogus_cacert.display()),
     )
     .unwrap();
 

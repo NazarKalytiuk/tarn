@@ -5166,15 +5166,33 @@ fn update_command(check_only: bool) -> i32 {
         return 0;
     }
 
+    if let Ok(exe) = std::env::current_exe() {
+        let kind = tarn::update::install_kind(&exe);
+        if let Some(command) = tarn::update::package_manager_hint(&kind) {
+            eprintln!(
+                "\n{} is managed by a package manager. Update it with:\n  {}",
+                exe.display(),
+                command
+            );
+            return 2;
+        }
+    }
+
     if info.download_url.is_none() {
-        eprintln!("No binary available for your platform. Build from source instead.");
+        eprintln!(
+            "Release v{} has no {} archive. Build from source instead.",
+            info.latest_version, info.asset_name
+        );
         return 3;
     }
 
     println!();
     match tarn::update::perform_update(&info) {
-        Ok(()) => {
-            println!("\n  Updated tarn to v{}", info.latest_version);
+        Ok(written) => {
+            println!();
+            for path in written {
+                println!("  Updated {} to v{}", path.display(), info.latest_version);
+            }
             0
         }
         Err(e) => {

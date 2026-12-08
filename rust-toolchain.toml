@@ -1,0 +1,8 @@
+# Pinned so a new stable release cannot break `cargo clippy -D warnings`
+# on an unrelated push. Bump deliberately: change the channel, fix any new
+# lints, commit both together. CI and release workflows install exactly
+# this toolchain via .github/actions/rust-toolchain.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

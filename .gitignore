@@ -30,3 +30,6 @@ tarn.env.local.yaml
 # ignores run artifacts under any subdirectory (e.g. examples/*/.tarn/),
 # matching examples/studio-demo/.gitignore.
 .tarn/
+
+# Local audit task list (personal working notes, not part of the repo).
+/AUDIT_TASKS.md

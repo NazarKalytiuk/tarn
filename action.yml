@@ -16,7 +16,7 @@ inputs:
     required: false
     default: ""
   format:
-    description: "Output format: human, json, junit, tap"
+    description: "Output format, e.g. human, json, junit, tap, or FORMAT=PATH"
     required: false
     default: "human"
   tag:
@@ -24,11 +24,15 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Tarn version to install (e.g. v0.1.0, or latest)"
+    description: "Tarn release to install (e.g. v0.14.1, or latest)"
     required: false
     default: "latest"
   vars:
     description: "Newline-separated KEY=VALUE pairs to pass as --var flags"
+    required: false
+    default: ""
+  args:
+    description: "Extra arguments for `tarn run`, split on whitespace (e.g. --parallel --only-failed)"
     required: false
     default: ""
 
@@ -50,3 +54,4 @@ runs:
         TARN_FORMAT: ${{ inputs.format }}
         TARN_TAG: ${{ inputs.tag }}
         TARN_VARS: ${{ inputs.vars }}
+        TARN_ARGS: ${{ inputs.args }}

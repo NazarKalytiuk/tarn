@@ -33,6 +33,11 @@ if [ -n "${TARN_VARS:-}" ]; then
   done <<< "${TARN_VARS}"
 fi
 
+# Extra arguments, split on whitespace
+if [ -n "${TARN_ARGS:-}" ]; then
+  read -r -a EXTRA <<< "${TARN_ARGS}"
+  CMD+=("${EXTRA[@]}")
+fi
+
 echo "Running: ${CMD[*]}"
-"${CMD[@]}"
-exit $?
+exec "${CMD[@]}"

@@ -1,6 +1,5 @@
 .git
-.github
+.github/workflows
 target
 docs/site
-research
 **/.DS_Store

@@ -158,7 +158,7 @@ jobs:
         run: npm run test:unit
 
       - name: Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/rust-toolchain
 
       - name: Build tarn binaries for integration tests
         working-directory: ${{ github.workspace }}

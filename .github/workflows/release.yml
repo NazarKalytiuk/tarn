@@ -29,61 +29,28 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Check tag matches package versions
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
-          VERSION="${TAG#v}"
-          echo "Resolved tag=$TAG expected version=$VERSION"
+      - name: Check tag matches every version file
+        run: bash scripts/versions.sh check "${GITHUB_REF_NAME}"
 
-          package_version() {
-            sed -n '/^\[package\]/,/^\[/p' "$1" \
-              | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' \
-              | head -n 1
-          }
+      - name: Check the changelog has notes for this tag
+        run: bash scripts/release/changelog-section.sh CHANGELOG.md "${GITHUB_REF_NAME}" > /dev/null
 
-          CARGO_VERSION="$(package_version tarn/Cargo.toml)"
-          MCP_VERSION="$(package_version tarn-mcp/Cargo.toml)"
-          LSP_VERSION="$(package_version tarn-lsp/Cargo.toml)"
-          if [ -z "$CARGO_VERSION" ] || [ -z "$MCP_VERSION" ] || [ -z "$LSP_VERSION" ]; then
-            echo "::error::Could not parse all Cargo package versions"
-            exit 1
-          fi
-          if [ "$CARGO_VERSION" != "$VERSION" ] || [ "$MCP_VERSION" != "$VERSION" ] || [ "$LSP_VERSION" != "$VERSION" ]; then
-            echo "::error::Tag $TAG expects all Tarn crates to declare version $VERSION."
-            echo "::error::Found tarn=$CARGO_VERSION tarn-mcp=$MCP_VERSION tarn-lsp=$LSP_VERSION."
-            echo "::error::Bump all Tarn crates before tagging."
-            exit 1
-          fi
-
-          TARN_DEP_VERSION="$(sed -n '/^\[dependencies\]/,/^\[/p' tarn-mcp/Cargo.toml \
-            | sed -n 's/^tarn *= *{[^}]*version *= *"\([^"]*\)".*/\1/p' \
-            | head -n 1)"
-          LSP_TARN_DEP_VERSION="$(sed -n '/^\[dependencies\]/,/^\[/p' tarn-lsp/Cargo.toml \
-            | sed -n 's/^tarn *= *{[^}]*version *= *"\([^"]*\)".*/\1/p' \
-            | head -n 1)"
-          if [ "$TARN_DEP_VERSION" != "$VERSION" ] || [ "$LSP_TARN_DEP_VERSION" != "$VERSION" ]; then
-            echo "::error::tarn-mcp/tarn-lsp must depend on tarn $VERSION."
-            exit 1
-          fi
-
-          PKG_VERSION="$(node -p "require('./editors/vscode/package.json').version")"
-          if [ "$PKG_VERSION" != "$VERSION" ]; then
-            echo "::error::Tag $TAG expects editors/vscode/package.json version $VERSION, found $PKG_VERSION."
-            echo "::error::The tarn CLI and VS Code extension must ship at the same version (NAZ-288)."
-            exit 1
-          fi
-
-          echo "Tag $TAG aligned with tarn=$CARGO_VERSION tarn-mcp=$MCP_VERSION tarn-lsp=$LSP_VERSION and VS Code=$PKG_VERSION."
+  ci:
+    # The full CI matrix (fmt, clippy, tests on Linux/macOS/Windows,
+    # conformance) must pass on the tagged commit before anything is
+    # built or published.
+    name: CI
+    needs: verify-version-alignment
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
 
   build:
     name: Build ${{ matrix.target }}
-    needs: verify-version-alignment
-    # When the verify job is skipped (manual dispatch targeting a
-    # branch), we still want the build matrix to run — the guard only
-    # gates real tag pushes, not dispatch-for-smoke-test runs.
-    if: ${{ always() && (needs.verify-version-alignment.result == 'success' || needs.verify-version-alignment.result == 'skipped') }}
+    needs: [verify-version-alignment, ci]
+    # When the gates are skipped (manual dispatch targeting a branch), we
+    # still want the build matrix to run — the gates only apply to real
+    # tag pushes, not dispatch-for-smoke-test runs.
+    if: ${{ always() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -126,7 +93,7 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
@@ -201,7 +168,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd artifacts
-          sha256sum *.tar.gz *.zip > tarn-checksums.txt
+          sha256sum -- *.tar.gz *.zip > tarn-checksums.txt
 
       - name: Render Homebrew formula
         run: |
@@ -218,13 +185,19 @@ jobs:
           name: tarn-homebrew-formula
           path: artifacts/tarn.rb
 
+      - name: Extract release notes from CHANGELOG
+        run: bash scripts/release/changelog-section.sh CHANGELOG.md "${GITHUB_REF_NAME}" > release-notes.md
+
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # --latest: install.sh, the GitHub Action, `tarn update` and the
+          # Zed extension resolve releases/latest to a CLI release.
           gh release create ${{ github.ref_name }} \
             --title "${{ github.ref_name }}" \
-            --generate-notes \
+            --notes-file release-notes.md \
+            --latest \
             artifacts/*.tar.gz \
             artifacts/*.zip \
             artifacts/tarn.rb \
@@ -244,8 +217,10 @@ jobs:
           git push
 
   publish-crates:
+    # crates.io publishing cannot be undone, so it runs only after the
+    # GitHub release (which can be) has been created successfully.
     name: Publish crates.io packages
-    needs: build
+    needs: release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     env:
@@ -253,7 +228,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-toolchain
 
       - name: Publish crates in dependency order
         if: env.CARGO_REGISTRY_TOKEN != ''
@@ -315,7 +290,7 @@ jobs:
 
   docker:
     name: Publish Docker image
-    needs: build
+    needs: release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     env:
@@ -324,8 +299,22 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
+      # The image ships the same checksummed musl binaries as the
+      # release archives, so no compilation (and no QEMU) is needed.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tarn-linux-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Stage binaries per architecture
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            mkdir -p "dist/$arch"
+            tar xzf "artifacts/tarn-linux-$arch.tar.gz" -C "dist/$arch"
+          done
+          ls -l dist/*
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -370,7 +359,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ./Dockerfile
+          file: ./.github/docker/Dockerfile.release
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.meta.outputs.tags }}

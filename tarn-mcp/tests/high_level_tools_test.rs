@@ -431,7 +431,7 @@ fn tarn_run_merges_project_cacert_into_runtime() {
     let bogus_cacert = tmp.path().join("definitely-missing-ca.pem");
     std::fs::write(
         tmp.path().join("tarn.config.yaml"),
-        format!("test_dir: tests\ncacert: \"{}\"\n", bogus_cacert.display()),
+        format!("test_dir: tests\ncacert: '{}'\n", bogus_cacert.display()),
     )
     .unwrap();
 

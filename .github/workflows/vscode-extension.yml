@@ -51,7 +51,7 @@ jobs:
 
       - name: Set up Rust toolchain
         if: matrix.os == 'ubuntu-latest'
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/rust-toolchain
 
       - name: Build tarn binaries for integration tests
         if: matrix.os == 'ubuntu-latest'

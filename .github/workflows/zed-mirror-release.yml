@@ -81,7 +81,7 @@ jobs:
           fi
 
       - name: Install Rust + wasm target
-        uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/rust-toolchain
         with:
           targets: wasm32-unknown-unknown
 
