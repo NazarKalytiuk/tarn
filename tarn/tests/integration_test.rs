@@ -9238,3 +9238,127 @@ steps:
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stdout).contains("did you mean `$uuid`?"));
 }
+
+/// `schemas/v1/report.json` with every object closed: the published
+/// schema stays open for older copies, but each field Tarn writes must
+/// be documented.
+fn strict_report_schema() -> jsonschema::Validator {
+    fn close_objects(node: &mut serde_json::Value) {
+        match node {
+            serde_json::Value::Object(map) => {
+                if map.contains_key("properties") && !map.contains_key("additionalProperties") {
+                    map.insert(
+                        "additionalProperties".into(),
+                        serde_json::Value::Bool(false),
+                    );
+                }
+                map.values_mut().for_each(close_objects);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(close_objects),
+            _ => {}
+        }
+    }
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../schemas/v1/report.json");
+    let mut schema: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    close_objects(&mut schema);
+    jsonschema::validator_for(&schema).unwrap()
+}
+
+fn assert_report_matches_schema(validator: &jsonschema::Validator, label: &str, report: &str) {
+    let value: serde_json::Value = serde_json::from_str(report)
+        .unwrap_or_else(|e| panic!("{label} is not JSON: {e}\n{report}"));
+    let errors: Vec<String> = validator
+        .iter_errors(&value)
+        .map(|e| format!("{e} at {}", e.instance_path))
+        .collect();
+    assert!(errors.is_empty(), "{label}:\n{}", errors.join("\n"));
+}
+
+// B13: every report Tarn writes — stdout, rerun, the archived run and
+// last-run.json — uses only fields documented in schemas/v1/report.json.
+#[test]
+fn every_written_report_is_documented_by_the_report_schema() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("upload.txt"), "hello").unwrap();
+    let file = write_test_file(
+        &dir,
+        "rich.tarn.yaml",
+        &format!(
+            r#"name: rich
+tests:
+  main:
+    steps:
+      - name: upload
+        request:
+          method: POST
+          url: "{base}/form-echo"
+          multipart:
+            fields:
+              - {{ name: kind, value: avatar }}
+            files:
+              - {{ name: file, path: ./upload.txt, content_type: text/plain, filename: a.txt }}
+        assert:
+          status: 299
+      - name: poll
+        request: {{ method: GET, url: "{base}/users/99999" }}
+        poll:
+          until: {{ status: 200 }}
+          interval: 10ms
+          max_attempts: 2
+"#,
+            base = server.base_url()
+        ),
+    );
+    let validator = strict_report_schema();
+
+    let run = tarn()
+        .args(["run", &file, "--format", "json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(1));
+    let stdout = String::from_utf8(run.stdout).unwrap();
+    assert_report_matches_schema(&validator, "stdout report", &stdout);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let multipart = &report["files"][0]["tests"][0]["steps"][0]["request"]["multipart"];
+    assert_eq!(
+        multipart["fields"],
+        serde_json::json!([{ "name": "kind", "value": "avatar" }])
+    );
+    let upload = &multipart["files"][0];
+    assert_eq!(upload["name"], "file");
+    assert_eq!(upload["content_type"], "text/plain");
+    assert_eq!(upload["filename"], "a.txt");
+    let path = upload["path"].as_str().unwrap();
+    assert!(
+        std::path::Path::new(path).starts_with(dir.path()) && path.ends_with("upload.txt"),
+        "{path}"
+    );
+
+    let last_run = fs::read_to_string(dir.path().join(".tarn/last-run.json")).unwrap();
+    assert_report_matches_schema(&validator, "last-run.json", &last_run);
+    let run_id = serde_json::from_str::<serde_json::Value>(&last_run).unwrap()["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let archived = fs::read_to_string(
+        dir.path()
+            .join(".tarn/runs")
+            .join(&run_id)
+            .join("report.json"),
+    )
+    .unwrap();
+    assert_report_matches_schema(&validator, "archived report.json", &archived);
+
+    let rerun = tarn()
+        .args(["rerun", "--failed", "--format", "json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let rerun_stdout = String::from_utf8(rerun.stdout).unwrap();
+    assert_report_matches_schema(&validator, "rerun report", &rerun_stdout);
+    let rerun_report: serde_json::Value = serde_json::from_str(&rerun_stdout).unwrap();
+    assert_eq!(rerun_report["rerun_source"]["run_id"], run_id.as_str());
+}
