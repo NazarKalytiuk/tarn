@@ -605,10 +605,7 @@ fn looks_like_uuid_segment(segment: &str) -> bool {
             }
         }
     }
-    if segment.len() >= 4 && segment.chars().all(|c| c.is_ascii_digit()) {
-        return true;
-    }
-    false
+    segment.len() >= 4 && segment.chars().all(|c| c.is_ascii_digit())
 }
 
 fn extract_expected_status(msg: &str) -> Option<String> {

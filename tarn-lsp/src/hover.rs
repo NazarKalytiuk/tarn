@@ -514,27 +514,24 @@ fn find_interpolation_token(source: &str, position: Position) -> Option<HoverTok
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == b'{' && bytes[i + 1] == b'{' {
-            // Find the matching `}}`.
-            if let Some(rel_end) = find_subslice(&bytes[i + 2..], b"}}") {
-                let content_start = i + 2;
-                let content_end = i + 2 + rel_end;
-                let token_end = content_end + 2;
-                if cursor_offset >= i && cursor_offset <= token_end {
-                    let raw = &source[content_start..content_end];
-                    let start_pos = byte_offset_to_position(source, i);
-                    let end_pos = byte_offset_to_position(source, token_end);
-                    let range = Range::new(start_pos, end_pos);
-                    return classify_expression(raw.trim()).map(|token| HoverTokenSpan {
-                        token,
-                        range,
-                        step_context: None,
-                    });
-                }
-                i = token_end;
-                continue;
-            } else {
-                return None;
+            // Find the matching `}}`; an unterminated `{{` ends the scan.
+            let rel_end = find_subslice(&bytes[i + 2..], b"}}")?;
+            let content_start = i + 2;
+            let content_end = i + 2 + rel_end;
+            let token_end = content_end + 2;
+            if cursor_offset >= i && cursor_offset <= token_end {
+                let raw = &source[content_start..content_end];
+                let start_pos = byte_offset_to_position(source, i);
+                let end_pos = byte_offset_to_position(source, token_end);
+                let range = Range::new(start_pos, end_pos);
+                return classify_expression(raw.trim()).map(|token| HoverTokenSpan {
+                    token,
+                    range,
+                    step_context: None,
+                });
             }
+            i = token_end;
+            continue;
         }
         i += 1;
     }

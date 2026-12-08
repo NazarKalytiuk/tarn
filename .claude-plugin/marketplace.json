@@ -12,20 +12,25 @@
       "name": "tarn",
       "source": "./plugin",
       "description": "CLI-first API testing tool for .tarn.yaml files with structured JSON output and a bundled MCP server for AI-assisted write/run/debug workflows.",
-      "version": "0.11.2"
+      "version": "0.14.1"
     },
     {
       "name": "tarn-lsp",
       "source": "./editors/claude-code/tarn-lsp-plugin",
       "description": "Language Server Protocol plugin for Tarn test files (.tarn.yaml) — diagnostics, hover, completion, symbols, navigation, code actions, quick-fix, formatting, JSONPath evaluator.",
-      "version": "0.11.2",
+      "version": "0.14.1",
       "author": {
         "name": "Nazar Kalytiuk"
       },
       "homepage": "https://github.com/NazarKalytiuk/tarn/blob/main/docs/TARN_LSP.md",
       "repository": "https://github.com/NazarKalytiuk/tarn",
       "license": "MIT",
-      "keywords": ["tarn", "lsp", "api-testing", "yaml"],
+      "keywords": [
+        "tarn",
+        "lsp",
+        "api-testing",
+        "yaml"
+      ],
       "category": "Code intelligence"
     }
   ]

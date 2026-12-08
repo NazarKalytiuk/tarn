@@ -2242,7 +2242,7 @@ fn cacert_in_project_config_allows_self_signed_https() {
         &dir,
         "tarn.config.yaml",
         &format!(
-            "test_dir: \".\"\ncacert: \"{}\"\n",
+            "test_dir: \".\"\ncacert: '{}'\n",
             server.cert_path().display()
         ),
     );

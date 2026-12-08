@@ -1,0 +1,11 @@
+# Used by the `action` job in ci.yml, which runs it with --dry-run: the
+# job checks that the action installs a working tarn on every runner OS,
+# not HTTP behaviour, so no server is involved.
+name: Action smoke
+steps:
+  - name: tarn starts and parses this file
+    request:
+      method: GET
+      url: "http://localhost:9/never-called"
+    assert:
+      status: 200

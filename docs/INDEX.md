@@ -36,7 +36,7 @@ This index lists the canonical repository markdown after the roadmap cleanup.
 
 ### AI Integration
 
-- `.claude-plugin/plugin.json`
+- `plugin/.claude-plugin/plugin.json`
   - Claude Code plugin metadata (name, version, description, repository)
 - `.claude-plugin/marketplace.json`
   - marketplace listing with owner info and plugin registry

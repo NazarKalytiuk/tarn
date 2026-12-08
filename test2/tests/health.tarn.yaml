@@ -1,8 +1,0 @@
-name: Health check
-steps:
-  - name: GET /health
-    request:
-      method: GET
-      url: "{{ env.base_url }}/health"
-    assert:
-      status: 200

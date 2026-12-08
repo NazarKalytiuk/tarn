@@ -1,0 +1,13 @@
+# Release image: packages the prebuilt, checksummed musl binaries from the
+# release build matrix (staged into dist/<arch>/ by release.yml) instead of
+# compiling from source. For a local from-source image use ./Dockerfile.
+FROM alpine:3.21
+
+ARG TARGETARCH
+COPY dist/${TARGETARCH}/tarn dist/${TARGETARCH}/tarn-mcp dist/${TARGETARCH}/tarn-lsp /usr/local/bin/
+
+# Alpine's base image already includes ca-certificates-bundle, and /bin/sh
+# for `command:` steps.
+WORKDIR /work
+ENTRYPOINT ["tarn"]
+CMD ["--help"]
