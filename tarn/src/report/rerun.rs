@@ -131,6 +131,12 @@ impl RerunSourcePath {
         }
     }
 
+    /// Directory holding the source run's artifacts (`failures.json`,
+    /// `state.json`, ...).
+    pub fn artifact_dir(&self) -> &Path {
+        self.filesystem_path().parent().unwrap_or(Path::new("."))
+    }
+
     fn filesystem_path(&self) -> &Path {
         match self {
             RerunSourcePath::LatestPointer(p) => p,

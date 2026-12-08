@@ -2456,6 +2456,7 @@ fn rerun_command(args: &RerunArgs) -> i32 {
     }
 
     announce_rerun_selection(&selection, &source);
+    let flags = inherit_source_run_context(&args.flags, &source);
 
     let run_args = RunArgs {
         path: None,
@@ -2468,9 +2469,58 @@ fn rerun_command(args: &RerunArgs) -> i32 {
         // The compact agent payload is specific to forward `tarn run`;
         // the rerun path must not print a second JSON blob to stdout.
         agent: false,
-        flags: args.flags.clone(),
+        flags,
     };
     run_command(&run_args, Some(selection))
+}
+
+/// Reproduce the source run's `--env` and `--var` values so a rerun hits
+/// the same environment. An explicit `--env` on the rerun wins; the
+/// rerun's own `--var` values are applied after the inherited ones, so
+/// they win per key. Without a readable `state.json` next to the
+/// failures artifact the flags are used as given.
+fn inherit_source_run_context(
+    flags: &RunFlags,
+    source: &tarn::report::rerun::RerunSourcePath,
+) -> RunFlags {
+    let mut flags = flags.clone();
+    let Some(state) = tarn::report::state_writer::read_state_from_dir(source.artifact_dir()) else {
+        return flags;
+    };
+    let source_vars = source_run_vars(&state.last_run.args);
+    let inherit_env = flags.env_name.is_none() && state.env.name.is_some();
+    if inherit_env {
+        flags.env_name = state.env.name.clone();
+    }
+    if !source_vars.is_empty() {
+        flags.vars = source_vars.iter().cloned().chain(flags.vars).collect();
+    }
+    if inherit_env || !source_vars.is_empty() {
+        let mut parts = Vec::new();
+        if let (true, Some(name)) = (inherit_env, flags.env_name.as_deref()) {
+            parts.push(format!("--env {}", name));
+        }
+        if !source_vars.is_empty() {
+            let keys: Vec<&str> = source_vars
+                .iter()
+                .map(|kv| kv.split_once('=').map_or(kv.as_str(), |(k, _)| k))
+                .collect();
+            parts.push(format!("--var {}", keys.join(", ")));
+        }
+        eprintln!("rerun: using {} from the source run", parts.join(" and "));
+    }
+    flags
+}
+
+/// `--var` values of a recorded `tarn run` / `tarn rerun` argv (without
+/// the binary name). Anything that does not parse yields none.
+fn source_run_vars(args: &[String]) -> Vec<String> {
+    let argv = std::iter::once("tarn".to_string()).chain(args.iter().cloned());
+    match Cli::try_parse_from(argv).map(|cli| cli.command) {
+        Ok(Commands::Run(run)) => run.flags.vars,
+        Ok(Commands::Rerun(rerun)) => rerun.flags.vars,
+        _ => Vec::new(),
+    }
 }
 
 /// Resolve `--run <id>` (optional) to the archive path under the current
@@ -4729,8 +4779,23 @@ fn env_command(json: bool) -> i32 {
         }
     };
 
-    let mut environments: Vec<_> = project.config.environments.iter().collect();
-    environments.sort_by(|a, b| a.0.cmp(b.0));
+    // Every name `--env` accepts: config profiles plus file-only
+    // `tarn.env.<name>.yaml` environments, sorted.
+    let names = env::known_environments(
+        &project.root_dir,
+        &project.config.env_file,
+        &project.config.environments,
+    );
+    let empty_vars = std::collections::HashMap::new();
+    let environments: Vec<(&String, Option<&config::NamedEnvironmentConfig>)> = names
+        .iter()
+        .map(|name| (name, project.config.environments.get(name)))
+        .collect();
+    let source_file = |name: &str, profile: Option<&config::NamedEnvironmentConfig>| {
+        profile
+            .and_then(|p| p.env_file.clone())
+            .unwrap_or_else(|| default_named_env_path(&project.config.env_file, name))
+    };
 
     let redaction = project.config.redaction.clone().unwrap_or_default();
 
@@ -4738,15 +4803,11 @@ fn env_command(json: bool) -> i32 {
         let environments_json: Vec<serde_json::Value> = environments
             .iter()
             .map(|(name, profile)| {
-                let source_file = profile
-                    .env_file
-                    .clone()
-                    .unwrap_or_else(|| default_named_env_path(&project.config.env_file, name));
-                let redacted_vars = redact_inline_vars(&profile.vars, &redaction);
+                let vars = profile.map(|p| &p.vars).unwrap_or(&empty_vars);
                 serde_json::json!({
                     "name": name,
-                    "source_file": source_file,
-                    "vars": redacted_vars,
+                    "source_file": source_file(name, *profile),
+                    "vars": redact_inline_vars(vars, &redaction),
                 })
             })
             .collect();
@@ -4761,7 +4822,9 @@ fn env_command(json: bool) -> i32 {
     }
 
     if environments.is_empty() {
-        println!("No named environments configured in tarn.config.yaml");
+        println!(
+            "No named environments: add tarn.env.<name>.yaml files or `environments:` in tarn.config.yaml"
+        );
         return 0;
     }
 
@@ -4769,11 +4832,8 @@ fn env_command(json: bool) -> i32 {
     for (name, profile) in environments {
         println!(
             "  {name:<16} env_file={} vars={}",
-            profile
-                .env_file
-                .clone()
-                .unwrap_or_else(|| default_named_env_path(&project.config.env_file, name)),
-            profile.vars.len()
+            source_file(name, profile),
+            profile.map_or(0, |p| p.vars.len())
         );
     }
     0

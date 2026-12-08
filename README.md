@@ -101,7 +101,7 @@ tarn rerun --failed                   # replay only failing (file, test) pairs
 tarn diff prev last                   # confirm fixed / new / persistent
 ```
 
-`tarn failures` groups by root-cause fingerprint and collapses `skipped_due_to_failed_capture` cascades into their upstream entry &mdash; one failing step with five downstream skips surfaces as one entry with `cascades: 5`, not six. `tarn inspect` supports run-id aliases `last` / `latest` / `@latest` / `prev` and drills into one record via `FILE[::TEST[::STEP]]`. `tarn rerun --failed` stamps `rerun_source` onto the new report. `tarn diff prev last` buckets failure fingerprints into `new` / `fixed` / `persistent` so you can confirm a patch without re-reading the full report.
+`tarn failures` groups by root-cause fingerprint and collapses `skipped_due_to_failed_capture` cascades into their upstream entry &mdash; one failing step with five downstream skips surfaces as one entry with `cascades: 5`, not six. `tarn inspect` supports run-id aliases `last` / `latest` / `@latest` / `prev` and drills into one record via `FILE[::TEST[::STEP]]`. `tarn rerun --failed` reuses the source run's `--env` and `--var` values (explicit ones on the rerun win) and stamps `rerun_source` onto the new report. `tarn diff prev last` buckets failure fingerprints into `new` / `fixed` / `persistent` so you can confirm a patch without re-reading the full report.
 
 Reach for `.tarn/runs/<run_id>/report.json` only when `failures` + `inspect` cannot answer the question. See [`plugin/skills/tarn-api-testing/SKILL.md`](./plugin/skills/tarn-api-testing/SKILL.md) (Failures-First Loop) and [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) for the canonical agent-facing guidance, including a worked example of a mutation endpoint whose response shape changed from `{"uuid": "..."}` to `{"request": {"uuid": "..."}}` and the `$.uuid` &rarr; `$.request.uuid` fix.
 
@@ -473,11 +473,23 @@ assert:
 | Priority | Source | Example |
 |----------|--------|---------|
 | 1 (highest) | CLI `--var` | `--var base_url=http://staging` |
-| 2 | Shell env `${VAR}` | `password: "${ADMIN_PASSWORD}"` |
-| 3 | `tarn.env.local.yaml` | (gitignored, for secrets) |
+| 2 | `tarn.env.local.yaml` | (gitignored, for secrets) |
+| 3 | `environments.<name>.vars` in `tarn.config.yaml` | `--env staging` |
 | 4 | `tarn.env.{name}.yaml` | `--env staging` loads this |
 | 5 | `tarn.env.yaml` | default env file |
 | 6 (lowest) | Inline `env:` block | in the test file itself |
+
+Values in any of these files can read the shell environment with `${VAR}` or `${VAR:-default}`:
+
+```yaml
+# tarn.env.yaml
+base_url: "${API_BASE_URL:-http://localhost:3000}"
+password: "${ADMIN_PASSWORD}"
+```
+
+`${VAR:-default}` uses the default when `VAR` is unset or empty. A plain `${VAR}` whose variable is not set stops the run with exit code 2 and names the key and file, unless `--var` overrides that key. Shell variables are only read through these placeholders; they are not a layer of their own.
+
+`--env NAME` must name a `tarn.env.NAME.yaml` file or an `environments.NAME` entry in `tarn.config.yaml`; an unknown name is an error that lists the known ones (`tarn env` prints them).
 
 ### Captures (Chaining)
 

@@ -113,7 +113,7 @@
               <li><strong>Polling and retries</strong> &mdash; poll until assertions pass. Step-level retries with configurable intervals and limits.</li>
               <li><strong>Multipart upload</strong> &mdash; combine form fields and file attachments in a single request.</li>
               <li><strong>Includes for shared steps</strong> &mdash; reuse setup, teardown, and auth flows across test files.</li>
-              <li><strong>Environment variables with priority chain</strong> &mdash; <code class="ic">--var</code> &gt; shell env &gt; <code class="ic">tarn.env.local.yaml</code> &gt; <code class="ic">tarn.env.{name}.yaml</code> &gt; <code class="ic">tarn.env.yaml</code> &gt; inline <code class="ic">env:</code> block.</li>
+              <li><strong>Environment variables with priority chain</strong> &mdash; <code class="ic">--var</code> &gt; <code class="ic">tarn.env.local.yaml</code> &gt; <code class="ic">tarn.env.{name}.yaml</code> &gt; <code class="ic">tarn.env.yaml</code> &gt; inline <code class="ic">env:</code> block, with <code class="ic">${VAR:-default}</code> shell placeholders in values.</li>
               <li><strong>Built-in functions</strong> &mdash; UUID v4/v7, timestamps, ISO 8601 dates, random hex/ints, full faker locale (email, name, phone, address, lorem, and more).</li>
               <li><strong>Lua scripting</strong> &mdash; custom logic and transforms at any point in the step lifecycle.</li>
               <li><strong>GraphQL support</strong> &mdash; send GraphQL queries with the same assertion and capture machinery.</li>

@@ -230,11 +230,13 @@ teardown:
 Six-layer resolution (highest priority wins):
 
 1. `--var key=value` CLI flag
-2. Shell environment `$VAR`
-3. `tarn.env.local.yaml` (git-ignored secrets)
+2. `tarn.env.local.yaml` (git-ignored secrets)
+3. `environments.<name>.vars` in `tarn.config.yaml` (selected via `--env name`)
 4. `tarn.env.{name}.yaml` (per-environment, selected via `--env name`)
 5. `tarn.env.yaml` (shared defaults)
 6. Inline `env:` block in the test file
+
+Values in env files may read the shell with `${VAR}` or `${VAR:-default}`. An unset `${VAR}` without a default fails with exit code 2 (unless `--var` overrides that key); an unknown `--env NAME` fails with a list of known environments.
 
 Reference in YAML: `{{ env.variable_name }}`
 

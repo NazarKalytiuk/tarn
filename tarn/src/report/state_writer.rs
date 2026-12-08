@@ -103,6 +103,14 @@ pub fn write_state_to_dir(dir: &Path, state: &StateDoc) -> std::io::Result<PathB
     Ok(path)
 }
 
+/// Read `<dir>/state.json`. `None` when the file is missing, unreadable,
+/// or written by a newer schema version this reader does not know.
+pub fn read_state_from_dir(dir: &Path) -> Option<StateDoc> {
+    let raw = std::fs::read(dir.join("state.json")).ok()?;
+    let doc: StateDoc = serde_json::from_slice(&raw).ok()?;
+    (doc.schema_version <= STATE_SCHEMA_VERSION).then_some(doc)
+}
+
 /// Build a [`StateDoc`] from a run's results + metadata.
 ///
 /// Kept pure so tests can construct an expected state doc without

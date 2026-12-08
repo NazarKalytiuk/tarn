@@ -63,7 +63,7 @@ Key modules in `src/`:
 
 - **model.rs** - Serde-derived Rust structs mirroring the YAML test format (TestFile, Step, Assertion, etc.)
 - **parser.rs** - Loads `.tarn.yaml` files into `TestFile` structs
-- **env.rs** - Environment variable resolution with priority chain: CLI `--var` > shell env > `tarn.env.local.yaml` > `tarn.env.{name}.yaml` > `tarn.env.yaml` > inline `env:` block
+- **env.rs** - Environment variable resolution with priority chain: CLI `--var` > `tarn.env.local.yaml` > `environments.<name>.vars` > `tarn.env.{name}.yaml` > `tarn.env.yaml` > inline `env:` block; `${VAR}` / `${VAR:-default}` in values read the shell (unset without default is an error)
 - **interpolation.rs** - `{{ env.x }}` and `{{ capture.x }}` template resolution across all string fields
 - **runner.rs** - Orchestrator: load file -> resolve env -> run setup -> run tests -> run teardown
 - **http.rs** - Request execution via reqwest (blocking initially)
