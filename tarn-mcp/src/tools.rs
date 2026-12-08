@@ -340,6 +340,13 @@ fn execute_and_persist(
         let test_file = parser::parse_file(fp).map_err(|e| {
             ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({ "file": file_path }))
         })?;
+        // Same rule as the CLI: a file the filters exclude entirely is
+        // neither run nor reported as a passed, empty file.
+        if (!tag_filter.is_empty() || !selectors.is_empty())
+            && runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) == 0
+        {
+            continue;
+        }
 
         let project_config = config::load_config(&workspace_root).map_err(|e| {
             ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({
@@ -620,6 +627,13 @@ pub fn tarn_run(params: &Value) -> Result<Value, ToolError> {
     if files.is_empty() {
         return Err(ToolError::new(ERR_NO_TESTS, "No .tarn.yaml files found")
             .with_data(json!({ "path": path_str })));
+    }
+    if !runner::filters_select_any_step(&files, &tag_filter, &[]) {
+        return Err(ToolError::new(
+            ERR_NO_TESTS,
+            format!("No tests matched tag filter '{}'", tag_str),
+        )
+        .with_data(json!({ "path": path_str, "tag": tag_str })));
     }
 
     let allow_exec = params
@@ -1027,6 +1041,9 @@ fn execute_and_persist_with_selectors(
         let test_file = parser::parse_file(fp).map_err(|e| {
             ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({ "file": file_path }))
         })?;
+        if runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) == 0 {
+            continue;
+        }
         let project_config = config::load_config(&workspace_root).map_err(|e| {
             ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({
                 "workspace_root": workspace_root.display().to_string(),
@@ -1929,6 +1946,13 @@ pub fn tarn_run_agent(params: &Value) -> Result<Value, ToolError> {
     if files.is_empty() {
         return Err(ToolError::new(ERR_NO_TESTS, "No .tarn.yaml files found")
             .with_data(json!({ "path": path_str })));
+    }
+    if !runner::filters_select_any_step(&files, &tag_filter, &selectors) {
+        return Err(ToolError::new(
+            ERR_NO_TESTS,
+            "No tests matched the tag filter and selection",
+        )
+        .with_data(json!({ "path": path_str })));
     }
 
     let allow_exec = params

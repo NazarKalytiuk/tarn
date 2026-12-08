@@ -449,3 +449,22 @@ fn tarn_run_merges_project_cacert_into_runtime() {
         err.message
     );
 }
+
+#[test]
+fn tarn_run_with_tag_that_matches_nothing_is_an_error() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::always_200();
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+
+    let err = tarn_mcp::tools::tarn_run(&json!({
+        "cwd": tmp.path().to_string_lossy(),
+        "path": "tests",
+        "tag": "does-not-exist",
+    }))
+    .expect_err("a tag that selects nothing must not report a green run");
+    assert_eq!(err.code, tarn_mcp::tools::ERR_NO_TESTS);
+    assert!(err.message.contains("does-not-exist"), "{}", err.message);
+    // Nothing ran, so no run directory was created.
+    assert!(!tmp.path().join(".tarn/runs").exists());
+}

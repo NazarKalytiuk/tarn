@@ -10,6 +10,7 @@
 - Assertion expectations keep the captured JSON type: `"$.id": "{{ capture.user_id }}"` now compares a numeric id as a number (it compared the string `"42"` with the number `42` and failed). Mixed text such as `"user-{{ capture.id }}"` stays a string.
 - An unresolved `{{ capture.* }}` / `{{ env.* }}` inside `assert:` fails the step as `unresolved_template` instead of being compared as literal text (which made `not_eq` / `not_contains` pass silently).
 - `starts_with`, `ends_with` and `matches` with a non-text expectation fail with a clear message instead of matching everything; `length*` with a non-integer expectation fails instead of being treated as 0.
+- **A filter that matches nothing no longer passes.** `tarn run --tag nope` (or `--select`, `--test-filter`, `--step-filter`) used to report `PASS 0/0` with exit code 0; it now exits 2 with `no tests matched ...`. New `--pass-with-no-tests` restores the old behaviour when an empty run is expected. Files the filters exclude are no longer listed in reports as passed, empty files. MCP `tarn_run` / `tarn_run_agent` return `ERR_NO_TESTS` in the same case.
 - `tarn update` verifies the SHA-256 of the download, updates `tarn-mcp` and `tarn-lsp` alongside `tarn`, works on Windows, and defers to Homebrew/cargo when they own the install.
 - `install.sh` fails closed when the checksum cannot be verified and creates a missing install directory.
 

@@ -1040,6 +1040,8 @@ tarn completions <SHELL>           Generate shell completions
 | `--json-mode <MODE>` | For JSON outputs: `verbose` (default) or `compact` |
 | `--tag <TAGS>` | Filter by tag (comma-separated, AND logic) |
 | `--select <FILE[::TEST[::STEP]]>` | Narrow execution to specific files, tests, or steps (repeatable; ANDs with `--tag`) |
+| `--test-filter <NAME>` / `--step-filter <INDEX\|NAME>` | Same as `--select` applied to every discovered file |
+| `--pass-with-no-tests` | Exit 0 when the filters above match no test. By default such a run fails with exit code 2, so a typo in a filter cannot turn CI green. Files the filters exclude are not run (not even their `setup:`) and are left out of the report. |
 | `--var <KEY=VALUE>` | Override env variables (repeatable) |
 | `--env <NAME>` | Load `tarn.env.{name}.yaml` |
 | `-v, --verbose` | Print full request/response for every step in the streaming progress |

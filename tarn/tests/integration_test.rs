@@ -1130,19 +1130,76 @@ tests:
         ),
     );
 
+    // A filter that selects nothing is an error by default (B3)...
     let output = tarn()
         .args(["run", &test_file, "--tag", "missing", "--format", "json"])
         .output()
         .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no tests matched --tag missing"),
+        "{stderr}"
+    );
+    assert!(output.stdout.is_empty(), "nothing may run");
 
+    // ...and with --pass-with-no-tests the file is neither run (no
+    // setup) nor reported as a passed file.
+    let output = tarn()
+        .args([
+            "run",
+            &test_file,
+            "--tag",
+            "missing",
+            "--pass-with-no-tests",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(json["summary"]["steps"]["total"], 0);
-    let files = json["files"].as_array().expect("files array");
-    assert_eq!(files.len(), 1);
-    assert!(files[0]["setup"].as_array().unwrap().is_empty());
-    assert!(files[0]["tests"].as_array().unwrap().is_empty());
-    assert!(files[0]["teardown"].as_array().unwrap().is_empty());
+    assert_eq!(json["files"].as_array().expect("files array").len(), 0);
+}
+
+#[test]
+fn filtered_out_files_are_not_run_or_reported() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let base = server.base_url();
+    write_test_file(
+        &dir,
+        "a-smoke.tarn.yaml",
+        &format!(
+            "name: smoke\ntags: [smoke]\nsteps:\n  - name: ok\n    request: {{ method: GET, url: \"{base}/health\" }}\n"
+        ),
+    );
+    write_test_file(
+        &dir,
+        "b-slow.tarn.yaml",
+        &format!(
+            "name: slow\ntags: [slow]\nsetup:\n  - name: must not run\n    request: {{ method: GET, url: \"{base}/health\" }}\nsteps:\n  - name: s\n    request: {{ method: GET, url: \"{base}/health\" }}\n"
+        ),
+    );
+    let output = tarn()
+        .args([
+            "run",
+            dir.path().to_str().unwrap(),
+            "--tag",
+            "smoke",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let files = json["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{json}");
+    assert_eq!(files[0]["name"], "smoke");
+    assert_eq!(json["summary"]["files"], 1);
+    assert_eq!(json["summary"]["steps"]["total"], 1);
 }
 
 #[test]
@@ -2928,10 +2985,43 @@ fn selector_file_mismatch_skips_file() {
         .output()
         .unwrap();
 
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("no tests matched --select nonexistent.tarn.yaml::login"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn test_filter_without_match_fails_unless_allowed() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = select_fixture_file(&dir, &server.base_url());
+
+    let output = tarn()
+        .args(["run", &file, "--test-filter", "Nope", "--no-progress"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--pass-with-no-tests"));
+
+    let output = tarn()
+        .args([
+            "run",
+            &file,
+            "--test-filter",
+            "Nope",
+            "--pass-with-no-tests",
+            "--format",
+            "json",
+            "--no-progress",
+        ])
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(0));
     let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let tests = parsed["files"][0]["tests"].as_array().unwrap();
-    assert!(tests.is_empty(), "no tests should run: {:?}", tests);
+    assert!(parsed["files"].as_array().unwrap().is_empty());
 }
 
 // ============================================================================
