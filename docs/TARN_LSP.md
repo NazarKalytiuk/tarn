@@ -710,7 +710,7 @@ If `Attached buffers:` is still empty after switching to one of those patterns, 
 
 ### Diagnostics do not show up
 
-Save the file — some clients only publish diagnostics on save regardless of the server advertising change events. If diagnostics still do not appear, open the client's "language server" output channel and look for a `tarn-lsp 0.5.5 initialized` banner. If that banner is missing, the client never successfully spawned the binary; see the "binary not found" section above.
+Save the file — some clients only publish diagnostics on save regardless of the server advertising change events. If diagnostics still do not appear, open the client's "language server" output channel and look for a `tarn-lsp <version> initialized` banner. If that banner is missing, the client never successfully spawned the binary; see the "binary not found" section above.
 
 If the banner is present but diagnostics are empty, run `tarn validate path/to/file.tarn.yaml` from a terminal in the same directory. If the CLI reports errors but the LSP does not, file an issue with the file path and expected diagnostics — that is a real bug, not a configuration problem.
 
