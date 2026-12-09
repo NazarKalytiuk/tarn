@@ -230,7 +230,7 @@ pub fn generate(
     input: &ScaffoldInput,
     options: &ScaffoldOptions,
 ) -> Result<ScaffoldResult, TarnError> {
-    let (source_mode, mut request, mut todos) = match input {
+    let (source_mode, mut request, todos) = match input {
         ScaffoldInput::OpenApi { spec_path, op_id } => {
             let (req, todos) = openapi::scaffold_from_openapi(spec_path, op_id)?;
             (SourceMode::OpenApi, req, todos)
@@ -258,7 +258,38 @@ pub fn generate(
             request.file_name = trimmed.to_string();
         }
     }
+    finish(source_mode, request, todos)
+}
 
+/// One file of [`generate_openapi_suite`].
+#[derive(Debug, Clone)]
+pub struct SuiteFile {
+    /// File name, `<stem>.tarn.yaml`.
+    pub file_name: String,
+    pub result: ScaffoldResult,
+}
+
+/// Scaffold every operation of an OpenAPI spec, one file each, by path
+/// then method. A file is named after the `operationId` (or the method
+/// and path when there is none).
+pub fn generate_openapi_suite(spec_path: &Path) -> Result<Vec<SuiteFile>, TarnError> {
+    openapi::scaffold_all_from_openapi(spec_path)?
+        .into_iter()
+        .map(|operation| {
+            Ok(SuiteFile {
+                file_name: format!("{}.tarn.yaml", operation.stem),
+                result: finish(SourceMode::OpenApi, operation.request, operation.todos)?,
+            })
+        })
+        .collect()
+}
+
+/// Render `request` and check that the YAML parses.
+fn finish(
+    source_mode: SourceMode,
+    request: ScaffoldRequest,
+    mut todos: Vec<Todo>,
+) -> Result<ScaffoldResult, TarnError> {
     let yaml = emit::render(&request, &mut todos);
 
     // Round-trip through the real parser so shape bugs in the scaffold
