@@ -708,7 +708,7 @@ pub struct FileField {
 }
 
 /// Default settings applied to every request in a file.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct Defaults {
     #[serde(default)]
     pub headers: HashMap<String, String>,

@@ -562,8 +562,14 @@ fn main() {
 #[derive(clap::Args, Debug, Clone)]
 struct RunFlags {
     /// Run only tests with these tags (comma-separated, all must match)
+    ///
+    /// `!tag` excludes: `--tag smoke,!slow`.
     #[arg(long, help_heading = "Selection")]
     tag: Option<String>,
+
+    /// Skip tests with any of these tags (comma-separated)
+    #[arg(long = "exclude-tag", value_name = "TAGS", help_heading = "Selection")]
+    exclude_tag: Option<String>,
 
     /// Run one file, test or step: FILE[::TEST[::STEP]] (repeatable)
     ///
@@ -647,6 +653,13 @@ struct RunFlags {
     #[arg(long = "max-body", value_name = "BYTES", default_value_t = tarn::runner::DEFAULT_MAX_BODY_BYTES, help_heading = "Output")]
     max_body: usize,
 
+    /// Print only failures and the summary
+    ///
+    /// The same as `--only-failed --no-progress`, without the
+    /// discovery summary and the run id lines on stderr.
+    #[arg(short, long, help_heading = "Output")]
+    quiet: bool,
+
     /// Show only failed tests and steps (alias: --only-fails)
     #[arg(long = "only-failed", alias = "only-fails", help_heading = "Output")]
     only_failed: bool,
@@ -707,6 +720,34 @@ struct RunFlags {
     /// Overrides the file's `cookies:` mode, except `off`.
     #[arg(long = "cookie-jar-per-test", help_heading = "Execution")]
     cookie_jar_per_test: bool,
+
+    /// Stop each test at its first failing step
+    ///
+    /// The rest of the test is reported as skipped. The same as
+    /// `fail_fast_within_test: true` in `tarn.config.yaml`.
+    #[arg(long = "fail-fast-within-test", help_heading = "Execution")]
+    fail_fast_within_test: bool,
+
+    /// Stop the run after the first file that fails
+    ///
+    /// Files not started yet are not run. Their absence is noted on
+    /// stderr.
+    #[arg(long, help_heading = "Execution")]
+    bail: bool,
+
+    /// Request timeout for steps that do not set their own (500ms, 5s, 1m)
+    ///
+    /// Overrides `timeout` in `tarn.config.yaml` and the file's
+    /// `defaults.timeout`.
+    #[arg(long, value_name = "DURATION", value_parser = parse_request_timeout, help_heading = "Execution")]
+    timeout: Option<u64>,
+
+    /// Send a header with every request: 'Name: value' (repeatable)
+    ///
+    /// Overrides the same header in `defaults:`; a step's own header
+    /// still wins.
+    #[arg(long = "header", short = 'H', value_name = "NAME: VALUE", value_parser = parse_header_arg, help_heading = "Execution")]
+    headers: Vec<(String, String)>,
 
     /// Let `command:` steps run shell commands
     ///
@@ -835,6 +876,9 @@ fn no_tests_matched(
     if let Some(tag) = &flags.tag {
         filters.push(format!("--tag {}", tag));
     }
+    if let Some(tags) = &flags.exclude_tag {
+        filters.push(format!("--exclude-tag {}", tags));
+    }
     for select in &flags.select {
         filters.push(format!("--select {}", select));
     }
@@ -873,8 +917,9 @@ fn run_command(
     let verbose = flags.verbose;
     let verbose_responses = flags.verbose_responses;
     let max_body = flags.max_body;
-    let only_failed = flags.only_failed;
-    let no_progress = flags.no_progress;
+    let quiet = flags.quiet;
+    let only_failed = flags.only_failed || quiet;
+    let no_progress = flags.no_progress || quiet;
     let ndjson = flags.ndjson;
     let dry_run = flags.dry_run;
     let watch = args.watch;
@@ -884,7 +929,11 @@ fn run_command(
     let cookie_jar_path = flags.cookie_jar.as_deref();
     let cookie_jar_per_test = flags.cookie_jar_per_test;
     let cli_http_transport = flags.transport.to_config();
-    let extra_redact_headers = flags.redact_header.as_slice();
+    let overrides = FileOverrides {
+        redact_headers: flags.redact_header.clone(),
+        headers: flags.headers.clone(),
+        timeout_ms: flags.timeout,
+    };
     let no_default_excludes = args.no_default_excludes;
     let report_json_path = flags.report_json.as_deref();
     let no_last_run_json = flags.no_last_run_json;
@@ -900,7 +949,16 @@ fn run_command(
             return e.exit_code();
         }
     };
-    let tag_filter = tag.map(runner::parse_tag_filter).unwrap_or_default();
+    let mut tag_filter = tag.map(runner::parse_tag_filter).unwrap_or_default();
+    tag_filter.extend(
+        flags
+            .exclude_tag
+            .as_deref()
+            .map(runner::parse_tag_filter)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tag| format!("!{tag}")),
+    );
     let mut selectors = match selector::parse_all(select) {
         Ok(s) => s,
         Err(errs) => {
@@ -1065,7 +1123,7 @@ fn run_command(
         && output_targets
             .iter()
             .any(|t| matches!(t.format, OutputFormat::Human) && t.path.is_none());
-    if emits_human_stdout {
+    if emits_human_stdout && !quiet {
         if let Some(report) = discovery_report.as_ref() {
             if let Some(summary) = format_discovery_summary(report, no_default_excludes) {
                 println!("{}", summary);
@@ -1083,9 +1141,9 @@ fn run_command(
         dry_run,
         http: cli_http_transport,
         cookie_jar_per_test,
-        // `tarn.config.yaml` can turn this on; each file's project
+        // `tarn.config.yaml` can also turn this on; each file's project
         // applies it (`Project::run_options`).
-        fail_fast_within_test: false,
+        fail_fast_within_test: flags.fail_fast_within_test,
         verbose_responses,
         max_body_bytes: max_body,
         fixtures: fixture_config,
@@ -1242,7 +1300,7 @@ fn run_command(
                     selectors: &selectors,
                 },
                 run_opts: &run_opts,
-                extra_redact_headers,
+                overrides: &overrides,
             },
             RunPlan {
                 output_targets: &targets,
@@ -1254,6 +1312,7 @@ fn run_command(
                 parallel: effective_parallel,
                 jobs,
                 agent,
+                bail: flags.bail,
             },
             &state_ctx,
         );
@@ -1311,8 +1370,10 @@ fn run_command(
         // artifact directory so both humans and machines can navigate
         // back to a specific run after the fact.
         if let Some(ref dir) = run_directory {
-            eprintln!("run id: {}", run_id);
-            eprintln!("run artifacts: {}", dir.display());
+            if !quiet {
+                eprintln!("run id: {}", run_id);
+                eprintln!("run artifacts: {}", dir.display());
+            }
             if let Err(e) = tarn::report::run_dir::prune_runs(&workspace_root, runs_retention) {
                 eprintln!("Warning: failed to remove old runs: {}", e);
             }
@@ -1399,6 +1460,8 @@ struct RunPlan<'a> {
     jobs: Option<usize>,
     /// `--agent`: stdout carries only the final agent report.
     agent: bool,
+    /// `--bail`: stop after the first failed file.
+    bail: bool,
 }
 
 fn execute_run(
@@ -1417,6 +1480,7 @@ fn execute_run(
         parallel,
         jobs,
         agent,
+        bail,
     } = plan;
     let selectors = settings.selection.selectors;
     let started_at = chrono::Utc::now();
@@ -1486,10 +1550,12 @@ fn execute_run(
 
     let events_ref = events_stream.as_ref();
 
+    let stop = std::sync::atomic::AtomicBool::new(false);
     let file_runner = FileRunner {
         settings,
         progress: progress_ref,
         events: events_ref,
+        stop: bail.then_some(&stop),
     };
     let file_results = if parallel {
         run_files_parallel(files, file_runner, jobs)
@@ -1504,6 +1570,13 @@ fn execute_run(
             return code;
         }
     };
+    if file_runner.stopped() && file_results.len() < files.len() {
+        eprintln!(
+            "Stopped after the first failed file (--bail): {} of {} files not run.",
+            files.len() - file_results.len(),
+            files.len()
+        );
+    }
 
     let run_result = RunResult {
         file_results,
@@ -3074,8 +3147,37 @@ struct FileSettings<'a> {
     cli_vars: &'a [(String, String)],
     selection: runner::Selection<'a>,
     run_opts: &'a runner::RunOptions,
-    /// `--redact-header` values, added to each file's redaction.
-    extra_redact_headers: &'a [String],
+    overrides: &'a FileOverrides,
+}
+
+/// What the command line changes in every file it runs.
+#[derive(Debug, Default)]
+struct FileOverrides {
+    /// `--redact-header`: added to each file's redaction.
+    redact_headers: Vec<String>,
+    /// `--header`: sent with every request whose step does not set it.
+    headers: Vec<(String, String)>,
+    /// `--timeout`: request timeout for steps without their own.
+    timeout_ms: Option<u64>,
+}
+
+impl FileOverrides {
+    fn apply(&self, test_file: &mut TestFile) {
+        apply_cli_extra_redact_headers(test_file, &self.redact_headers);
+        if self.headers.is_empty() && self.timeout_ms.is_none() {
+            return;
+        }
+        let defaults = test_file.defaults.get_or_insert_with(Default::default);
+        for (name, value) in &self.headers {
+            defaults
+                .headers
+                .retain(|key, _| !key.eq_ignore_ascii_case(name));
+            defaults.headers.insert(name.clone(), value.clone());
+        }
+        if let Some(ms) = self.timeout_ms {
+            defaults.timeout = Some(ms);
+        }
+    }
 }
 
 /// A run in progress: the file settings and where it reports.
@@ -3084,27 +3186,46 @@ struct FileRunner<'a> {
     settings: FileSettings<'a>,
     progress: Option<&'a (dyn ProgressReporter + Send + Sync)>,
     events: Option<&'a std::sync::Arc<tarn::report::event_stream::EventStream>>,
+    /// `--bail`: set once a file fails; files not started yet are
+    /// skipped.
+    stop: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 impl FileRunner<'_> {
+    fn stopped(&self) -> bool {
+        self.stop
+            .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Record a failure for `--bail`.
+    fn note(&self, result: &tarn::assert::types::FileResult) {
+        if let (Some(stop), false) = (self.stop, result.passed) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Prepare a parsed file with its project and the CLI options (see
     /// [`tarn::project::prepare_file`]) and run it. A file that cannot
     /// be prepared, or fails to run, becomes a failed result.
+    /// `None` when `--bail` stopped the run before this file.
     fn run_file(
         &self,
         file_path: &str,
         parsed: &TestFile,
         cookie_jars: &mut std::collections::HashMap<String, cookie::CookieJar>,
         observers: &runner::RunObservers<'_>,
-    ) -> tarn::assert::types::FileResult {
+    ) -> Option<tarn::assert::types::FileResult> {
+        if self.stopped() {
+            return None;
+        }
         let FileSettings {
             env_name,
             cli_vars,
             selection,
             run_opts,
-            extra_redact_headers,
+            overrides,
         } = self.settings;
-        tarn::project::prepare_file(
+        let result = tarn::project::prepare_file(
             Path::new(file_path),
             parsed.clone(),
             env_name,
@@ -3112,7 +3233,7 @@ impl FileRunner<'_> {
             run_opts,
         )
         .and_then(|mut prepared| {
-            apply_cli_extra_redact_headers(&mut prepared.test_file, extra_redact_headers);
+            overrides.apply(&mut prepared.test_file);
             runner::run_file_with_observers(
                 &prepared.test_file,
                 file_path,
@@ -3123,7 +3244,9 @@ impl FileRunner<'_> {
                 observers,
             )
         })
-        .unwrap_or_else(|e| runner::report_file_error(file_path, &e, observers))
+        .unwrap_or_else(|e| runner::report_file_error(file_path, &e, observers));
+        self.note(&result);
+        Some(result)
     }
 }
 
@@ -3136,6 +3259,7 @@ fn run_files_sequential(
         settings,
         progress,
         events,
+        ..
     } = file_runner;
     let runner::Selection {
         tags: tag_filter,
@@ -3165,6 +3289,7 @@ fn run_files_sequential(
         .iter()
         .map(|(file_path, error)| runner::report_file_error(file_path, error, &parse_observers))
         .collect();
+    results.iter().for_each(|r| file_runner.note(r));
 
     let total_planned = runner::count_planned_test_steps(&parsed, tag_filter, selectors);
     let progress_counter = if total_planned > 0 {
@@ -3180,7 +3305,7 @@ fn run_files_sequential(
             .with_progress(progress)
             .with_events(events)
             .with_progress_counter(progress_counter.as_ref());
-        results.push(file_runner.run_file(
+        results.extend(file_runner.run_file(
             file_path,
             parsed_test_file,
             &mut cookie_jars,
@@ -3206,6 +3331,7 @@ fn run_files_parallel(
         settings,
         progress,
         events,
+        ..
     } = file_runner;
     let runner::Selection {
         tags: tag_filter,
@@ -3227,6 +3353,7 @@ fn run_files_parallel(
         .iter()
         .map(|(file_path, error)| runner::report_file_error(file_path, error, &parse_observers))
         .collect();
+    parse_error_results.iter().for_each(|r| file_runner.note(r));
 
     let metadata: Vec<runner::SchedulingMetadata> = parsed
         .iter()
@@ -3276,7 +3403,7 @@ fn run_files_parallel(
                         format!("Internal scheduler error: missing parse for {}", file_path),
                     )
                 })?;
-                bucket_results.push(execute_one_file(
+                bucket_results.extend(execute_one_file(
                     file_path,
                     test_file,
                     file_runner,
@@ -3301,7 +3428,7 @@ fn run_files_parallel(
                 format!("Internal scheduler error: missing parse for {}", file_path),
             )
         })?;
-        serial_results.push(execute_one_file(
+        serial_results.extend(execute_one_file(
             file_path,
             test_file,
             file_runner,
@@ -3329,7 +3456,7 @@ fn execute_one_file(
     test_file: &tarn::model::TestFile,
     file_runner: FileRunner<'_>,
     progress_counter: Option<&std::sync::Arc<runner::ProgressCounter>>,
-) -> tarn::assert::types::FileResult {
+) -> Option<tarn::assert::types::FileResult> {
     let mut local_jars = std::collections::HashMap::new();
     // In parallel mode the progress reporter only fires on
     // `file_finished` (see `HumanProgress::Parallel`). The events
@@ -3341,11 +3468,11 @@ fn execute_one_file(
     let observers = runner::RunObservers::new()
         .with_events(file_runner.events)
         .with_progress_counter(progress_counter);
-    let result = file_runner.run_file(file_path, test_file, &mut local_jars, &observers);
+    let result = file_runner.run_file(file_path, test_file, &mut local_jars, &observers)?;
     if let Some(p) = file_runner.progress {
         p.file_finished(&result);
     }
-    result
+    Some(result)
 }
 
 /// Scheduling-side fallback for worker count when `--jobs` is not set.
@@ -3375,6 +3502,26 @@ fn emit_parallel_opt_in_warning<W: std::io::Write>(writer: &mut W, opt_in: Optio
         writer,
         "warning: --parallel enabled without parallel_opt_in: true in tarn.config.yaml. Tests without serial_only may share state."
     );
+}
+
+/// `--timeout`: a duration, as in the test files, of at least 1 ms.
+fn parse_request_timeout(value: &str) -> Result<u64, String> {
+    match tarn::duration::parse_duration_ms(value)? {
+        0 => Err("must be longer than 0".to_string()),
+        ms => Ok(ms),
+    }
+}
+
+/// `--header 'Name: value'`.
+fn parse_header_arg(value: &str) -> Result<(String, String), String> {
+    let (name, header_value) = value
+        .split_once(':')
+        .ok_or_else(|| format!("expected 'Name: value', got '{value}'"))?;
+    let name = name.trim();
+    if name.is_empty() || name.contains(char::is_whitespace) {
+        return Err(format!("'{name}' is not a header name"));
+    }
+    Ok((name.to_string(), header_value.trim().to_string()))
 }
 
 /// Parse a count that must be at least 1 (`--jobs`, `--requests`,

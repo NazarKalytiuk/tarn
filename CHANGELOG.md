@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `last` and `prev` pick the right run when several start within the same second (watch mode, scripts): run ids now carry microseconds (`20261209-005054-123456-a1b2c3`), so their order is the order the runs started. Before, two runs in one second were ordered by their random suffix.
 - **`tarn bench` checks responses the way `tarn run` does** (issue #9). Every response is evaluated against the step's whole `assert:` block, so `status: { in: [...] }`, ranges, `"2xx"` and body/header assertions now count mismatches as failures; before, only an exact `status: 200` was checked and everything else was reported as success. A step without `assert.status` counts 4xx/5xx as failures.
 - `tarn bench` builds requests through the runner: `graphql`, `multipart` and `body_file` are sent (they were silently dropped), templates are interpolated per request (fresh `$uuid` each time), and the step's `timeout` / redirect settings apply instead of a fixed 30 s.
 - `tarn bench -c 0` no longer hangs; `-n 0`, malformed `--ramp-up` and unknown `--format` values are rejected instead of being ignored.
@@ -45,6 +46,8 @@
 
 ### Added
 
+- **`tarn run` flags for everyday control:** `--exclude-tag` (and `!tag` inside `--tag`, also in MCP's `tag`), `--fail-fast-within-test` (as in `tarn.config.yaml`), `--bail` (stop after the first failed file, sequential or parallel), `--timeout <DURATION>` and `-H/--header 'Name: value'` (override the file's defaults; a step's own setting still wins), and `-q/--quiet` (failures and the summary only).
+- **`.tarn/runs/` no longer grows forever.** New `runs_retention` in `tarn.config.yaml` (default 20, `0` keeps all): after each run the oldest archives beyond it are deleted, for CLI and MCP runs alike.
 - `tarn bench` runs the file's `setup:` once before benchmarking and `teardown:` after, so authenticated endpoints can be benchmarked with captured tokens. New `--test <NAME>`; `--step` accepts a step name.
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
@@ -53,8 +56,6 @@
 
 - **Flags behave the same across commands.** New global `-C <DIR>` runs any command as if started in `DIR`. `-j N` turns on `--parallel` (it was silently ignored without it) and `-j 0` is rejected. `tarn env` takes `--format json` like the other commands (`--json` still works). `tarn inspect` takes `--run <id>` like `report`, `failures` and `pack-context`, defaults to the latest run, and finds a file by any spelling of its path (`h.tarn.yaml`, `./h.tarn.yaml` or the absolute path). `tarn import-hurl` no longer overwrites an existing file without `--force`. `--format html` without a path prints the HTML when stdout is piped instead of opening a browser. Contradictory flags are errors instead of one being ignored: `--select` with `--test-filter` / `--step-filter`, and `--report-json` with `--no-last-run-json`.
 - Reports no longer name files `/repo/./tests/x.tarn.yaml` when tarn runs without a path.
-- **`.tarn/runs/` no longer grows forever.** New `runs_retention` in `tarn.config.yaml` (default 20, `0` keeps all): after each run the oldest archives beyond it are deleted, for CLI and MCP runs alike.
-- `last` and `prev` pick the right run when several start within the same second (watch mode, scripts): run ids now carry microseconds (`20261209-005054-123456-a1b2c3`), so their order is the order the runs started. Before, two runs in one second were ordered by their random suffix.
 - A run ends with two lines on stderr (`run id:` and `run artifacts:`) instead of four: the archive's `report.json` and the `.tarn/last-run.json` copy are no longer announced on their own (twice as "json report saved"). A path you pass with `--report-json` or `--format json=PATH` is still announced.
 - **`tarn run -h` fits on a screen.** Flags are grouped (Selection, Environment, Output, Execution, Transport and TLS, Artifacts) and `-h` shows one short line per flag; `--help` keeps the details. Internal ticket numbers are gone from the help and from the MCP tool descriptions.
 

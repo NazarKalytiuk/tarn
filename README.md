@@ -1071,7 +1071,8 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 |------|-------------|
 | `--format <FORMAT>` | Repeatable. Supports `human`, `json`, `junit`, `tap`, `html`, `curl`, `curl-all`, `compact`, `llm`, or `FORMAT=PATH`. When omitted, tarn picks `human` on a TTY and `llm` when stdout is piped. `html` without a path opens the report in the browser on a terminal and prints it when stdout is piped. |
 | `--json-mode <MODE>` | For JSON outputs: `verbose` (default) or `compact` |
-| `--tag <TAGS>` | Filter by tag (comma-separated, AND logic) |
+| `--tag <TAGS>` | Filter by tag (comma-separated, AND logic); `!tag` excludes, e.g. `--tag smoke,!slow` |
+| `--exclude-tag <TAGS>` | Skip tests with any of these tags (comma-separated) |
 | `--select <FILE[::TEST[::STEP]]>` | Narrow execution to specific files, tests, or steps (repeatable; ANDs with `--tag`) |
 | `--test-filter <NAME>` / `--step-filter <INDEX\|NAME>` | Same as `--select` applied to every discovered file; cannot be combined with `--select` |
 | `--pass-with-no-tests` | Exit 0 when the filters above match no test. By default such a run fails with exit code 2, so a typo in a filter cannot turn CI green. Files the filters exclude are not run (not even their `setup:`) and are left out of the report. |
@@ -1080,6 +1081,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `-v, --verbose` | Print full request/response for every step in the streaming progress |
 | `--verbose-responses` | Include response body, headers, and captures in the report for every step (not just failed ones). Applies to `json`, `html`, `compact`, and `llm`. |
 | `--max-body <BYTES>` | Cap the response body size embedded when `--verbose-responses` or step-level `debug: true` is active (default 8192). Larger bodies are truncated with a `"...<truncated: N bytes>"` marker. |
+| `-q, --quiet` | Print only failures and the summary: `--only-failed --no-progress`, without the discovery summary and the `run id:` / `run artifacts:` lines on stderr. The run is still recorded under `.tarn/`. |
 | `--only-failed` | Show only failed tests and steps (summary counts stay accurate). `--only-fails` is accepted as an alias. |
 | `--no-progress` | Disable streaming progress output; print the final report in one batch |
 | `--ndjson` | Stream machine-readable NDJSON events to stdout (for editor integrations, MCP, structured CI) |
@@ -1088,6 +1090,10 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
 | `-j, --jobs <N>` | Number of parallel workers (default: CPU count); implies `--parallel` |
 | `--no-parallel-warning` | Suppress the `--parallel` isolation warning (use in CI after the suite is audited) |
+| `--fail-fast-within-test` | Stop each test at its first failing step; the rest are reported with `failure_category: skipped_due_to_fail_fast`. Same as `fail_fast_within_test: true` in `tarn.config.yaml`. |
+| `--bail` | Stop the run after the first file that fails; files not started yet are not run, and stderr says how many. |
+| `--timeout <DURATION>` | Request timeout (`500ms`, `5s`, `1m`) for steps that do not set their own `timeout:`; overrides the project's `timeout` and the file's `defaults.timeout`. |
+| `-H, --header <'NAME: VALUE'>` | Send a header with every request (repeatable). Replaces the same header from `defaults:` (case-insensitive); a step's own header still wins. |
 
 ### Examples
 
@@ -1095,6 +1101,9 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 tarn run                                        # all tests
 tarn run tests/auth.tarn.yaml                   # specific file
 tarn run --tag smoke                            # filter by tag
+tarn run --tag smoke --exclude-tag slow         # smoke tests, minus the slow ones
+tarn run -H "Authorization: Bearer $TOKEN"      # one header on every request
+tarn run --timeout 2s --bail -q                 # fast CI gate: stop at the first broken file
 tarn run --env staging                          # staging env
 tarn run --var base_url=http://localhost:8080    # override var
 tarn run --format json                          # JSON for LLM/CI
