@@ -612,3 +612,25 @@ tests:
     assert_eq!(err.message, "No tests matched select nope.tarn.yaml");
     assert_eq!(err.data.unwrap()["select"], json!(["nope.tarn.yaml"]));
 }
+
+#[test]
+fn a_run_that_stopped_half_way_does_not_become_last() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::fails_first_n(usize::MAX);
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let run = tarn_mcp::tools::tarn_run(&json!({ "cwd": cwd })).expect("failing run");
+    let run_id = run["run_id"].as_str().unwrap().to_string();
+
+    // A newer run directory with no artifacts: a run still going, or
+    // one interrupted before it wrote them.
+    std::fs::create_dir_all(tmp.path().join(".tarn/runs/99991231-235959-000000-ffffff")).unwrap();
+
+    let failures = tarn_mcp::tools::tarn_last_failures(&json!({ "cwd": cwd }))
+        .expect("last is the finished run");
+    assert_eq!(failures["run_id"], json!(run_id), "{failures}");
+    let report = tarn_mcp::tools::tarn_report(&json!({ "cwd": cwd }))
+        .expect("tarn_report reads the finished run");
+    assert_eq!(report["run_id"], json!(run_id), "{report}");
+}

@@ -47,7 +47,7 @@ tarn diff prev last                   # see which failures were fixed / added / 
 tarn diff prev last --format json --filter-category assertion_failed
 ```
 
-Aliases for run ids: `last`, `latest`, `@latest` (most recent archive), `prev` (the one before latest).
+Aliases for run ids: `last`, `latest`, `@latest` (most recent finished run), `prev` (the one before it).
 
 ### Deep-inspection flow (only when failures-first is insufficient)
 
