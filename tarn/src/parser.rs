@@ -110,8 +110,14 @@ const GRAPHQL_FIELDS: &[(&str, &str)] = &[
     ("variables", "variables"),
     ("operation_name", "operation_name"),
 ];
-const AUTH_FIELDS: &[(&str, &str)] = &[("bearer", "bearer"), ("basic", "basic")];
+const AUTH_FIELDS: &[(&str, &str)] = &[
+    ("bearer", "bearer"),
+    ("basic", "basic"),
+    ("api_key", "api_key"),
+];
 const BASIC_AUTH_FIELDS: &[(&str, &str)] = &[("username", "username"), ("password", "password")];
+const API_KEY_AUTH_FIELDS: &[(&str, &str)] =
+    &[("header", "header"), ("query", "query"), ("value", "value")];
 const MULTIPART_FIELDS: &[(&str, &str)] = &[("fields", "fields"), ("files", "files")];
 const FORM_FIELD_FIELDS: &[(&str, &str)] = &[("name", "name"), ("value", "value")];
 const FILE_FIELD_FIELDS: &[(&str, &str)] = &[
@@ -690,10 +696,13 @@ fn normalize_request_value(value: &mut serde_yaml::Value) {
 fn normalize_auth_value(value: &mut serde_yaml::Value) {
     if let serde_yaml::Value::Mapping(map) = value {
         normalize_known_mapping_in_place(map, AUTH_FIELDS, |key, value| {
-            if key == "basic" {
-                if let serde_yaml::Value::Mapping(map) = value {
-                    normalize_known_mapping_in_place(map, BASIC_AUTH_FIELDS, |_key, _value| {});
-                }
+            let fields = match key {
+                "basic" => BASIC_AUTH_FIELDS,
+                "api_key" => API_KEY_AUTH_FIELDS,
+                _ => return,
+            };
+            if let serde_yaml::Value::Mapping(map) = value {
+                normalize_known_mapping_in_place(map, fields, |_key, _value| {});
             }
         });
     }
@@ -1463,12 +1472,29 @@ fn check_auth(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
     if let Some(basic) = mapping_value(auth, "basic") {
         issues.known_mapping(basic, BASIC_AUTH_FIELDS, &format!("{context}.basic"));
     }
-    let source_count = usize::from(mapping_value(auth, "bearer").is_some())
-        + usize::from(mapping_value(auth, "basic").is_some());
+    if let Some(api_key) = mapping_value(auth, "api_key") {
+        let at = format!("{context}.api_key");
+        if let Some(api_key) = issues.known_mapping(api_key, API_KEY_AUTH_FIELDS, &at) {
+            let places = ["header", "query"]
+                .into_iter()
+                .filter(|place| mapping_value(api_key, place).is_some())
+                .count();
+            if places != 1 {
+                issues.push(
+                    &at,
+                    format!("{at} must name exactly one place for the key: header or query"),
+                );
+            }
+        }
+    }
+    let source_count = ["bearer", "basic", "api_key"]
+        .into_iter()
+        .filter(|helper| mapping_value(auth, helper).is_some())
+        .count();
     if source_count != 1 {
         issues.push(
             context,
-            format!("{context} must specify exactly one auth helper: bearer or basic"),
+            format!("{context} must specify exactly one auth helper: bearer, basic or api_key"),
         );
     }
 }
@@ -2465,6 +2491,56 @@ tests:
 "#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn auth_takes_exactly_one_helper_and_an_api_key_one_place() {
+        let check = |auth: &str| {
+            parse_yaml(&format!(
+                "name: a\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: http://x\n      auth: {auth}\n"
+            ))
+        };
+        let tf = check("{ api_key: { header: X-Key, value: k } }").unwrap();
+        let api_key = tf.steps[0]
+            .request()
+            .auth
+            .as_ref()
+            .unwrap()
+            .api_key
+            .as_ref()
+            .unwrap();
+        assert_eq!(
+            (
+                api_key.header.as_deref(),
+                api_key.query.as_deref(),
+                api_key.value.as_str()
+            ),
+            (Some("X-Key"), None, "k")
+        );
+        check("{ api_key: { query: key, value: k } }").unwrap();
+
+        for (auth, message) in [
+            (
+                "{ bearer: t, api_key: { header: X, value: k } }",
+                "root.steps[0].request.auth must specify exactly one auth helper: bearer, basic or api_key",
+            ),
+            (
+                "{}",
+                "root.steps[0].request.auth must specify exactly one auth helper: bearer, basic or api_key",
+            ),
+            (
+                "{ api_key: { header: X, query: q, value: k } }",
+                "root.steps[0].request.auth.api_key must name exactly one place for the key: header or query",
+            ),
+            (
+                "{ api_key: { value: k } }",
+                "root.steps[0].request.auth.api_key must name exactly one place for the key: header or query",
+            ),
+            ("{ api_key: { header: X, valu: k } }", "valu"),
+        ] {
+            let err = check(auth).unwrap_err().to_string();
+            assert!(err.contains(message), "{auth}: {err}");
+        }
     }
 
     #[test]

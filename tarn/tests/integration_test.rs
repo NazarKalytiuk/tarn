@@ -11609,3 +11609,85 @@ steps:
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(0), "{stdout}");
 }
+
+#[test]
+fn an_api_key_reaches_the_server_and_is_masked_in_the_report() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("key.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: api key
+steps:
+  - name: key in the query
+    request:
+      method: GET
+      url: "{url}/q"
+      auth:
+        api_key: {{ query: api_key, value: "{{{{ env.key }}}}" }}
+    assert:
+      status: 200
+      body:
+        "$.query": "api_key={{{{ env.key | urlencode }}}}"
+        "$.path": "/never"
+  - name: key in a header
+    request:
+      method: GET
+      url: "{url}/h"
+      auth:
+        api_key: {{ header: Partner-Key, value: "{{{{ env.key }}}}" }}
+    assert:
+      status: 500
+"#,
+            url = server.url()
+        ),
+    )
+    .unwrap();
+    let output = tarn()
+        .args([
+            "run",
+            &path.display().to_string(),
+            "--var",
+            "key=s3cr3t/key",
+            "--format",
+            "json",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(!stdout.contains("s3cr3t"), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let steps = &report["files"][0]["tests"][0]["steps"];
+    assert!(
+        steps[0]["request"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/echo/q?api_key=***"),
+        "{stdout}"
+    );
+    assert_eq!(steps[1]["request"]["headers"]["Partner-Key"], json!("***"));
+    // Only the path check failed: the server got the key in the query.
+    let failures = steps[0]["assertions"]["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{stdout}");
+    assert_eq!(failures[0]["assertion"], json!("body $.path"), "{stdout}");
+
+    // `-v` prints each request's URL, masked the same way.
+    let verbose = tarn()
+        .args([
+            "run",
+            &path.display().to_string(),
+            "--var",
+            "key=s3cr3t/key",
+            "-v",
+            "--no-last-run-json",
+        ])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&verbose.stderr);
+    assert!(stderr.contains("/echo/q?api_key=***"), "{stderr}");
+    assert!(!stderr.contains("s3cr3t"), "{stderr}");
+}

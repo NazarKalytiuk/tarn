@@ -321,7 +321,12 @@ fn bench_step(
             .unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
     );
     let method = step.request().method.clone();
-    let display_url = probe.url.clone();
+    // The URL is shown in the summary: an API key in its query is masked.
+    let display_url = crate::report::redaction::sanitize_string(
+        &probe.url,
+        &test_file.redaction.clone().unwrap_or_default().replacement,
+        &probe.secrets,
+    );
 
     let requests = (0..opts.requests).map(|_| {
         let prepared = prepare();

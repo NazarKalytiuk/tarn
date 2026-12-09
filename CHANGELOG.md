@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `tarn run -v` printed each request's URL unmasked; it now masks secret values (redacted env vars and captures, API keys) as reports do.
+- A bearer token or a cookie whose value contained `{{` was interpolated a second time; credentials and cookies are now added after the request's templates are resolved.
 - A captured value or env var that contained `{{ … }}` (e.g. an API that stores templates) failed the next step as an unresolved template. Unresolved templates are now recorded while a template is interpolated, so the text it produces is never mistaken for one; an unresolved key of a JSON body is now reported too.
 - The README said `retries` back off exponentially; they back off linearly by default (100ms, 200ms, ...), which `retry_backoff` can now change.
 - The site's assertion reference showed header assertions as `{ contains: "json" }` / `{ matches: "..." }`, which tarn rejects; it now shows the string forms `contains "json"` / `matches "..."`.
@@ -65,6 +67,7 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 - `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
+- `auth: { api_key: { header | query, value } }` sends an API key in a header or a query parameter and masks it in every report (and in `tarn bench` output), whatever the redaction settings.
 - Transforms (`| to_int`, ...) work on `env.*` values and built-ins, not only captures, and a JSON body value that is exactly one template keeps the type the transform gives: `limit: "{{ env.page_size | to_int }}"` sends a number. New `to_float` and `to_bool` transforms; the VS Code grammar highlights them and `urlencode`.
 - `{{ '{{' }}` writes a literal `{{`: a quoted string inside `{{ }}` is that text.
 - `retry_delay` and `retry_backoff` (`linear`, the default, `exponential` or `constant`) on a step or in `defaults:` (of a file or `tarn.config.yaml`) set the waits between retries, which were fixed at 100ms, 200ms, 300ms, ...

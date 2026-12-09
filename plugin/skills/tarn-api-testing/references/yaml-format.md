@@ -180,7 +180,15 @@ auth:
   basic:
     username: "{{ env.api_user }}"
     password: "{{ env.api_pass }}"
+
+# API key, in a header or a query parameter (exactly one); masked in reports
+auth:
+  api_key:
+    header: X-API-Key          # or: query: api_key
+    value: "{{ env.api_key }}"
 ```
+
+Exactly one of `bearer`, `basic`, `api_key`. A step's own `Authorization` header (or the API key's header / `query:` parameter) wins over `auth`.
 
 ## Capture Formats
 
