@@ -207,6 +207,16 @@
                     <td>Array contains no object matching a predicate</td>
                     <td><code>{ not_exists_where: { "status": "deleted" } }</code></td>
                   </tr>
+                  <tr>
+                    <td><code>schema</code></td>
+                    <td>Value validates against an inline JSON Schema; a failure lists the first violations with where each is</td>
+                    <td><code>{ schema: { type: object, required: [id] } }</code></td>
+                  </tr>
+                  <tr>
+                    <td><code>schema_file</code></td>
+                    <td>Same, with the schema read from a JSON or YAML file relative to the test file (before the request is sent)</td>
+                    <td><code>{ schema_file: ./schemas/user.json }</code></td>
+                  </tr>
                 </tbody>
               </table>
             </div>

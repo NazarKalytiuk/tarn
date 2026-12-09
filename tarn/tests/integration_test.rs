@@ -11354,3 +11354,93 @@ tests:
     assert_eq!(listed[0], json!(["lookup [kind=user, id=1]", "lookup"]));
     assert_eq!(listed[4], json!(["plain", null]));
 }
+
+#[test]
+fn schema_assertions_validate_the_response_and_a_missing_schema_file_stops_the_step() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("echo.schema.yaml"),
+        "type: object\nrequired: [path, query]\nproperties:\n  path: { type: string, pattern: \"^/\" }\n",
+    )
+    .unwrap();
+    let path = dir.path().join("schema.tarn.yaml");
+    let write = |schema_file: &str| {
+        fs::write(
+            &path,
+            format!(
+                r#"name: schema
+steps:
+  - name: matches
+    request: {{ method: GET, url: "{url}/a" }}
+    assert:
+      body:
+        "$": {{ schema_file: {schema_file} }}
+  - name: does not match
+    request: {{ method: GET, url: "{url}/b" }}
+    assert:
+      body:
+        "$":
+          schema:
+            type: object
+            required: [missing]
+            properties:
+              path: {{ type: integer }}
+"#,
+                url = server.url()
+            ),
+        )
+        .unwrap();
+    };
+    write("./echo.schema.yaml");
+    let file = path.display().to_string();
+
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let steps = &report["files"][0]["tests"][0]["steps"];
+    assert_eq!(steps[0]["status"], json!("PASSED"), "{stdout}");
+    assert_eq!(steps[1]["status"], json!("FAILED"));
+    assert_eq!(steps[1]["failure_category"], json!("assertion_failed"));
+    let message = steps[1]["assertions"]["failures"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.starts_with("JSONPath $ does not match the schema: "),
+        "{message}"
+    );
+    assert!(
+        message.contains("\"missing\" is a required property"),
+        "{message}"
+    );
+    assert!(
+        message.contains("/path: \"/echo/b\" is not of type \"integer\""),
+        "{message}"
+    );
+
+    write("./nowhere.schema.yaml");
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let step = &report["files"][0]["tests"][0]["steps"][0];
+    assert_eq!(step["failure_category"], json!("parse_error"));
+    assert!(
+        step.get("response").is_none(),
+        "no request may be sent: {step}"
+    );
+    assert!(
+        step["assertions"]["failures"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Failed to read schema_file"),
+        "{step}"
+    );
+}

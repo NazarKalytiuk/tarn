@@ -345,7 +345,7 @@ Truthy rules: empty / whitespace / `"false"` / `"0"` / `"null"` / unresolved `{{
 
 ## Assertions
 
-See `references/assertion-reference.md` for the complete operator list.
+See `references/assertion-reference.md` for the complete operator list. To check a response's whole shape at once, use `"$": { schema_file: ./schemas/x.json }` (or an inline `schema:`): a failure names each violation with its location.
 
 **Quick reference for the most common assertions:**
 

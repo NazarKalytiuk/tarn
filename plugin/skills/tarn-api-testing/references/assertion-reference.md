@@ -141,6 +141,15 @@ Multiple operators on the same JSONPath combine with AND logic.
 | `sha256` | `{ sha256: "2cf24d..." }` | SHA-256 hex digest |
 | `md5` | `{ md5: "5d4140..." }` | MD5 hex digest |
 
+#### JSON Schema
+
+| Operator | Example | Description |
+|----------|---------|-------------|
+| `schema` | `{ schema: { type: object, required: [id] } }` | The value validates against this JSON Schema (draft 2020-12 unless `$schema` says otherwise) |
+| `schema_file` | `{ schema_file: ./schemas/user.json }` | The same with the schema read from a JSON or YAML file, relative to the test file, before the request is sent |
+
+A failure lists the first five violations with where each is (`/id: 7 is not of type "string"`). `$ref` within the schema resolves; references to URLs or other files are not followed. Use one of the two on a path, not both.
+
 ### Combined Example
 
 ```yaml
