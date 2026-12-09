@@ -1858,17 +1858,22 @@ fn build_progress_reporter(
     human_on_stdout: bool,
     render_opts: RenderOptions,
 ) -> Option<Box<dyn ProgressReporter + Send + Sync>> {
-    let writer: Box<dyn std::io::Write + Send> = if human_on_stdout {
-        Box::new(std::io::stdout())
+    use std::io::IsTerminal;
+    let (writer, terminal): (Box<dyn std::io::Write + Send>, bool) = if human_on_stdout {
+        (Box::new(std::io::stdout()), std::io::stdout().is_terminal())
     } else {
-        Box::new(std::io::stderr())
+        (Box::new(std::io::stderr()), std::io::stderr().is_terminal())
     };
     let mode = if parallel {
         ProgressMode::Parallel
     } else {
         ProgressMode::Sequential
     };
-    Some(Box::new(HumanProgress::new(writer, render_opts, mode)))
+    // The running step is shown on a line that the next output
+    // replaces, which only a terminal can do.
+    Some(Box::new(
+        HumanProgress::new(writer, render_opts, mode).with_live_step(terminal),
+    ))
 }
 
 /// Re-render a previously stored JSON report in the LLM or compact

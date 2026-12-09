@@ -16,7 +16,7 @@ use crate::model::{
 use crate::parser;
 use crate::report::event_stream::EventStream;
 use crate::report::fixture_writer::{self, FixtureWriteConfig};
-use crate::report::progress::{ProgressReporter, ReportContext};
+use crate::report::progress::{ProgressReporter, ReportContext, StepStart};
 use crate::scripting;
 use crate::selector::{self, Selector};
 use base64::Engine;
@@ -638,6 +638,18 @@ pub fn run_file_with_observers(
     if let Some(ev) = events {
         ev.emit_file_started(file_path);
     }
+    // Setup and teardown steps are reported under synthetic test labels
+    // so consumers can correlate them back to the file without
+    // inventing a test name; only real tests get `test_started` /
+    // `test_completed`. Only test-phase steps take a run position.
+    let watch = StepWatch {
+        file_path,
+        phase: StepPhase::Setup,
+        test_name: fixtures::SETUP_TEST_SLUG,
+        counter: None,
+        progress,
+        events,
+    };
 
     // Run setup steps
     let file = FileEnv {
@@ -662,7 +674,7 @@ pub fn run_file_with_observers(
             file_path,
             test_label: fixtures::SETUP_TEST_SLUG,
         },
-        None,
+        watch,
     )?;
     let setup_failed = setup_results.iter().any(|s| !s.passed);
 
@@ -674,20 +686,6 @@ pub fn run_file_with_observers(
             redacted_values: &snapshot,
         };
         p.setup_finished(&setup_results, &ctx);
-    }
-    if let Some(ev) = events {
-        // Setup steps are reported under the synthetic `__setup__`
-        // test label so consumers can correlate them back to the file
-        // without inventing a test name. Every real test has its own
-        // `test_started` / `test_completed` pair; the synthetic labels
-        // carry no such pair.
-        emit_step_events(
-            ev,
-            file_path,
-            fixtures::SETUP_TEST_SLUG,
-            &test_file.setup,
-            &setup_results,
-        );
     }
 
     let mut test_results = Vec::new();
@@ -702,6 +700,10 @@ pub fn run_file_with_observers(
                 filter_steps(&test_file.steps, selectors, file_path, &test_file.name);
             let mut step_captures = captures.clone();
             let mut step_optional_unset = optional_unset.clone();
+            // A flat file is a single test named like the file.
+            if let Some(ev) = events {
+                ev.emit_test_started(file_path, &test_file.name);
+            }
             let step_results = run_steps(
                 &selected_steps,
                 file,
@@ -715,7 +717,7 @@ pub fn run_file_with_observers(
                     file_path,
                     test_label: fixtures::FLAT_TEST_SLUG,
                 },
-                progress_counter,
+                watch.phase(StepPhase::Test, &test_file.name, progress_counter),
             )?;
             let passed = step_results.iter().all(|s| s.passed);
             let duration_ms = step_results.iter().map(|s| s.duration_ms).sum();
@@ -737,18 +739,6 @@ pub fn run_file_with_observers(
                 p.test_finished(&test_result, &ctx);
             }
             if let Some(ev) = events {
-                // Flat-format files are modeled as a single synthetic test
-                // whose name equals the file's own name. test_started is
-                // fired just before step events so event order matches
-                // ordinary named-test runs.
-                ev.emit_test_started(file_path, &test_result.name);
-                emit_step_events(
-                    ev,
-                    file_path,
-                    &test_result.name,
-                    &selected_steps,
-                    &test_result.step_results,
-                );
                 ev.emit_test_completed(file_path, &test_result);
             }
             test_results.push(test_result);
@@ -785,6 +775,9 @@ pub fn run_file_with_observers(
             let selected_steps = filter_steps(&test_group.steps, selectors, file_path, name);
             let mut test_captures = captures.clone();
             let mut test_optional_unset = optional_unset.clone();
+            if let Some(ev) = events {
+                ev.emit_test_started(file_path, name);
+            }
             let step_results = run_steps(
                 &selected_steps,
                 file,
@@ -798,7 +791,7 @@ pub fn run_file_with_observers(
                     file_path,
                     test_label: name,
                 },
-                progress_counter,
+                watch.phase(StepPhase::Test, name, progress_counter),
             )?;
             let passed = step_results.iter().all(|s| s.passed);
             let duration_ms = step_results.iter().map(|s| s.duration_ms).sum();
@@ -820,14 +813,6 @@ pub fn run_file_with_observers(
                 p.test_finished(&test_result, &ctx);
             }
             if let Some(ev) = events {
-                ev.emit_test_started(file_path, &test_result.name);
-                emit_step_events(
-                    ev,
-                    file_path,
-                    &test_result.name,
-                    &selected_steps,
-                    &test_result.step_results,
-                );
                 ev.emit_test_completed(file_path, &test_result);
             }
             test_results.push(test_result);
@@ -848,7 +833,7 @@ pub fn run_file_with_observers(
             file_path,
             test_label: fixtures::TEARDOWN_TEST_SLUG,
         },
-        None,
+        watch.phase(StepPhase::Teardown, fixtures::TEARDOWN_TEST_SLUG, None),
     )?;
 
     if let Some(p) = progress {
@@ -859,15 +844,6 @@ pub fn run_file_with_observers(
             redacted_values: &snapshot,
         };
         p.teardown_finished(&teardown_results, &ctx);
-    }
-    if let Some(ev) = events {
-        emit_step_events(
-            ev,
-            file_path,
-            fixtures::TEARDOWN_TEST_SLUG,
-            &test_file.teardown,
-            &teardown_results,
-        );
     }
 
     let all_passed = !setup_failed
@@ -896,78 +872,55 @@ pub fn run_file_with_observers(
     Ok(file_result)
 }
 
-/// Fire `step_started` + `step_completed` events for a sequence of
-/// steps, plus synthetic `capture_failure` / `polling_timeout` events
-/// derived from the step's `error_category`. Called with the original
-/// `Step` slice so the URL and method can be recovered even for steps
-/// that never made it past template interpolation (`request_info` is
-/// absent on cascade skips and unresolved templates).
-fn emit_step_events(
+/// Fire the events that close a step: `capture_failure` /
+/// `polling_timeout` derived from its `error_category`, then
+/// `step_completed`.
+fn emit_step_outcome(
     events: &Arc<EventStream>,
     file_path: &str,
     test_name: &str,
-    steps: &[Step],
-    results: &[StepResult],
+    index: usize,
+    step: &Step,
+    result: &StepResult,
 ) {
-    for (index, result) in results.iter().enumerate() {
-        let (method, url) = match &result.request_info {
-            Some(info) => (info.method.clone(), info.url.clone()),
-            None => {
-                // Fall back to the raw, un-interpolated model. Keeps
-                // the event populated for cascade-skipped steps so a
-                // reader can still see where in the file the skip sat.
-                let fallback = steps.get(index);
-                (
-                    fallback
-                        .and_then(|s| s.request.as_ref().map(|r| r.method.clone()))
-                        .unwrap_or_default(),
-                    fallback
-                        .and_then(|s| s.request.as_ref().map(|r| r.url.clone()))
-                        .unwrap_or_default(),
-                )
+    // Synthesize derived events from the step's classification.
+    // These fire *before* step_completed so a reader sees the
+    // diagnostic-rich event first, then the terminal status line —
+    // matching how `failures.json` carries the same information.
+    if let Some(category) = result.error_category {
+        match category {
+            FailureCategory::CaptureError | FailureCategory::SkippedDueToFailedCapture => {
+                let (message, missing) = capture_failure_details(result, Some(step));
+                events.emit_capture_failure(
+                    file_path,
+                    test_name,
+                    index,
+                    &result.name,
+                    &message,
+                    &missing,
+                );
             }
-        };
-        events.emit_step_started(file_path, test_name, index, &result.name, &method, &url);
-
-        // Synthesize derived events from the step's classification.
-        // These fire *before* step_completed so a reader sees the
-        // diagnostic-rich event first, then the terminal status line —
-        // matching how `failures.json` carries the same information.
-        if let Some(category) = result.error_category {
-            match category {
-                FailureCategory::CaptureError | FailureCategory::SkippedDueToFailedCapture => {
-                    let (message, missing) = capture_failure_details(result, steps.get(index));
-                    events.emit_capture_failure(
-                        file_path,
-                        test_name,
-                        index,
-                        &result.name,
-                        &message,
-                        &missing,
-                    );
-                }
-                FailureCategory::Timeout if result.is_poll_timeout() => {
-                    let (attempts, last_status) = poll_metadata(result);
-                    events.emit_polling_timeout(
-                        crate::report::event_stream::StepCoords {
-                            file: file_path,
-                            test: test_name,
-                            step: &result.name,
-                            step_index: index,
-                        },
-                        crate::report::event_stream::PollingTimeoutInfo {
-                            elapsed_ms: result.duration_ms,
-                            attempts,
-                            last_status,
-                        },
-                    );
-                }
-                _ => {}
+            FailureCategory::Timeout if result.is_poll_timeout() => {
+                let (attempts, last_status) = poll_metadata(result);
+                events.emit_polling_timeout(
+                    crate::report::event_stream::StepCoords {
+                        file: file_path,
+                        test: test_name,
+                        step: &result.name,
+                        step_index: index,
+                    },
+                    crate::report::event_stream::PollingTimeoutInfo {
+                        elapsed_ms: result.duration_ms,
+                        attempts,
+                        last_status,
+                    },
+                );
             }
+            _ => {}
         }
-
-        events.emit_step_completed(file_path, test_name, index, result);
     }
+
+    events.emit_step_completed(file_path, test_name, index, result);
 }
 
 /// Extract the primary human-readable message and the list of missing
@@ -1123,7 +1076,7 @@ pub fn run_lifecycle_steps(
             file_path,
             test_label: label,
         },
-        None,
+        StepWatch::unobserved(file_path, StepPhase::Test, label),
     )
 }
 
@@ -1170,7 +1123,7 @@ fn run_steps(
     file: FileEnv<'_>,
     state: StepState<'_>,
     fixture_scope: FixtureScope<'_>,
-    progress: Option<&Arc<ProgressCounter>>,
+    watch: StepWatch<'_>,
 ) -> Result<Vec<StepResult>, TarnError> {
     let FileEnv {
         redaction, opts, ..
@@ -1192,12 +1145,13 @@ fn run_steps(
     let mut any_step_failed = false;
 
     for (step_index, step) in steps.iter().enumerate() {
+        let position = watch.start(step_index, step);
         // `fail_fast_within_test`: once any step in this scope has
         // failed, short-circuit the remaining ones so reports stop at
         // the root cause.
         if opts.fail_fast_within_test && any_step_failed {
             let mut skipped = fail_fast_skipped_step(step);
-            stamp_progress(&mut skipped, progress);
+            watch.finish(step_index, step, &mut skipped, position);
             results.push(skipped);
             continue;
         }
@@ -1210,7 +1164,7 @@ fn run_steps(
         let cascade_refs = step_references_failed_captures(step, &failed_captures);
         if !cascade_refs.is_empty() {
             let mut cascade = skipped_due_to_failed_capture(step, &cascade_refs);
-            stamp_progress(&mut cascade, progress);
+            watch.finish(step_index, step, &mut cascade, position);
             results.push(cascade);
             any_step_failed = true;
             // Propagate: anything this step would have captured is
@@ -1231,7 +1185,7 @@ fn run_steps(
                 cookie_jars,
             },
         )?;
-        stamp_progress(&mut result, progress);
+        watch.finish(step_index, step, &mut result, position);
 
         // Persist the fixture if enabled. Dry runs, unresolved
         // templates and cascade skips never produce enough data to
@@ -1269,13 +1223,117 @@ fn run_steps(
     Ok(results)
 }
 
-/// Reserve the next position from the shared run counter and write it
-/// onto the step. No-op when the caller did not attach a counter (e.g.
-/// `run_file` invoked from library code or watch-mode reruns).
-fn stamp_progress(step: &mut StepResult, progress: Option<&Arc<ProgressCounter>>) {
-    if let Some(counter) = progress {
-        step.progress_index = Some(counter.advance());
-        step.progress_total = Some(counter.total());
+/// Who hears about each step of a phase as it starts and as it ends,
+/// and the names it is reported under.
+#[derive(Clone, Copy)]
+struct StepWatch<'a> {
+    file_path: &'a str,
+    phase: StepPhase,
+    /// The test name in events: the test's own name, or the synthetic
+    /// setup / teardown labels.
+    test_name: &'a str,
+    /// Stamps test-phase steps with their `[index/total]` position.
+    counter: Option<&'a Arc<ProgressCounter>>,
+    progress: Option<&'a (dyn ProgressReporter + Send + Sync)>,
+    events: Option<&'a Arc<EventStream>>,
+}
+
+impl<'a> StepWatch<'a> {
+    /// A watch that only names the steps (no counter, reporter or
+    /// event stream).
+    fn unobserved(file_path: &'a str, phase: StepPhase, test_name: &'a str) -> Self {
+        Self {
+            file_path,
+            phase,
+            test_name,
+            counter: None,
+            progress: None,
+            events: None,
+        }
+    }
+
+    /// The same observers for another phase.
+    fn phase(
+        self,
+        phase: StepPhase,
+        test_name: &'a str,
+        counter: Option<&'a Arc<ProgressCounter>>,
+    ) -> Self {
+        Self {
+            phase,
+            test_name,
+            counter,
+            ..self
+        }
+    }
+
+    fn step_start<'s>(
+        &'s self,
+        step_index: usize,
+        step: &'s Step,
+        position: Option<(u32, u32)>,
+    ) -> StepStart<'s> {
+        StepStart {
+            file_path: self.file_path,
+            phase: self.phase,
+            test: self.test_name,
+            step_index,
+            step: &step.name,
+            position,
+        }
+    }
+
+    /// Announce a step that is about to run (or be skipped) and reserve
+    /// its position in the run.
+    fn start(&self, step_index: usize, step: &Step) -> Option<(u32, u32)> {
+        let position = self.counter.map(|c| (c.advance(), c.total()));
+        if let Some(progress) = self.progress {
+            progress.step_started(&self.step_start(step_index, step, position));
+        }
+        if let Some(events) = self.events {
+            // The request as written: templates are resolved inside the
+            // step, and an unresolved one must not leak env values.
+            let (method, url) = step
+                .request
+                .as_ref()
+                .map_or(("", ""), |r| (r.method.as_str(), r.url.as_str()));
+            events.emit_step_started(
+                self.file_path,
+                self.test_name,
+                step_index,
+                &step.name,
+                method,
+                url,
+            );
+        }
+        position
+    }
+
+    /// Stamp the step's position and announce how it ended.
+    fn finish(
+        &self,
+        step_index: usize,
+        step: &Step,
+        result: &mut StepResult,
+        position: Option<(u32, u32)>,
+    ) {
+        if let Some((index, total)) = position {
+            result.progress_index = Some(index);
+            result.progress_total = Some(total);
+        }
+        if let Some(progress) = self.progress {
+            progress.step_finished(&self.step_start(step_index, step, position), result);
+        }
+        if let Some(events) = self.events {
+            emit_step_outcome(
+                events,
+                self.file_path,
+                self.test_name,
+                step_index,
+                step,
+                result,
+            );
+        }
     }
 }
 
@@ -3695,6 +3753,17 @@ pub enum StepPhase {
     /// a previous step triggered [`StepControl::Stop`] so users can still
     /// see clean-up results.
     Teardown,
+}
+
+impl StepPhase {
+    /// `setup`, `test` or `teardown`, as reports and events name it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StepPhase::Setup => "setup",
+            StepPhase::Test => "test",
+            StepPhase::Teardown => "teardown",
+        }
+    }
 }
 
 /// Payload emitted by [`run_test_steps`] between steps. Combines the
@@ -6122,28 +6191,87 @@ tests:
         assert_eq!(*unique.iter().next_back().unwrap(), 200);
     }
 
-    #[test]
-    fn stamp_progress_is_noop_without_counter() {
-        let mut step = StepResult::default();
-        stamp_progress(&mut step, None);
-        assert!(step.progress_index.is_none());
-        assert!(step.progress_total.is_none());
+    /// Records the step hooks a run fires, in order.
+    #[derive(Default)]
+    struct StepRecorder(std::sync::Mutex<Vec<String>>);
+
+    impl ProgressReporter for StepRecorder {
+        fn file_started(&self, _: &str, _: &str) {}
+        fn step_started(&self, step: &StepStart<'_>) {
+            self.0.lock().unwrap().push(format!(
+                "start {} {} #{} {} {:?}",
+                step.phase.as_str(),
+                step.test,
+                step.step_index,
+                step.step,
+                step.position
+            ));
+        }
+        fn step_finished(&self, step: &StepStart<'_>, result: &StepResult) {
+            self.0.lock().unwrap().push(format!(
+                "end {} #{} passed={} at {:?}",
+                step.step, step.step_index, result.passed, result.progress_index
+            ));
+        }
+        fn setup_finished(&self, _: &[StepResult], _: &ReportContext) {}
+        fn test_finished(&self, _: &TestResult, _: &ReportContext) {}
+        fn teardown_finished(&self, _: &[StepResult], _: &ReportContext) {}
+        fn file_finished(&self, _: &FileResult) {}
+    }
+
+    fn named_step(name: &str) -> Step {
+        serde_yaml::from_str(&format!(
+            "name: {name}\nrequest: {{ method: GET, url: 'http://x' }}"
+        ))
+        .unwrap()
     }
 
     #[test]
-    fn stamp_progress_writes_index_and_total() {
+    fn step_watch_announces_steps_and_stamps_their_run_position() {
         use std::sync::Arc;
 
         let counter = Arc::new(ProgressCounter::new(7));
-        let mut step = StepResult::default();
-        stamp_progress(&mut step, Some(&counter));
-        assert_eq!(step.progress_index, Some(1));
-        assert_eq!(step.progress_total, Some(7));
-        // A second stamp reserves the next index but keeps total stable.
-        let mut step2 = StepResult::default();
-        stamp_progress(&mut step2, Some(&counter));
-        assert_eq!(step2.progress_index, Some(2));
-        assert_eq!(step2.progress_total, Some(7));
+        let recorder = StepRecorder::default();
+        let watch = StepWatch {
+            file_path: "a.tarn.yaml",
+            phase: StepPhase::Test,
+            test_name: "login",
+            counter: Some(&counter),
+            progress: Some(&recorder),
+            events: None,
+        };
+        for (index, name) in ["ping", "pong"].into_iter().enumerate() {
+            let step = named_step(name);
+            let position = watch.start(index, &step);
+            let mut result = StepResult {
+                passed: index == 0,
+                ..Default::default()
+            };
+            watch.finish(index, &step, &mut result, position);
+            assert_eq!(result.progress_index, Some(index as u32 + 1));
+            assert_eq!(result.progress_total, Some(7));
+        }
+        assert_eq!(
+            *recorder.0.lock().unwrap(),
+            [
+                "start test login #0 ping Some((1, 7))",
+                "end ping #0 passed=true at Some(1)",
+                "start test login #1 pong Some((2, 7))",
+                "end pong #1 passed=false at Some(2)",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unobserved_step_watch_stamps_no_position() {
+        let watch = StepWatch::unobserved("a.tarn.yaml", StepPhase::Setup, "setup");
+        let step = named_step("ping");
+        let position = watch.start(0, &step);
+        assert_eq!(position, None);
+        let mut result = StepResult::default();
+        watch.finish(0, &step, &mut result, position);
+        assert_eq!(result.progress_index, None);
+        assert_eq!(result.progress_total, None);
     }
 
     fn parse_test_file(yaml: &str) -> crate::model::TestFile {

@@ -1255,7 +1255,8 @@ Pass `--no-progress` to disable streaming entirely and restore the old "batch at
 Event types, in order:
 
 - `file_started` &mdash; a test file has begun running
-- `step_finished` &mdash; one step finished (with `phase: "setup" | "test" | "teardown"`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`
+- `step_started` &mdash; a step is about to run (`phase`, `test`, `step`, `step_index`, and `progress` for test steps), so a hung step is visible while it hangs
+- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "teardown"`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`
 - `test_finished` &mdash; a named test finished, with per-step counts
 - `file_finished` &mdash; a file finished, with its own summary
 - `done` &mdash; emitted once at the very end, carrying the aggregated summary for the whole run

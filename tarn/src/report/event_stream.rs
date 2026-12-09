@@ -24,7 +24,7 @@
 //! - `file_completed` — `file`, `file_id`, `passed`, `duration_ms`, `test_count`, `failed_test_count`
 //! - `test_started` — `file`, `file_id`, `test`, `test_id`
 //! - `test_completed` — identifiers + `passed`, `duration_ms`, `step_count`, `failed_step_count`
-//! - `step_started` — identifiers + `step`, `step_index`, `method`, `url` (redacted)
+//! - `step_started` — identifiers + `step`, `step_index`, `method`, `url`; fired when the step starts, so the URL is as written in the file (templates unresolved, no env values)
 //! - `step_completed` — identifiers + `passed`, `status` (null when never sent), `failure_category` (snake_case, matches `failures.json`) or null, `duration_ms`, `assertion_count`, `failed_assertion_count`
 //! - `capture_failure` — identifiers + `message`, `missing: [name]`
 //! - `polling_timeout` — identifiers + `elapsed_ms`, `attempts`, `last_status` (u16 or null)
