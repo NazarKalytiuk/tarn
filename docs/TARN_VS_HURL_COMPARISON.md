@@ -73,7 +73,7 @@ Tarn now covers the high-frequency assertion and extraction paths teams expect:
 - whole-body text / JSON equality with unified diff
 - `is_uuid`, `is_date`, `is_ipv4`, `is_ipv6`, `empty`, `bytes`, `sha256`, `md5`
 - captures from status, final URL, headers, cookies, and body regex
-- transform-lite pipeline: `first`, `last`, `count`, `join`, `split`, `replace`, `to_int`, `to_string`
+- transform-lite pipeline: `first`, `last`, `count`, `join`, `split`, `replace`, `to_int`, `to_float`, `to_bool`, `to_string`, `urlencode`
 
 This is still not the full Hurl filter language, but it is enough for a large share of real API chaining without dropping into Lua.
 

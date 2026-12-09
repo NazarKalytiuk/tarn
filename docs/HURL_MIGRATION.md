@@ -242,7 +242,10 @@ Often this:
 - `split`
 - `replace`
 - `to_int`
+- `to_float`
+- `to_bool`
 - `to_string`
+- `urlencode`
 
 is enough without dropping into Lua.
 

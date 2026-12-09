@@ -63,7 +63,7 @@
               "name": "support.function.builtin.tarn"
             },
             {
-              "match": "\\b(first|last|count|join|split|replace|to_int|to_string)\\b",
+              "match": "\\b(first|last|count|join|split|replace|to_int|to_float|to_bool|to_string|urlencode)\\b",
               "name": "support.function.transform.tarn"
             },
             {

@@ -326,7 +326,9 @@
 <span class="key">url</span>: <span class="str">"{{ capture.text | replace('old', 'new') }}"</span></pre>
             </div>
 
-            <p>Available transforms: <code class="ic">first</code>, <code class="ic">last</code>, <code class="ic">count</code>, <code class="ic">join(delimiter)</code>, <code class="ic">split(delimiter)</code>, <code class="ic">replace(from, to)</code>, <code class="ic">to_int</code>, <code class="ic">to_string</code>, <code class="ic">urlencode</code> (percent-encodes a value for a URL path segment).</p>
+            <p>Available transforms: <code class="ic">first</code>, <code class="ic">last</code>, <code class="ic">count</code>, <code class="ic">join(delimiter)</code>, <code class="ic">split(delimiter)</code>, <code class="ic">replace(from, to)</code>, <code class="ic">to_int</code>, <code class="ic">to_float</code>, <code class="ic">to_bool</code> (<code class="ic">true</code> / <code class="ic">false</code>, any case), <code class="ic">to_string</code>, <code class="ic">urlencode</code> (percent-encodes a value for a URL path segment).</p>
+
+            <p>Transforms work on <code class="ic">env.*</code> values and built-ins too. In a JSON body, a value that is exactly one template keeps the type its last transform gives: <code class="ic">limit: "{{ env.page_size | to_int }}"</code> sends a number, <code class="ic">debug: "{{ env.debug | to_bool }}"</code> a boolean.</p>
 
             <h2 id="environment-files">4. Environment Files</h2>
             <p><strong>tarn.env.yaml</strong> (committed to repo, non-sensitive defaults):</p>

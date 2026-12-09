@@ -678,6 +678,16 @@ password: "${ADMIN_PASSWORD}"
 
 `--env NAME` must name a `tarn.env.NAME.yaml` file or an `environments.NAME` entry in `tarn.config.yaml`; an unknown name is an error that lists the known ones (`tarn env` prints them).
 
+Env values are text. In a JSON body, a value that is exactly one template with a type transform keeps that type, for env values and built-ins as for captures:
+
+```yaml
+body:
+  limit: "{{ env.page_size | to_int }}"      # 50, a number
+  ratio: "{{ env.sample_ratio | to_float }}" # 0.25
+  debug: "{{ env.debug | to_bool }}"         # true (from "true" / "false", any case)
+  seed: "{{ $random_int(1, 100) | to_int }}" # a number; without `| to_int` it is "42", text
+```
+
 ### Captures (Chaining)
 
 Capture values from responses to use in subsequent steps. Captured values preserve their original JSON types (numbers stay numbers, booleans stay booleans).
@@ -768,10 +778,12 @@ request:
     words: "{{ capture.message | split(' ') | count }}"
     normalized: "{{ capture.message | replace(' response', '') }}"
     status_code: "{{ capture.status_text | to_int }}"
+    ratio: "{{ capture.ratio_text | to_float }}"
+    enabled: "{{ capture.enabled_text | to_bool }}"
     payload: "{{ capture.user | to_string }}"
 ```
 
-`first` and `last` expect arrays. `count` works on arrays, objects, and strings. `join(...)` joins array items after converting each item to its string form. `split(...)` and `replace(..., ...)` operate on strings. `to_int` parses integer strings, and `to_string` stringifies any captured value. `urlencode` percent-encodes a value's string form for a URL path segment (`/files/{{ capture.name | urlencode }}` sends `a/b c` as `a%2Fb%20c`); values in [`query:`](#query-parameters) are encoded without it.
+`first` and `last` expect arrays. `count` works on arrays, objects, and strings. `join(...)` joins array items after converting each item to its string form. `split(...)` and `replace(..., ...)` operate on strings. `to_int` parses integer strings, `to_float` numeric strings, `to_bool` `true` / `false` (any case), and `to_string` stringifies any captured value. Transforms work on `env.*` values and built-ins too (`{{ env.port | to_int }}`); a value that is exactly one template keeps the type its last transform gives. `urlencode` percent-encodes a value's string form for a URL path segment (`/files/{{ capture.name | urlencode }}` sends `a/b c` as `a%2Fb%20c`); values in [`query:`](#query-parameters) are encoded without it.
 
 ### Built-in Functions
 

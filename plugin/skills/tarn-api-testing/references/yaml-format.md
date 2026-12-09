@@ -337,6 +337,7 @@ All string values support template interpolation:
 - `{{ $random_int(min, max) }}` — random integer
 - Faker (EN): `{{ $email }}`, `{{ $first_name }}`, `{{ $last_name }}`, `{{ $name }}`, `{{ $username }}`, `{{ $phone }}`, `{{ $word }}`, `{{ $words(n) }}`, `{{ $sentence }}`, `{{ $slug }}`, `{{ $alpha(n) }}`, `{{ $alnum(n) }}`, `{{ $choice(a, b, ...) }}`, `{{ $bool }}`, `{{ $ipv4 }}`, `{{ $ipv6 }}`
 - Seed for reproducible runs: `TARN_FAKER_SEED=<u64>` (env wins) or `tarn.config.yaml: faker.seed: <u64>`. Wall-clock values stay real-time.
+- Transforms after `|` work on captures, `env.*` and built-ins: `first`, `last`, `count`, `join(d)`, `split(d)`, `replace(a, b)`, `to_int`, `to_float`, `to_bool`, `to_string`, `urlencode`. A JSON value that is exactly one template keeps the result's type: `limit: "{{ env.page_size | to_int }}"` sends a number.
 - `{{ '{{' }}` — a literal `{{` (a quoted string inside `{{ }}` is that text): `"Hello {{ '{{' }} user.name }}!"` is `Hello {{ user.name }}!`. A captured value or env var containing `{{ … }}` is used as it is, never interpolated again.
 
 ## Schema Validation

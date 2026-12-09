@@ -11561,3 +11561,51 @@ steps:
     assert_eq!(steps[0]["status"], json!("PASSED"), "{stdout}");
     assert_eq!(steps[1]["status"], json!("PASSED"), "{stdout}");
 }
+
+#[test]
+fn env_values_and_builtins_with_a_type_transform_go_out_typed() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("typed.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: typed
+steps:
+  - name: send typed values
+    request:
+      method: POST
+      url: "{url}/typed"
+      body:
+        limit: "{{{{ env.limit | to_int }}}}"
+        debug: "{{{{ env.debug | to_bool }}}}"
+        ratio: "{{{{ env.ratio | to_float }}}}"
+        seed: "{{{{ $random_int(4, 4) | to_int }}}}"
+        label: "{{{{ env.limit }}}}"
+    assert:
+      status: 200
+      body:
+        "$.text": '{{"debug":true,"label":"10","limit":10,"ratio":0.25,"seed":4}}'
+"#,
+            url = server.url()
+        ),
+    )
+    .unwrap();
+    let output = tarn()
+        .args([
+            "run",
+            &path.display().to_string(),
+            "--var",
+            "limit=10",
+            "--var",
+            "debug=true",
+            "--var",
+            "ratio=0.25",
+            "--no-last-run-json",
+        ])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+}
