@@ -1092,7 +1092,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--no-progress` | Disable streaming progress output; print the final report in one batch |
 | `--ndjson` | Stream machine-readable NDJSON events to stdout (for editor integrations, MCP, structured CI) |
 | `--dry-run` | Print each interpolated request (method, URL, headers, body; secrets redacted) without sending anything. `delay:` and polling are skipped, `{{ capture.* }}` stays as a placeholder (captures need real responses), and a missing env key still fails the step. |
-| `-w, --watch` | Re-run on file changes |
+| `-w, --watch` | Re-run on file changes: a changed test file, or a file it reads (`include:`, `body_file:`, multipart uploads), reruns that file; a new test file runs; `tarn.env*.yaml` or `tarn.config.yaml` reruns everything |
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
 | `-j, --jobs <N>` | Number of parallel workers (default: CPU count); implies `--parallel` |
 | `--no-parallel-warning` | Suppress the `--parallel` isolation warning (use in CI after the suite is audited) |
