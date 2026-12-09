@@ -22,4 +22,4 @@ Every `.tarn.yaml` under `examples/` and every `tarn init` template in `tarn/ini
 cargo test -p tarn --test conformance_test
 ```
 
-The suite is also executed in CI as a dedicated compatibility/conformance job and backs the public compatibility badge shown in the repository surface.
+CI runs the suite in its own workflow, `.github/workflows/conformance.yml`, on every push and pull request to `main`; its status is the README's conformance badge, and a release tag cannot ship unless it passes.

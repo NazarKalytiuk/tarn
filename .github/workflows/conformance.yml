@@ -1,0 +1,38 @@
+name: Conformance
+
+# Its own workflow so the README "conformance" badge reports this suite
+# alone, not the whole CI matrix.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # release.yml calls this workflow so a tag can only ship from a commit
+  # that passes the public conformance suite.
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conformance-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  conformance:
+    name: Conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/rust-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: conformance
+
+      - name: Run public conformance suite
+        run: cargo test -p tarn --test conformance_test

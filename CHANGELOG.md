@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The release job's "already published" check and two `scripts/ci/smoke.sh` checks piped output into `grep -q` under `pipefail`: when `grep` exited at the first match the writer could die of `SIGPIPE` and fail the pipeline, so a match read as a miss. They read a here-string now.
 - The files `tarn init` writes are in `tarn fmt` form, so `tarn fmt --check` in a new project's CI passes from the start.
 - `redaction.captures` now masks the captured value in a test's `captures` map of the JSON report (and in verbose compact output); before, only requests, responses and assertions were masked, so a redacted token was printed in full there.
 - `tarn-lsp` ran `tarn.runFile` / `runTest` / `runStep` / `runLastFailures` on its message loop, so hover, completion and diagnostics stopped for as long as a run waited on the network, and it ran the file on disk rather than the open buffer. Runs now go on a thread of their own and use the buffer, unsaved edits included. `docs/commands.json` no longer lists these, `tarn.diffLastPassing` and `tarn.getCaptureState` as stubs.
@@ -105,6 +106,7 @@
 
 ### Changed
 
+- The conformance suite runs in its own workflow, `.github/workflows/conformance.yml`, so the README's conformance badge shows that suite rather than the whole CI matrix; a release tag still has to pass it.
 - `tarn fmt` (and Format Document in `tarn-lsp` and VS Code) writes the style Tarn's docs and examples use instead of `serde_yaml`'s raw dump: strings unquoted unless YAML needs quotes, with templates and JSONPath always double-quoted (never single-quoted), list items indented under their key, short lists and short JSONPath assertions inline, literal blocks for multi-line strings, and blank lines between sections, tests and steps. Already formatted files are reformatted once. The examples are now in that style and CI checks them with `tarn fmt --check`.
 - Repository hygiene: the root `tests/health.tarn.yaml`, `tarn.config.yaml` and `tarn.env.yaml`, a leftover project nothing ran, are removed (run the examples instead, see `examples/README.md`). `CLAUDE.md`'s commands use `cargo run -p tarn --` (a bare `cargo run` cannot pick among the workspace's four binaries) and its crate table no longer names `handlebars`. `docs/TARN_PRODUCT_STRATEGY.md` lists what has shipped since April: the agent report, the run archive commands, `tarn-lsp`, `lint` / `scaffold` / `impact`, `command:` steps and Tarn Studio.
 - Editor setup for `tarn-lsp` that keeps YAML highlighting: Neovim gives `.tarn.yaml` buffers the compound filetype `yaml.tarn` (a plain `tarn` filetype attached the server but lost YAML syntax and tree-sitter highlighting), and the deprecated `require("lspconfig")` recipe is gone. Helix and Emacs, named as supported, now have configurations: a Helix `tarn` language on the YAML grammar with `; inherits: yaml` queries, and an Emacs `tarn-mode` derived from `yaml-ts-mode` for `eglot`. The issue templates drop a link to a file that no longer exists, point to the docs and troubleshooting guide, add a Question form, and list the editor integrations and Studio as bug areas.

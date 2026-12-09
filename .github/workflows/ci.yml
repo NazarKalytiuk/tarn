@@ -99,21 +99,6 @@ jobs:
         if: ${{ !matrix.run_smoke }}
         run: cargo run --quiet --release -p tarn -- --version
 
-  conformance:
-    name: Conformance
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: ./.github/actions/rust-toolchain
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: conformance
-
-      - name: Run public conformance suite
-        run: cargo test -p tarn --test conformance_test
-
   versions:
     name: Version alignment
     runs-on: ubuntu-latest

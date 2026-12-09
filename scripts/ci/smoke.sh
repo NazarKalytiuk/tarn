@@ -92,7 +92,7 @@ if [[ "${ASSERTION_EXIT}" -ne 1 ]]; then
   exit 1
 fi
 
-echo "${ASSERTION_OUTPUT}" | grep -q '"failure_category": "assertion_failed"'
+grep -q '"failure_category": "assertion_failed"' <<<"${ASSERTION_OUTPUT}"
 
 set +e
 RUNTIME_OUTPUT="$("${ROOT_DIR}/target/release/tarn" run --format json --var base_url=http://127.0.0.1:1 "${PROJECT_DIR}/tests/health.tarn.yaml" 2>&1)"
@@ -105,4 +105,4 @@ if [[ "${RUNTIME_EXIT}" -ne 3 ]]; then
   exit 1
 fi
 
-echo "${RUNTIME_OUTPUT}" | grep -q '"failure_category": "connection_error"'
+grep -q '"failure_category": "connection_error"' <<<"${RUNTIME_OUTPUT}"
