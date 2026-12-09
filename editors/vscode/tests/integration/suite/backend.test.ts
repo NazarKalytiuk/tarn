@@ -1,5 +1,6 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
+import * as path from "path";
 
 const EXTENSION_ID = "nazarkalytiuk.tarn-vscode";
 
@@ -43,7 +44,7 @@ interface RunOptions {
 }
 
 interface RunOutcome {
-  report: unknown;
+  report: { files: { file: string }[] } | undefined;
   exitCode: number | null;
   stdout: string;
   stderr: string;
@@ -108,6 +109,29 @@ describe("Backend: --ndjson + --select", () => {
       assert.ok(names.includes("test_finished"), `missing test_finished: ${names.join(",")}`);
       assert.ok(names.includes("file_finished"), `missing file_finished: ${names.join(",")}`);
       assert.strictEqual(names[names.length - 1], "done", "done must be last");
+    } finally {
+      cts.dispose();
+    }
+  });
+
+  it("runs several files in one invocation (Run All)", async function () {
+    this.timeout(30000);
+    const cwd = workspaceRoot();
+    const files = [fixtureFile, "tests/health.tarn.yaml"];
+    const cts = new vscode.CancellationTokenSource();
+    try {
+      const outcome = await api.testing.backend.run({
+        files,
+        cwd,
+        dryRun: true,
+        token: cts.token,
+      });
+      assert.strictEqual(outcome.cancelled, false);
+      assert.ok(outcome.report, `expected a report; stderr: ${outcome.stderr}`);
+      const reported = outcome.report!.files.map((f) =>
+        path.relative(cwd, path.resolve(cwd, f.file)),
+      );
+      assert.deepStrictEqual(reported.sort(), [...files].sort());
     } finally {
       cts.dispose();
     }
