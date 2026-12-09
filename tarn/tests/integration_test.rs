@@ -10096,3 +10096,133 @@ fn quiet_prints_only_failures_and_the_summary() {
     // The run is still recorded.
     assert!(dir.path().join(".tarn/last-run.json").is_file());
 }
+
+fn init_in(dir: &TempDir, args: &[&str]) -> std::process::Output {
+    tarn()
+        .arg("init")
+        .args(args)
+        .current_dir(dir.path())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn init_with_a_base_url_passes_its_first_run() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    // The trailing slash is dropped so `{{ env.base_url }}/health` works.
+    let url = format!("{}/", server.base_url());
+
+    let out = init_in(&dir, &["--base-url", &url]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains(&format!(
+            "expects GET {}/health to answer 200",
+            server.base_url()
+        )),
+        "{stdout}"
+    );
+    for path in [
+        "tests/health.tarn.yaml",
+        "examples/auth-flow.tarn.yaml",
+        "examples/polling-job.tarn.yaml",
+        "examples/multipart-upload.tarn.yaml",
+        "examples/multi-user-session.tarn.yaml",
+        "fixtures/upload-demo.txt",
+        "tarn.config.yaml",
+    ] {
+        assert!(dir.path().join(path).is_file(), "{path}");
+    }
+    let env = std::fs::read_to_string(dir.path().join("tarn.env.yaml")).unwrap();
+    assert!(
+        env.starts_with(&format!("base_url: {}\n", server.base_url())),
+        "{env}"
+    );
+
+    let run = tarn()
+        .args(["run"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
+
+#[test]
+fn init_defaults_to_localhost_and_keeps_existing_files() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("tarn.env.yaml"), "base_url: mine\n").unwrap();
+
+    let out = init_in(&dir, &[]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("skip tarn.env.yaml (already exists)"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("expects GET http://localhost:3000/health"),
+        "{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("tarn.env.yaml")).unwrap(),
+        "base_url: mine\n"
+    );
+
+    let fresh = TempDir::new().unwrap();
+    init_in(&fresh, &[]);
+    let env = std::fs::read_to_string(fresh.path().join("tarn.env.yaml")).unwrap();
+    assert!(
+        env.starts_with("base_url: http://localhost:3000\n"),
+        "{env}"
+    );
+}
+
+#[test]
+fn init_demo_writes_a_valid_test_of_the_public_demo_api() {
+    let dir = TempDir::new().unwrap();
+    let out = init_in(&dir, &["--demo"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(dir.path().join("tests/demo.tarn.yaml").is_file());
+    assert!(!dir.path().join("tests/health.tarn.yaml").exists());
+    let env = std::fs::read_to_string(dir.path().join("tarn.env.yaml")).unwrap();
+    assert!(
+        env.starts_with("base_url: https://jsonplaceholder.typicode.com\n"),
+        "{env}"
+    );
+
+    let validate = tarn()
+        .args(["validate"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(
+        validate.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&validate.stdout)
+    );
+}
+
+#[test]
+fn init_rejects_a_bad_base_url_and_demo_with_a_base_url() {
+    for args in [
+        &["--base-url", "ftp://example.com"][..],
+        &["--base-url", "localhost:3000"][..],
+        &["--base-url", "not a url"][..],
+        &["--demo", "--base-url", "http://x"][..],
+    ] {
+        let dir = TempDir::new().unwrap();
+        let out = init_in(&dir, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+            "{args:?} wrote files"
+        );
+    }
+}
