@@ -41,13 +41,17 @@ runs:
   steps:
     - name: Install Tarn
       shell: bash
-      run: ${{ github.action_path }}/action-install.sh
+      # Quoted from the environment: on Windows the path is D:\a\..., and
+      # bash would eat its backslashes if it were pasted into the script.
+      run: bash "$GITHUB_ACTION_PATH/action-install.sh"
       env:
         TARN_VERSION: ${{ inputs.version }}
 
     - name: Run Tarn tests
       shell: bash
-      run: ${{ github.action_path }}/action-run.sh
+      # Quoted from the environment: on Windows the path is D:\a\..., and
+      # bash would eat its backslashes if it were pasted into the script.
+      run: bash "$GITHUB_ACTION_PATH/action-run.sh"
       env:
         TARN_PATH: ${{ inputs.path }}
         TARN_ENV: ${{ inputs.env }}

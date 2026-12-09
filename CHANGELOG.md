@@ -5,6 +5,7 @@
 ### Fixed
 
 - Dependencies updated past the RustSEC advisories `cargo audit` reports, among them rustls, rustls-webpki, webpki-roots, h2, quinn-proto, url and serde_json; `zip` (used by `tarn update` on Windows) goes from 2 to 9.
+- `tarn` on GitHub Actions Windows runners: the action pasted its own path (`D:\a\...`) into a bash script, which ate the backslashes, so the install step failed with exit code 127.
 - The Zed extension downloaded `tarn-lsp` from the newest release created, which after a Tarn Studio release is a Studio release without `tarn-<os>-<arch>` assets; the server then failed to start. It now follows `releases/latest`, which Studio releases do not take.
 - The release job's "already published" check and two `scripts/ci/smoke.sh` checks piped output into `grep -q` under `pipefail`: when `grep` exited at the first match the writer could die of `SIGPIPE` and fail the pipeline, so a match read as a miss. They read a here-string now.
 - The files `tarn init` writes are in `tarn fmt` form, so `tarn fmt --check` in a new project's CI passes from the start.
