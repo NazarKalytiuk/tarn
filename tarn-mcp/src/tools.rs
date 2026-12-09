@@ -2637,10 +2637,13 @@ mod tests {
         let cwd = tmp.path().to_string_lossy();
         let validated = tarn_validate(&json!({ "cwd": cwd })).unwrap();
         assert_eq!(validated["valid"], json!(true));
-        assert!(validated["files"][0]["file"]
-            .as_str()
-            .unwrap()
-            .ends_with("api/tests/a.tarn.yaml"));
+        // Compared by path components: on Windows the walked part of the
+        // path uses `\`, as reports do everywhere.
+        let file = validated["files"][0]["file"].as_str().unwrap();
+        assert!(
+            std::path::Path::new(file).ends_with("api/tests/a.tarn.yaml"),
+            "{file}"
+        );
         let listed = tarn_list(&json!({ "cwd": cwd })).unwrap();
         assert!(listed.to_string().contains("a.tarn.yaml"), "{listed}");
     }
