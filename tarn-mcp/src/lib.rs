@@ -9,4 +9,5 @@
 //! these modules to stdin/stdout.
 
 pub mod protocol;
+pub mod server;
 pub mod tools;
