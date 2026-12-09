@@ -11,14 +11,17 @@ This extension brings Tarn into [Zed](https://zed.dev):
 
 ## Install
 
-From Zed: open the Extensions panel (`cmd+shift+x` / `ctrl+shift+x`), search for `Tarn`, click Install.
+The extension is not in Zed's extension registry yet. Install it from a checkout of [the Tarn repository](https://github.com/NazarKalytiuk/tarn):
+
+1. Install Rust with `rustup` (Zed builds the extension to WebAssembly).
+2. In Zed: `cmd+shift+p` → `zed: install dev extension` → pick the `editors/zed/` directory.
 
 The extension will auto-download the matching `tarn-lsp` binary from the [Tarn GitHub releases](https://github.com/NazarKalytiuk/tarn/releases) on first activation. No manual install required.
 
 If you prefer to manage the binary yourself:
 
 ```sh
-cargo install tarn-lsp
+cargo install tarn-lsp --locked
 ```
 
 The extension uses this order to locate the server:
@@ -54,20 +57,17 @@ Put overrides in your Zed `settings.json`:
       "binary": {
         "path": "/usr/local/bin/tarn-lsp",
         "arguments": []
-      },
-      "settings": {
-        "trace": { "server": "off" }
       }
     }
   }
 }
 ```
 
-Anything inside `settings` is forwarded to `tarn-lsp` as `workspace/configuration` under the `tarn` namespace.
+`tarn-lsp` has no settings of its own: project behaviour comes from `tarn.config.yaml`, as for the CLI.
 
 ## Contributing
 
-Source lives at [github.com/NazarKalytiuk/tarn/tree/main/editors/zed](https://github.com/NazarKalytiuk/tarn/tree/main/editors/zed). The public release repo is mirrored to [github.com/NazarKalytiuk/zed-tarn](https://github.com/NazarKalytiuk/zed-tarn) and submitted to the [zed-industries/extensions](https://github.com/zed-industries/extensions) registry.
+Source lives at [github.com/NazarKalytiuk/tarn/tree/main/editors/zed](https://github.com/NazarKalytiuk/tarn/tree/main/editors/zed). Publishing goes through a mirror repository, `NazarKalytiuk/zed-tarn`, and a pull request to the [zed-industries/extensions](https://github.com/zed-industries/extensions) registry (see the release flow below); neither has happened yet.
 
 ### Local dev
 
@@ -91,9 +91,9 @@ The tag triggers `.github/workflows/zed-mirror-release.yml`, which:
 
 1. Verifies the tag matches both manifest versions.
 2. Builds the WASM as a sanity check.
-3. Mirrors the `editors/zed/` tree to [`NazarKalytiuk/zed-tarn`](https://github.com/NazarKalytiuk/zed-tarn) with a plain `vX.Y.Z` tag.
+3. Mirrors the `editors/zed/` tree to `NazarKalytiuk/zed-tarn` with a plain `vX.Y.Z` tag.
 
-The mirror requires a `ZED_TARN_DEPLOY_TOKEN` secret (a PAT with `contents: write` on the mirror repo).
+The mirror repository must exist and the workflow needs a `ZED_TARN_DEPLOY_TOKEN` secret (a PAT with `contents: write` on it).
 
 After the mirror runs, submit to the registry:
 

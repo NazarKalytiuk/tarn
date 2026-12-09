@@ -78,7 +78,7 @@ This index lists the canonical repository markdown after the roadmap cleanup.
 - `editors/zed/README.md`
   - Zed extension: grammar, snippets, runnable tasks, and `tarn-lsp` adapter
   - auto-downloads `tarn-lsp` from GitHub releases on first activation
-  - published via the [zed-industries/extensions](https://github.com/zed-industries/extensions) registry (source mirrored to `NazarKalytiuk/zed-tarn`)
+  - installed as a Zed dev extension from `editors/zed/`; not in Zed's registry yet
 
 ### Workflow and Operations
 
