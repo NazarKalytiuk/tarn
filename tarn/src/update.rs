@@ -253,7 +253,10 @@ pub fn extract_binaries(
             let mut entry = zip
                 .by_index(i)
                 .map_err(|e| format!("Archive entry error: {}", e))?;
-            let Some(name) = file_name_of(entry.name()) else {
+            let entry_name = entry
+                .name()
+                .map_err(|e| format!("Archive entry error: {}", e))?;
+            let Some(name) = file_name_of(&entry_name) else {
                 continue;
             };
             if wanted.contains(&name) {
