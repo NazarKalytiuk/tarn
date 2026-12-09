@@ -49,6 +49,10 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 
+### Changed
+
+- **`tarn run -h` fits on a screen.** Flags are grouped (Selection, Environment, Output, Execution, Transport and TLS, Artifacts) and `-h` shows one short line per flag; `--help` keeps the details. Internal ticket numbers are gone from the help and from the MCP tool descriptions.
+
 ## 0.14.1 — Resolve templates in `multipart` fields (NAZ-470)
 
 `multipart` field values now go through the same template resolution as every other request part. Previously a multipart field shipped its raw text, so `value: "{{ capture.mfg_id }}"` sent the literal string `{{ capture.mfg_id }}` to the server while the identical placeholder inside a JSON `body` resolved correctly.

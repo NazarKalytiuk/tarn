@@ -43,29 +43,29 @@ enum Commands {
         #[arg(long, default_value = "human")]
         format: String,
 
-        /// Include normally-ignored directories during discovery (see `run --no-default-excludes`).
+        /// Also search directories that are skipped by default (see `run --help`)
         #[arg(long = "no-default-excludes")]
         no_default_excludes: bool,
 
-        /// Environment to check `{{ env.* }}` references against, as
-        /// for `run` (loads tarn.env.{name}.yaml)
+        /// Check `{{ env.* }}` references against this environment
+        ///
+        /// As for `run`: loads tarn.env.{name}.yaml.
         #[arg(long = "env")]
         env_name: Option<String>,
 
-        /// Variables to check `{{ env.* }}` references against, as for
-        /// `run` (key=value)
+        /// Set a variable for the `{{ env.* }}` check, as for `run` (repeatable)
         #[arg(long = "var", value_name = "KEY=VALUE")]
         vars: Vec<String>,
     },
 
-    /// Lint test files for reliability smells and correctness errors (NAZ-406).
+    /// Lint test files for reliability smells and correctness errors
     ///
     /// Separate from `tarn validate`: validate answers "does this parse
     /// and match the schema?"; lint answers "is this a test that won't
     /// fall over next month?". Catches things like positional captures
     /// on shared list endpoints (TL001), polling with weak stop
     /// conditions (TL003), and mutations without a status assertion
-    /// (TL004). See `tarn/src/lint/` for the full rule set.
+    /// (TL004).
     ///
     /// Exit codes: 0 when no findings reach the severity threshold,
     /// 1 when findings exist at or above the threshold, 2 on I/O or
@@ -84,12 +84,13 @@ enum Commands {
         #[arg(long, default_value = "warning")]
         severity: String,
 
-        /// Suppress TL008 (hard-coded absolute URLs). Useful when tests
-        /// deliberately hit third-party services by absolute URL.
+        /// Do not report hard-coded absolute URLs (TL008)
+        ///
+        /// For tests that call third-party services on purpose.
         #[arg(long = "lint-allow-absolute-urls")]
         lint_allow_absolute_urls: bool,
 
-        /// Include normally-ignored directories during discovery (see `run --no-default-excludes`).
+        /// Also search directories that are skipped by default (see `run --help`)
         #[arg(long = "no-default-excludes")]
         no_default_excludes: bool,
     },
@@ -125,7 +126,7 @@ enum Commands {
         #[arg(long, default_value = "human")]
         format: String,
 
-        /// Include normally-ignored directories during discovery (see `run --no-default-excludes`).
+        /// Also search directories that are skipped by default (see `run --help`)
         #[arg(long = "no-default-excludes")]
         no_default_excludes: bool,
     },
@@ -172,17 +173,15 @@ enum Commands {
         shell: Shell,
     },
 
-    /// Re-render a prior JSON report in the LLM-friendly format.
-    /// Accepts a file path or `-` to read from stdin. Primarily for
-    /// `tarn run --format json > run.json && tarn summary run.json`
-    /// workflows where a large report is streamed once and summarized
-    /// lazily on demand.
+    /// Re-render a prior JSON report in the LLM-friendly format
+    ///
+    /// For `tarn run --format json > run.json && tarn summary run.json`:
+    /// a large report is written once and summarized on demand.
     Summary {
-        /// Path to a prior JSON report produced by `tarn run --format json`
-        /// (or `.tarn/last-run.json`). Use `-` to read from stdin.
+        /// A JSON report (`tarn run --format json`, `.tarn/last-run.json`), or `-` for stdin
         path: String,
 
-        /// Output format (compact or llm). Defaults to llm.
+        /// Output format: compact or llm
         #[arg(long, default_value = "llm")]
         format: String,
     },
@@ -194,8 +193,9 @@ enum Commands {
     /// `--run <run_id>` reads the per-run archive under
     /// `.tarn/runs/<run_id>/failures.json`.
     Failures {
-        /// Run id whose archive should be loaded (see `.tarn/runs/`).
-        /// Without this flag the workspace-level latest-run pointer is used.
+        /// Run id to read (default: the latest run)
+        ///
+        /// Runs are archived under `.tarn/runs/`.
         #[arg(long)]
         run: Option<String>,
 
@@ -212,7 +212,7 @@ enum Commands {
         no_color: bool,
     },
 
-    /// Rerun the failing subset of a prior run (NAZ-403).
+    /// Rerun the failing subset of a prior run
     ///
     /// Reads `failures.json` from a previous `tarn run` and executes only
     /// the `(file, test)` pairs that failed. Setup/teardown failures
@@ -225,14 +225,11 @@ enum Commands {
     /// `last-run.json` pointer). Source provenance is stamped onto the
     /// new report via `rerun_source` so automation can chain reruns.
     ///
-    /// Source lookup is anchored at the current workspace root. If you
-    /// `cd`-ed away from the project that produced the archive, pass the
-    /// project root via the shell (`cd <dir>` or `tarn -C <dir>` once
-    /// that flag exists) before invoking `tarn rerun`; the command does
-    /// not chase `state.json.working_directory` from the source run.
+    /// The source run is looked up in the current project: run
+    /// `tarn rerun` from the project that produced it.
     Rerun(RerunArgs),
 
-    /// Inspect a prior run's report at run, file, test, or step level (NAZ-405).
+    /// Inspect a prior run's report at run, file, test, or step level
     ///
     /// Loads `<workspace>/.tarn/runs/<run_id>/report.json`. `run_id`
     /// supports the aliases `last` / `latest` / `@latest` (most recent
@@ -249,28 +246,28 @@ enum Commands {
         /// Run id (or alias: `last`, `latest`, `@latest`, `prev`).
         run_id: String,
 
-        /// Optional drill-down target: `FILE`, `FILE::TEST`, or
-        /// `FILE::TEST::STEP`. Omit for a run-level summary.
+        /// `FILE`, `FILE::TEST` or `FILE::TEST::STEP` to drill into (default: the whole run)
         target: Option<String>,
 
         /// Output format: `human` (default) or `json`.
         #[arg(long, default_value = "human")]
         format: String,
 
-        /// Filter the run-level list to failed files/tests that carry
-        /// a failure in this category (e.g. `assertion_failed`).
-        /// Ignored on file / test / step targets.
+        /// Show only failures of this category, e.g. `assertion_failed`
+        ///
+        /// Applies to the run-level list; ignored for a file, test or
+        /// step target.
         #[arg(long = "filter-category", value_name = "CATEGORY")]
         filter_category: Option<String>,
 
-        /// Exit 1 when the inspected entity (run / file / test / step)
-        /// is failing. Disabled by default so `tarn inspect` stays
-        /// idempotent on success/failure alike.
+        /// Exit 1 when the inspected run, file, test or step failed
+        ///
+        /// Off by default: `tarn inspect` exits 0 whatever it shows.
         #[arg(long = "fail-on-failure")]
         fail_on_failure: bool,
     },
 
-    /// Concise re-render of a prior run's persisted artifacts (NAZ-404).
+    /// Concise re-render of a prior run's persisted artifacts
     ///
     /// Loads `summary.json` + `failures.json` from `.tarn/` (or from
     /// `.tarn/runs/<run_id>/` when `--run` is given) and prints a
@@ -284,9 +281,7 @@ enum Commands {
     /// loaded artifact has failures, 2 on missing / malformed
     /// artifacts or an unknown `--run <id>`.
     Report {
-        /// Run id (or alias: `last`, `latest`, `@latest`, `prev`).
-        /// Without this flag the workspace-level pointer at
-        /// `.tarn/summary.json` + `.tarn/failures.json` is read.
+        /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
         #[arg(long)]
         run: Option<String>,
 
@@ -300,7 +295,7 @@ enum Commands {
         no_color: bool,
     },
 
-    /// Compare two runs' summary + failure sets (NAZ-405).
+    /// Compare two runs' summary + failure sets
     ///
     /// Loads `summary.json` + `failures.json` for both `run_a` and
     /// `run_b`. Aliases `last` / `prev` are supported. Emits a totals
@@ -336,7 +331,7 @@ enum Commands {
         filter_category: Option<String>,
     },
 
-    /// Pack a minimum remediation bundle for agents (NAZ-414).
+    /// Pack a minimum remediation bundle for agents
     ///
     /// Reads the persisted `summary.json` + `failures.json` (and the
     /// full `report.json` when present) for the targeted run and emits
@@ -360,15 +355,14 @@ enum Commands {
     /// Exit codes: 0 on success, 2 on unknown run id / missing
     /// artifacts / parse error.
     PackContext {
-        /// Pack only failing entries. Defaults to true when no other
-        /// filter is set; pass `--failed=false` to include every
-        /// failure regardless of the narrow selection.
+        /// Pack only failing entries (on by default)
+        ///
+        /// Pass `--failed=false` to include every failure regardless of
+        /// the narrow selection.
         #[arg(long, default_value_t = true)]
         failed: bool,
 
-        /// Run id (or alias: `last`, `latest`, `@latest`, `prev`).
-        /// Without this flag the workspace-level pointers under
-        /// `.tarn/` are used.
+        /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
         #[arg(long)]
         run: Option<String>,
 
@@ -384,14 +378,15 @@ enum Commands {
         #[arg(long, default_value = "json")]
         format: String,
 
-        /// Upper bound on the serialized output length, in characters.
-        /// When exceeded, lower-priority sections are trimmed first
-        /// and a truncation note is appended.
+        /// Maximum output length, in characters
+        ///
+        /// Past it, lower-priority sections are trimmed first and a
+        /// truncation note is appended.
         #[arg(long = "max-chars", default_value_t = tarn::report::pack_context::DEFAULT_MAX_CHARS)]
         max_chars: usize,
     },
 
-    /// Map a change to the Tarn targets it most likely affects (NAZ-410).
+    /// Map a change to the Tarn targets it most likely affects
     ///
     /// Answers "what should I run next?" without executing any tests.
     /// Accepts four input flavors: `--diff` (reads `git diff --name-only
@@ -404,7 +399,7 @@ enum Commands {
     /// git errors.
     Impact(ImpactArgs),
 
-    /// Scaffold a minimal `.tarn.yaml` skeleton (NAZ-411).
+    /// Scaffold a minimal `.tarn.yaml` skeleton
     ///
     /// Generates a valid-but-intentionally-incomplete test file from
     /// one of four inputs: an OpenAPI operation id, a raw `curl`
@@ -530,161 +525,184 @@ fn main() {
 /// Flags shared by `tarn run` and `tarn rerun`.
 #[derive(clap::Args, Debug, Clone)]
 struct RunFlags {
-    /// Output format target(s): human, json, junit, tap, html, curl, curl-all, compact, llm, or FORMAT=PATH.
-    /// When omitted, tarn picks `human` on a TTY and `llm` when stdout is piped (so an LLM never sees boxed headers by default).
-    #[arg(long, value_delimiter = ',')]
-    format: Vec<String>,
-
-    /// JSON report mode: verbose (default) or compact
-    #[arg(long = "json-mode", default_value = "verbose")]
-    json_mode: String,
-
-    /// Filter by tag (comma-separated, AND logic)
-    #[arg(long)]
+    /// Run only tests with these tags (comma-separated, all must match)
+    #[arg(long, help_heading = "Selection")]
     tag: Option<String>,
 
-    /// Select a single file, test, or step (repeatable).
-    /// Form: FILE[::TEST[::STEP]]. STEP may be a name or a 0-based index.
-    /// Multiple --select flags union; combined with --tag they AND.
-    #[arg(long = "select", value_name = "FILE[::TEST[::STEP]]")]
+    /// Run one file, test or step: FILE[::TEST[::STEP]] (repeatable)
+    ///
+    /// STEP may be a name or a 0-based index. Several `--select` flags
+    /// add up; together with `--tag` both must match.
+    #[arg(
+        long = "select",
+        value_name = "FILE[::TEST[::STEP]]",
+        help_heading = "Selection"
+    )]
     select: Vec<String>,
 
-    /// Restrict the run to a single named test. Ergonomic shorthand for
-    /// `--select FILE::TEST`; internally composed against every file in
-    /// the discovery set. Combine with `--step-filter` to narrow further.
-    #[arg(long = "test-filter", value_name = "NAME")]
+    /// Run one named test from every file
+    ///
+    /// Shorthand for `--select FILE::TEST` across the discovered files.
+    /// Combine with `--step-filter` to narrow further.
+    #[arg(long = "test-filter", value_name = "NAME", help_heading = "Selection")]
     test_filter: Option<String>,
 
-    /// Restrict the run to a single step within the `--test-filter` test.
-    /// Accepts a 0-based numeric index or an exact step name. When used
-    /// without `--test-filter` it applies to the flat-steps form of the
-    /// file. Internally composes into the selector grammar.
-    #[arg(long = "step-filter", value_name = "INDEX|NAME")]
+    /// Run one step of the `--test-filter` test
+    ///
+    /// A 0-based index or an exact step name. Without `--test-filter`
+    /// it applies to the file's flat `steps:`.
+    #[arg(
+        long = "step-filter",
+        value_name = "INDEX|NAME",
+        help_heading = "Selection"
+    )]
     step_filter: Option<String>,
 
-    /// Exit 0 when `--tag` / `--select` / `--test-filter` / `--step-filter`
-    /// match no test. By default such a run fails with exit code 2, so a
-    /// typo in a filter cannot turn CI green by running nothing.
-    #[arg(long = "pass-with-no-tests")]
+    /// Exit 0 when the filters match no test
+    ///
+    /// By default a run whose `--tag` / `--select` / `--test-filter` /
+    /// `--step-filter` match nothing exits 2, so a typo in a filter
+    /// cannot turn CI green by running nothing.
+    #[arg(long = "pass-with-no-tests", help_heading = "Selection")]
     pass_with_no_tests: bool,
 
-    /// Override environment variables (key=value)
-    #[arg(long = "var", value_name = "KEY=VALUE")]
-    vars: Vec<String>,
-
     /// Environment name (loads tarn.env.{name}.yaml)
-    #[arg(long = "env")]
+    #[arg(long = "env", help_heading = "Environment")]
     env_name: Option<String>,
 
-    /// Print full request/response for every step
-    #[arg(short, long)]
+    /// Set an environment variable, overriding every file (repeatable)
+    #[arg(long = "var", value_name = "KEY=VALUE", help_heading = "Environment")]
+    vars: Vec<String>,
+
+    /// Output format(s): human, json, junit, tap, html, curl, curl-all, compact, llm, or FORMAT=PATH
+    ///
+    /// When omitted, tarn picks `human` on a terminal and `llm` when
+    /// stdout is piped, so an LLM never sees boxed headers by default.
+    #[arg(long, value_delimiter = ',', help_heading = "Output")]
+    format: Vec<String>,
+
+    /// JSON report mode: verbose or compact
+    #[arg(long = "json-mode", default_value = "verbose", help_heading = "Output")]
+    json_mode: String,
+
+    /// Print the full request and response of every step
+    #[arg(short, long, help_heading = "Output")]
     verbose: bool,
 
-    /// Include response body, response headers, and captures in the
-    /// report for every step (not just failed ones). Works with
-    /// `json`, `html`, `compact`, and `llm` formats. Use
-    /// `--max-body` to cap body size.
-    #[arg(long = "verbose-responses")]
+    /// Put responses and captures of passing steps in the report too
+    ///
+    /// Normally only failed steps carry their response. Works with the
+    /// `json`, `html`, `compact` and `llm` formats; `--max-body` caps
+    /// the body size.
+    #[arg(long = "verbose-responses", help_heading = "Output")]
     verbose_responses: bool,
 
-    /// Maximum response body size (bytes) embedded in the report
-    /// when `--verbose-responses` or a per-step `debug: true`
-    /// causes the body to be recorded. Larger bodies are truncated
-    /// with a `"...<truncated: N bytes>"` marker.
-    #[arg(long = "max-body", value_name = "BYTES", default_value_t = tarn::runner::DEFAULT_MAX_BODY_BYTES)]
+    /// Largest response body, in bytes, kept in the report
+    ///
+    /// Applies when `--verbose-responses` or a step's `debug: true`
+    /// records the body. Longer bodies are cut with a
+    /// `"...<truncated: N bytes>"` marker.
+    #[arg(long = "max-body", value_name = "BYTES", default_value_t = tarn::runner::DEFAULT_MAX_BODY_BYTES, help_heading = "Output")]
     max_body: usize,
 
-    /// Show only failed tests and steps in the output.
-    /// `--only-fails` is accepted as an alias.
-    #[arg(long = "only-failed", alias = "only-fails")]
+    /// Show only failed tests and steps (alias: --only-fails)
+    #[arg(long = "only-failed", alias = "only-fails", help_heading = "Output")]
     only_failed: bool,
 
-    /// Disable streaming progress output (print the final report in one batch)
-    #[arg(long = "no-progress")]
+    /// Print the report at the end instead of streaming progress
+    #[arg(long = "no-progress", help_heading = "Output")]
     no_progress: bool,
 
-    /// Stream NDJSON events to stdout for machine-readable progress.
-    /// Mutually exclusive with any --format target that writes to stdout.
-    #[arg(long = "ndjson", conflicts_with = "no_progress")]
+    /// Stream progress to stdout as NDJSON events
+    ///
+    /// Cannot be combined with a `--format` target that writes to
+    /// stdout.
+    #[arg(
+        long = "ndjson",
+        conflicts_with = "no_progress",
+        help_heading = "Output"
+    )]
     ndjson: bool,
 
-    /// Show interpolated requests without sending them
-    #[arg(long)]
+    /// Add a header to redact in reports (repeatable, case-insensitive)
+    ///
+    /// Adds to the built-in list and to the `redaction:` blocks of the
+    /// config and test files; it never removes a header from them.
+    #[arg(long = "redact-header", value_name = "NAME", help_heading = "Output")]
+    redact_header: Vec<String>,
+
+    /// Print the requests, interpolated, without sending them
+    #[arg(long, help_heading = "Execution")]
     dry_run: bool,
 
-    /// Run test files in parallel. Only safe when tests don't share
-    /// mutable state (DB rows, global counters, filesystem fixtures).
-    /// Mark state-sharing files with `serial_only: true` or bucket
-    /// them with a shared `group:` name; opt in via
-    /// `parallel_opt_in: true` in `tarn.config.yaml` to silence the
-    /// startup warning once the suite has been audited.
-    #[arg(long)]
+    /// Run test files in parallel
+    ///
+    /// Safe only when tests do not share mutable state (database rows,
+    /// global counters, files). Mark state-sharing files with
+    /// `serial_only: true` or put them in one `group:`; set
+    /// `parallel_opt_in: true` in `tarn.config.yaml` once the suite is
+    /// checked, to silence the startup warning.
+    #[arg(long, help_heading = "Execution")]
     parallel: bool,
 
     /// Number of parallel workers (default: number of CPUs)
-    #[arg(short, long)]
+    #[arg(short, long, help_heading = "Execution")]
     jobs: Option<usize>,
 
-    /// Suppress the `--parallel` isolation warning. Use in CI once
-    /// the suite has been verified safe for concurrent execution.
-    /// Prefer setting `parallel_opt_in: true` in the project
-    /// config; this flag is an escape hatch for one-off runs.
-    #[arg(long = "no-parallel-warning")]
+    /// Do not warn that `--parallel` needs isolated tests
+    ///
+    /// Prefer `parallel_opt_in: true` in the project config; this flag
+    /// is for one-off runs.
+    #[arg(long = "no-parallel-warning", help_heading = "Execution")]
     no_parallel_warning: bool,
 
-    /// Load and persist cookie jars to a JSON file
-    #[arg(long = "cookie-jar")]
+    /// Load cookie jars from this JSON file and save them back
+    #[arg(long = "cookie-jar", help_heading = "Execution")]
     cookie_jar: Option<String>,
 
-    /// Reset the default cookie jar between named tests in each file.
-    /// Overrides the file's declared `cookies:` mode (except `off`).
-    #[arg(long = "cookie-jar-per-test")]
+    /// Start each named test with an empty default cookie jar
+    ///
+    /// Overrides the file's `cookies:` mode, except `off`.
+    #[arg(long = "cookie-jar-per-test", help_heading = "Execution")]
     cookie_jar_per_test: bool,
+
+    /// Let `command:` steps run shell commands
+    ///
+    /// Without this flag, or `allow_exec: true` in `tarn.config.yaml`,
+    /// each command step is skipped and reported with
+    /// `failure_category: skipped_by_policy`: a freshly cloned
+    /// repository cannot run commands on your machine.
+    #[arg(long = "allow-exec", help_heading = "Execution")]
+    allow_exec: bool,
 
     #[command(flatten)]
     transport: TransportArgs,
 
-    /// Additional header name to redact in reports (repeatable,
-    /// case-insensitive). Merges with — never narrows — the built-in
-    /// defaults and any `redaction:` block from config or test files.
-    #[arg(long = "redact-header", value_name = "NAME")]
-    redact_header: Vec<String>,
-
-    /// Override the path for the always-on JSON artifact. Defaults to
-    /// `<project-root>/.tarn/last-run.json`. Every run overwrites the
-    /// file so machines can always find the most recent result
-    /// without rerunning in `--format json`.
-    #[arg(long = "report-json", value_name = "PATH")]
+    /// Write the JSON report here instead of .tarn/last-run.json
+    ///
+    /// Every run overwrites the file, so tools can always read the
+    /// latest result without rerunning with `--format json`.
+    #[arg(long = "report-json", value_name = "PATH", help_heading = "Artifacts")]
     report_json: Option<PathBuf>,
 
-    /// Skip writing the always-on JSON artifact. Use for transient
-    /// runs where persisting the result on disk is undesirable.
-    #[arg(long = "no-last-run-json")]
+    /// Do not write .tarn/last-run.json or the run directory
+    #[arg(long = "no-last-run-json", help_heading = "Artifacts")]
     no_last_run_json: bool,
 
-    /// Skip writing per-step fixtures under `.tarn/fixtures/`.
-    /// Fixtures are what `tarn.getFixture` / `tarn.evaluateJsonpath`
-    /// / `tarn.explainFailure` in tarn-lsp consume, so disabling
-    /// them means LLM clients cannot answer "what did this step
-    /// last return?" until the next run without `--no-fixtures`.
-    #[arg(long = "no-fixtures")]
+    /// Do not record step fixtures under .tarn/fixtures/
+    ///
+    /// Fixtures are what editor hover, "Diff Last Passing" and
+    /// `scaffold --from-recorded` read; without them they show the
+    /// previous run until the next run that records.
+    #[arg(long = "no-fixtures", help_heading = "Artifacts")]
     no_fixtures: bool,
 
-    /// Override the rolling-history retention cap for per-step
-    /// fixtures. Defaults to 5. Setting this to 1 keeps only the
-    /// most recent fixture (plus the always-on
-    /// `latest-passed.json`). Higher values trade disk for
-    /// deeper history — helpful for debugging flaky steps.
-    #[arg(long = "fixture-retention", value_name = "N", default_value_t = tarn::fixtures::DEFAULT_RETENTION)]
+    /// How many fixtures to keep per step
+    ///
+    /// Besides `latest-passed.json`, which is always kept. 1 keeps only
+    /// the most recent; more keeps a longer history for flaky steps.
+    #[arg(long = "fixture-retention", value_name = "N", default_value_t = tarn::fixtures::DEFAULT_RETENTION, help_heading = "Artifacts")]
     fixture_retention: usize,
-
-    /// Authorize `command:` steps (NAZ-464) to spawn child
-    /// processes. Without this flag (and without
-    /// `allow_exec: true` in `tarn.config.yaml`) every shell
-    /// command is recorded as `failure_category: skipped_by_policy`
-    /// — the security default for freshly cloned repositories.
-    #[arg(long = "allow-exec")]
-    allow_exec: bool,
 }
 
 #[derive(clap::Args, Debug, Clone)]
@@ -694,43 +712,41 @@ struct RunArgs {
     #[arg(value_name = "PATH")]
     paths: Vec<String>,
 
-    /// Watch for changes and rerun on file save
+    /// Rerun when a test file changes
     #[arg(short, long)]
     watch: bool,
 
-    /// Include normally-ignored directories (`.git`, `.worktrees`,
-    /// `node_modules`, `.venv`/`venv`, `dist`, `build`, `target`, `tmp`,
-    /// `.tarn`) during test discovery. Use with care — it commonly
-    /// doubles the run by picking up stale worktree copies.
+    /// Also search directories that are skipped by default
+    ///
+    /// The defaults are `.git`, `.worktrees`, `node_modules`,
+    /// `.venv`/`venv`, `dist`, `build`, `target`, `tmp` and `.tarn`.
+    /// Including them often runs stale worktree copies twice.
     #[arg(long = "no-default-excludes")]
     no_default_excludes: bool,
 
-    /// Emit a compact root-cause-first JSON payload (`AgentReport`)
-    /// to stdout for automation / MCP clients, suppressing the
-    /// normal stdout formatter. Composes with other `--format`
-    /// targets that write to files; mutually exclusive with
-    /// `--ndjson`, `--watch`, and any explicit `--format` target
-    /// that writes a non-JSON payload to stdout. Stderr still
-    /// carries the usual `run id:` / `run artifacts:` announcements
-    /// so humans watching the run see progress (NAZ-412).
-    #[arg(long = "agent")]
-    agent: bool,
-
     #[command(flatten)]
     flags: RunFlags,
+
+    /// Print one root-cause-first JSON report (for agents) to stdout
+    ///
+    /// Replaces the normal stdout output; `--format` targets that
+    /// write to files still work. Cannot be combined with `--ndjson`,
+    /// `--watch` or a non-JSON `--format` on stdout. Stderr still
+    /// shows the run id and artifact paths.
+    #[arg(long = "agent", help_heading = "Output")]
+    agent: bool,
 }
 
 #[derive(clap::Args, Debug, Clone)]
 struct RerunArgs {
-    /// Read the failing subset from the source run. Required — `tarn rerun`
-    /// on its own would be indistinguishable from a full run, so we refuse
-    /// the command without an explicit opt-in.
+    /// Rerun the failures of the source run (required)
+    ///
+    /// Without it `tarn rerun` would look like a full run, so the flag
+    /// must be given explicitly.
     #[arg(long)]
     failed: bool,
 
-    /// Run id whose `failures.json` should seed the rerun. Without
-    /// this flag the workspace-level pointer at `.tarn/failures.json`
-    /// is used (equivalent to "rerun the latest run's failures").
+    /// Run id whose failures to rerun (default: the latest run)
     #[arg(long)]
     run: Option<String>,
 
@@ -2157,8 +2173,9 @@ struct ImpactArgs {
     #[arg(long, value_delimiter = ',')]
     files: Vec<String>,
 
-    /// Endpoints touched by the change, `METHOD:PATH` (repeatable
-    /// / comma-separated). Example: `GET:/users/:id,POST:/users`.
+    /// Endpoints touched by the change, as `METHOD:PATH` (repeatable, comma-separated)
+    ///
+    /// Example: `GET:/users/:id,POST:/users`.
     #[arg(long, value_delimiter = ',')]
     endpoints: Vec<String>,
 
@@ -2170,9 +2187,7 @@ struct ImpactArgs {
     #[arg(long, default_value = "human")]
     format: String,
 
-    /// Minimum confidence to include in the output: `low` (default),
-    /// `medium`, or `high`. Filtering happens after scoring so the
-    /// reported `matches` array is already filtered.
+    /// Lowest confidence to show: low, medium or high
     #[arg(long = "min-confidence", default_value = "low")]
     min_confidence: String,
 
@@ -3287,6 +3302,7 @@ fn emit_parallel_opt_in_warning<W: std::io::Write>(writer: &mut W, opt_in: Optio
 
 /// HTTP transport flags shared by the commands that send requests.
 #[derive(clap::Args, Debug, Clone, Default)]
+#[command(next_help_heading = "Transport and TLS")]
 struct TransportArgs {
     /// Explicit proxy URL for HTTP/HTTPS requests
     #[arg(long)]
@@ -4360,8 +4376,7 @@ struct ScaffoldArgs {
     #[arg(long = "op-id", value_name = "ID")]
     op_id: Option<String>,
 
-    /// Path to a file containing a single `curl` invocation
-    /// (multi-line with `\` continuations is fine).
+    /// File with one `curl` command (`\` line continuations are fine)
     #[arg(long = "from-curl", value_name = "FILE")]
     from_curl: Option<String>,
 
@@ -4373,11 +4388,11 @@ struct ScaffoldArgs {
     #[arg(long)]
     url: Option<String>,
 
-    /// Path to a recorded fixture file or step directory under
-    /// `.tarn/fixtures/...`. Accepts a `latest-passed.json` file,
-    /// a step directory (auto-picks `latest-passed.json` or the
-    /// most recent history entry), or the legacy
-    /// `request.json` + `response.json` split form.
+    /// Recorded fixture file or step directory under `.tarn/fixtures/`
+    ///
+    /// Accepts a `latest-passed.json` file, a step directory (uses
+    /// `latest-passed.json` or the newest recording), or the legacy
+    /// `request.json` + `response.json` pair.
     #[arg(long = "from-recorded", value_name = "PATH")]
     from_recorded: Option<String>,
 
@@ -4385,23 +4400,20 @@ struct ScaffoldArgs {
     #[arg(long, value_name = "PATH")]
     out: Option<String>,
 
-    /// Override the top-level `name:` in the generated file.
-    /// Default is inferred from the input (op-id, URL path, or
-    /// fixture file name).
+    /// Top-level `name:` of the generated file (default: from the input)
     #[arg(long, value_name = "NAME")]
     name: Option<String>,
 
-    /// Overwrite the `--out` file if it already exists. Without
-    /// this flag, scaffold refuses to clobber an existing file
-    /// and exits 2.
+    /// Overwrite an existing `--out` file
+    ///
+    /// Without it, scaffold refuses and exits 2.
     #[arg(long)]
     force: bool,
 
-    /// Output shape: `yaml` (default) prints the scaffold itself;
-    /// `json` prints a metadata envelope carrying the inferred
-    /// request, the TODO list (with line numbers), validation
-    /// status, and the YAML as a string — designed for agent
-    /// consumption.
+    /// Output: yaml (the file) or json (metadata for agents)
+    ///
+    /// `json` prints the inferred request, the TODO list with line
+    /// numbers, the validation status and the YAML as a string.
     #[arg(long, default_value = "yaml")]
     format: String,
 }
