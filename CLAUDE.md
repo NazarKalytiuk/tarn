@@ -11,10 +11,11 @@ Tarn is a CLI-first API testing tool written in Rust. Tests are defined in `.tar
 ```bash
 cargo build                    # dev build
 cargo build --release          # release build (single binary, zero runtime deps)
-cargo run -- run               # run all tests
-cargo run -- run tests/x.tarn.yaml  # run specific test file
-cargo run -- validate          # validate YAML without running
-cargo run -- list              # dry run listing
+cargo run -p tarn -- run x.tarn.yaml       # run a test file or directory (`-p tarn`: the workspace has four binaries)
+cargo run -p tarn -- validate x.tarn.yaml  # validate YAML without running
+cargo run -p tarn -- list x.tarn.yaml      # dry run listing
+PORT=3000 cargo run -p demo-server &        # local API the examples run against
+cargo run -p tarn -- run examples/demo-server/ examples/*.tarn.yaml --allow-exec  # every example (CI runs these)
 cargo test                     # run all Rust tests
 cargo test parser_test         # run a single test module
 cargo clippy                   # lint
@@ -88,7 +89,8 @@ Key modules in `src/`:
 | Regex | `regex` |
 | Colored output | `colored` |
 | Diff | `similar` |
-| Templates | `handlebars` or manual `{{ }}` |
+| Templates | own `{{ }}` parser (`interpolation.rs`) |
+| Lua scripts | `mlua` (Lua 5.4, vendored) |
 
 ## Test File Format
 
@@ -139,8 +141,8 @@ The competitiveness roadmap is complete through `T50`. Use `docs/TARN_PRODUCT_ST
 
 Preferred diagnosis loop:
 
-1. `cargo run -- validate <file>` for syntax/config issues
-2. `cargo run -- run <file> --format json --json-mode compact`
+1. `cargo run -p tarn -- validate <file>` for syntax/config issues
+2. `cargo run -p tarn -- run <file> --format json --json-mode compact`
 3. inspect `failure_category` and `error_code`
 4. inspect `assertions.failures`
 5. inspect optional `request` / `response`
