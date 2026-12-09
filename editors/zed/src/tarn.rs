@@ -1,8 +1,11 @@
 use std::fs;
 use zed_extension_api::{
-    self as zed, serde_json, settings::LspSettings, Architecture, Command, DownloadedFileType,
-    Extension, GithubReleaseOptions, LanguageServerId, LanguageServerInstallationStatus, Os,
-    Result, Worktree,
+    self as zed,
+    http_client::{HttpMethod, HttpRequest, RedirectPolicy},
+    serde_json,
+    settings::LspSettings,
+    Architecture, Command, DownloadedFileType, Extension, LanguageServerId,
+    LanguageServerInstallationStatus, Os, Result, Worktree,
 };
 
 const GITHUB_REPO: &str = "NazarKalytiuk/tarn";
@@ -46,13 +49,7 @@ impl TarnExtension {
             &LanguageServerInstallationStatus::CheckingForUpdate,
         );
 
-        let release = zed::latest_github_release(
-            GITHUB_REPO,
-            GithubReleaseOptions {
-                require_assets: true,
-                pre_release: false,
-            },
-        )?;
+        let release = zed::github_release_by_tag_name(GITHUB_REPO, &latest_cli_tag()?)?;
 
         let (platform, arch) = zed::current_platform();
         let (asset_name, archive_type) = asset_for(platform, arch)?;
@@ -143,6 +140,52 @@ impl Extension for TarnExtension {
     }
 }
 
+/// The tag of the latest CLI release, read from the redirect of
+/// `github.com/<repo>/releases/latest` as `install.sh` does.
+///
+/// `zed::latest_github_release` cannot be used: it takes the newest
+/// release created, and a Tarn Studio release (`studio-v*`, no `tarn-lsp`
+/// in its assets) is newer than the CLI release it follows. Studio
+/// releases are published with `--latest=false`, so `releases/latest`
+/// stays on a CLI release.
+fn latest_cli_tag() -> Result<String> {
+    let url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    let response = HttpRequest::builder()
+        .method(HttpMethod::Get)
+        .url(url.as_str())
+        .redirect_policy(RedirectPolicy::NoFollow)
+        .build()?
+        .fetch()
+        .map_err(|e| format!("tarn-lsp: failed to fetch {url}: {e}"))?;
+    let location = response
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("location"))
+        .map(|(_, value)| value.as_str())
+        .ok_or_else(|| format!("tarn-lsp: {url} did not redirect to a release"))?;
+    cli_tag_from_location(location)
+}
+
+/// `https://github.com/<repo>/releases/tag/v0.14.1` -> `v0.14.1`; any tag
+/// that is not `v<digit>…` (a Studio or Zed tag) is an error.
+fn cli_tag_from_location(location: &str) -> Result<String> {
+    let tag = location
+        .rsplit_once("/releases/tag/")
+        .map(|(_, tag)| tag)
+        .ok_or_else(|| format!("tarn-lsp: '{location}' is not a release page"))?;
+    let is_cli_tag = tag
+        .strip_prefix('v')
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_ascii_digit());
+    if is_cli_tag {
+        Ok(tag.to_string())
+    } else {
+        Err(format!(
+            "tarn-lsp: the latest release, '{tag}', is not a Tarn CLI release (v<version>)"
+        ))
+    }
+}
+
 fn asset_for(platform: Os, arch: Architecture) -> Result<(String, DownloadedFileType)> {
     let (os_slug, arch_slug, ext, archive) = match (platform, arch) {
         (Os::Linux, Architecture::X8664) => {
@@ -169,3 +212,33 @@ fn asset_for(platform: Os, arch: Architecture) -> Result<(String, DownloadedFile
 }
 
 zed::register_extension!(TarnExtension);
+
+#[cfg(test)]
+mod tests {
+    use super::cli_tag_from_location;
+
+    #[test]
+    fn reads_the_cli_tag_from_the_redirect() {
+        assert_eq!(
+            cli_tag_from_location("https://github.com/NazarKalytiuk/tarn/releases/tag/v0.14.1"),
+            Ok("v0.14.1".to_string())
+        );
+    }
+
+    #[test]
+    fn rejects_tags_that_are_not_cli_releases() {
+        for tag in ["studio-v0.1.0", "zed-v0.1.0", "v", "vnext"] {
+            let location = format!("https://github.com/NazarKalytiuk/tarn/releases/tag/{tag}");
+            let err = cli_tag_from_location(&location).unwrap_err();
+            assert!(err.contains(&format!("'{tag}'")), "{err}");
+        }
+    }
+
+    #[test]
+    fn rejects_a_redirect_that_is_not_a_release_page() {
+        // With no release at all, releases/latest redirects to the list.
+        let err =
+            cli_tag_from_location("https://github.com/NazarKalytiuk/tarn/releases").unwrap_err();
+        assert!(err.contains("is not a release page"), "{err}");
+    }
+}

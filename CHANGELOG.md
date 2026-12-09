@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The Zed extension downloaded `tarn-lsp` from the newest release created, which after a Tarn Studio release is a Studio release without `tarn-<os>-<arch>` assets; the server then failed to start. It now follows `releases/latest`, which Studio releases do not take.
 - The release job's "already published" check and two `scripts/ci/smoke.sh` checks piped output into `grep -q` under `pipefail`: when `grep` exited at the first match the writer could die of `SIGPIPE` and fail the pipeline, so a match read as a miss. They read a here-string now.
 - The files `tarn init` writes are in `tarn fmt` form, so `tarn fmt --check` in a new project's CI passes from the start.
 - `redaction.captures` now masks the captured value in a test's `captures` map of the JSON report (and in verbose compact output); before, only requests, responses and assertions were masked, so a redacted token was printed in full there.

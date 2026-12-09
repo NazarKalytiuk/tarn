@@ -34,6 +34,9 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --release --target wasm32-unknown-unknown -- -D warnings
 
+      - name: cargo test (host)
+        run: cargo test
+
       - name: cargo build (wasm)
         run: cargo build --release --target wasm32-unknown-unknown
 
