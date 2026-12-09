@@ -1123,7 +1123,7 @@ steps:
         "$.status": "completed"
 ```
 
-`poll.until` uses the same assertion syntax. The step re-executes every `interval` until the `until` condition passes or `max_attempts` is reached.
+`poll.until` uses the same assertion syntax. The step re-executes every `interval` until the `until` condition passes or a bound is reached: `max_attempts`, or `timeout`, the longest the polling may take in all (`timeout: 30s`: no attempt starts once waiting for it would pass 30 seconds). Set either or both. A poll that runs out reports how many attempts it made, how long they took and the last response.
 
 ## Lua Scripting
 
@@ -1899,8 +1899,12 @@ defaults:
 ### Retries
 
 ```yaml
-retries: 3    # retry up to 3 times on failure (exponential backoff)
+retries: 3                  # retry up to 3 times on failure
+retry_delay: 500ms          # wait before the first retry (default 100ms)
+retry_backoff: exponential  # 500ms, 1s, 2s; or linear (default: 500ms, 1s, 1.5s) or constant
 ```
+
+`retry_delay` and `retry_backoff` can also be set in `defaults:` of a file or of `tarn.config.yaml`; a step's own value wins.
 
 ### Timeout
 

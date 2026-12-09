@@ -2540,11 +2540,7 @@ fn render_dry_run_request(
     let _ = writeln!(out, "  [dry-run] {}", step.name);
     let _ = writeln!(out, "    {} {}", request_info.method, url);
     if let Some(poll) = &step.poll {
-        let _ = writeln!(
-            out,
-            "    (poll: up to {} attempts, every {})",
-            poll.max_attempts, poll.interval
-        );
+        let _ = writeln!(out, "    (poll: {})", poll_limits(poll));
     }
     for (name, value) in
         crate::report::redaction::redact_headers(&request_info.headers, redaction, secrets)
@@ -2994,6 +2990,51 @@ fn read_schema_file(full_path: &Path) -> Result<serde_yaml::Value, TarnError> {
     })
 }
 
+/// How a poll is bounded, for messages: `interval: 2s, max_attempts: 10,
+/// timeout: 30s`.
+fn poll_limits(poll: &crate::model::PollConfig) -> String {
+    let mut limits = format!("interval: {}", poll.interval);
+    if let Some(max) = poll.max_attempts {
+        limits.push_str(&format!(", max_attempts: {max}"));
+    }
+    if let Some(timeout) = &poll.timeout {
+        limits.push_str(&format!(", timeout: {timeout}"));
+    }
+    limits
+}
+
+/// The waits between a step's retries: `retry_delay` (default 100ms)
+/// grown by `retry_backoff`, the step's or else the file's defaults.
+struct RetryWait {
+    delay_ms: u64,
+    backoff: crate::model::RetryBackoff,
+}
+
+impl RetryWait {
+    const DEFAULT_DELAY_MS: u64 = 100;
+
+    fn of(step: &Step, test_file: &TestFile) -> Self {
+        let defaults = test_file.defaults.as_ref();
+        let delay_ms = step
+            .retry_delay
+            .as_deref()
+            .or_else(|| defaults.and_then(|d| d.retry_delay.as_deref()))
+            .and_then(parse_delay)
+            .unwrap_or(Self::DEFAULT_DELAY_MS);
+        let backoff = step
+            .retry_backoff
+            .or_else(|| defaults.and_then(|d| d.retry_backoff))
+            .unwrap_or_default();
+        RetryWait { delay_ms, backoff }
+    }
+
+    fn before_retry(&self, retry: u32) {
+        std::thread::sleep(std::time::Duration::from_millis(
+            self.backoff.wait_ms(self.delay_ms, retry),
+        ));
+    }
+}
+
 /// Read a JSON request body from a `body_file`. The content is parsed as
 /// JSON, then interpolated with [`interpolation::interpolate_json`] so it
 /// behaves identically to an inline `body`. Failures (missing/unreadable
@@ -3233,6 +3274,7 @@ fn run_step_inner(
         .retries
         .or_else(|| test_file.defaults.as_ref().and_then(|d| d.retries))
         .unwrap_or(0);
+    let retry_wait = RetryWait::of(step, test_file);
 
     // Execute with retries
     let mut last_result = None;
@@ -3252,9 +3294,7 @@ fn run_step_inner(
                     eprintln!("  !! {}", error);
                 }
                 if attempt < max_retries {
-                    std::thread::sleep(std::time::Duration::from_millis(
-                        100 * (attempt as u64 + 1),
-                    ));
+                    retry_wait.before_retry(attempt + 1);
                     continue;
                 }
                 return Ok(runtime_failure_step(step, 0, request_info.clone(), error));
@@ -3422,7 +3462,7 @@ fn run_step_inner(
         last_result = Some((response, assertion_results));
 
         if attempt < max_retries {
-            std::thread::sleep(std::time::Duration::from_millis(100 * (attempt as u64 + 1)));
+            retry_wait.before_retry(attempt + 1);
         }
     }
 
@@ -3477,6 +3517,7 @@ fn run_step_poll(
         cookie_jars,
     } = state;
     let interval_ms = parse_delay(&poll.interval).unwrap_or(1000);
+    let timeout_ms = poll.timeout.as_deref().and_then(parse_delay);
     let jar_name = if cookies_enabled {
         resolve_jar_name(step)
     } else {
@@ -3494,8 +3535,16 @@ fn run_step_poll(
     let mut last_snapshot: Option<PollSnapshot> = None;
     let poll_started = std::time::Instant::now();
 
-    for attempt in 0..poll.max_attempts {
+    for attempt in 0..poll.max_attempts.unwrap_or(u32::MAX) {
         if attempt > 0 {
+            // No attempt starts once the wait for it would pass the
+            // timeout.
+            let elapsed_ms = poll_started.elapsed().as_millis();
+            if timeout_ms
+                .is_some_and(|limit| elapsed_ms + u128::from(interval_ms) > u128::from(limit))
+            {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(interval_ms));
         }
 
@@ -3531,10 +3580,13 @@ fn run_step_poll(
         }
 
         if opts.verbose {
+            let of = poll
+                .max_attempts
+                .map(|max| format!("/{max}"))
+                .unwrap_or_default();
             eprintln!(
-                "  [poll {}/{}] {} {}",
+                "  [poll {}{of}] {} {}",
                 attempt + 1,
-                poll.max_attempts,
                 step.request().method,
                 request.url
             );
@@ -3730,11 +3782,8 @@ fn run_step_poll(
                 assertion_results: vec![AssertionResult::fail(
                     "poll",
                     "condition met",
-                    format!("not met after {} attempts", poll.max_attempts),
-                    format!(
-                        "Polling timed out after {} attempts (interval: {})",
-                        poll.max_attempts, poll.interval
-                    ),
+                    "not met after 0 attempts",
+                    format!("Polling made no attempt ({})", poll_limits(poll)),
                 )],
                 request_info: None,
                 response_info: None,
@@ -3750,13 +3799,17 @@ fn run_step_poll(
     };
 
     let mut assertion_results: Vec<AssertionResult> = Vec::new();
+    let attempts = last.attempt_index + 1;
     assertion_results.push(AssertionResult::fail(
         "poll",
         "condition met",
-        format!("not met after {} attempts", poll.max_attempts),
+        format!("not met after {attempts} attempts"),
         format!(
-            "Polling timed out after {} attempts (interval: {}). Last response: HTTP {} {}.",
-            poll.max_attempts, poll.interval, last.response_status, last.response_summary
+            "Polling timed out after {attempts} attempts in {} ({}). Last response: HTTP {} {}.",
+            crate::duration::format_ms(elapsed_ms),
+            poll_limits(poll),
+            last.response_status,
+            last.response_summary
         ),
     ));
 
@@ -4994,6 +5047,59 @@ steps:
     #[test]
     fn parse_delay_milliseconds() {
         assert_eq!(parse_delay("500ms"), Some(500));
+    }
+
+    #[test]
+    fn retry_wait_takes_the_step_then_the_defaults_then_100ms_linear() {
+        use crate::model::RetryBackoff;
+        let file = |defaults: &str| -> TestFile {
+            serde_yaml::from_str(&format!(
+                "name: f\n{defaults}steps:\n  - name: s\n    request: {{ method: GET, url: http://x }}\n"
+            ))
+            .unwrap()
+        };
+        let step = |extra: &str| -> Step {
+            serde_yaml::from_str(&format!(
+                "name: s\nrequest: {{ method: GET, url: http://x }}\n{extra}"
+            ))
+            .unwrap()
+        };
+        let wait = |step: &Step, file: &TestFile| {
+            let wait = RetryWait::of(step, file);
+            (wait.delay_ms, wait.backoff)
+        };
+        assert_eq!(wait(&step(""), &file("")), (100, RetryBackoff::Linear));
+        let with_defaults = file("defaults:\n  retry_delay: 2s\n  retry_backoff: exponential\n");
+        assert_eq!(
+            wait(&step(""), &with_defaults),
+            (2000, RetryBackoff::Exponential)
+        );
+        assert_eq!(
+            wait(
+                &step("retry_delay: 50ms\nretry_backoff: constant\n"),
+                &with_defaults
+            ),
+            (50, RetryBackoff::Constant)
+        );
+        assert_eq!(
+            wait(&step("retry_delay: 50ms\n"), &with_defaults),
+            (50, RetryBackoff::Exponential)
+        );
+    }
+
+    #[test]
+    fn poll_limits_name_every_bound() {
+        let poll: crate::model::PollConfig = serde_yaml::from_str(
+            "until: { status: 200 }\ninterval: 2s\nmax_attempts: 10\ntimeout: 30s\n",
+        )
+        .unwrap();
+        assert_eq!(
+            poll_limits(&poll),
+            "interval: 2s, max_attempts: 10, timeout: 30s"
+        );
+        let poll: crate::model::PollConfig =
+            serde_yaml::from_str("until: { status: 200 }\ninterval: 2s\ntimeout: 30s\n").unwrap();
+        assert_eq!(poll_limits(&poll), "interval: 2s, timeout: 30s");
     }
 
     #[test]

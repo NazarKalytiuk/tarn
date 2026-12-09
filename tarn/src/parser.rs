@@ -43,6 +43,8 @@ const DEFAULT_FIELDS: &[(&str, &str)] = &[
     ("max_redirs", "max_redirs"),
     ("max-redirs", "max_redirs"),
     ("retries", "retries"),
+    ("retry_delay", "retry_delay"),
+    ("retry_backoff", "retry_backoff"),
     ("delay", "delay"),
 ];
 const TEST_GROUP_FIELDS: &[(&str, &str)] = &[
@@ -66,6 +68,8 @@ const STEP_FIELDS: &[(&str, &str)] = &[
     ("if", "if"),
     ("unless", "unless"),
     ("retries", "retries"),
+    ("retry_delay", "retry_delay"),
+    ("retry_backoff", "retry_backoff"),
     ("timeout", "timeout"),
     ("connect_timeout", "connect_timeout"),
     ("connect-timeout", "connect_timeout"),
@@ -120,6 +124,7 @@ const POLL_FIELDS: &[(&str, &str)] = &[
     ("until", "until"),
     ("interval", "interval"),
     ("max_attempts", "max_attempts"),
+    ("timeout", "timeout"),
 ];
 const ASSERT_FIELDS: &[(&str, &str)] = &[
     ("status", "status"),
@@ -2010,6 +2015,14 @@ fn check_step_values(step: &Step, at: &str, issues: &mut Issues) {
     if let Some(delay) = step.delay.as_deref() {
         check_duration(delay, &field("delay"), &format!("{at}.delay"), issues);
     }
+    if let Some(retry_delay) = step.retry_delay.as_deref() {
+        check_duration(
+            retry_delay,
+            &field("retry_delay"),
+            &format!("{at}.retry_delay"),
+            issues,
+        );
+    }
     if let Some(poll) = &step.poll {
         check_duration(
             &poll.interval,
@@ -2017,6 +2030,23 @@ fn check_step_values(step: &Step, at: &str, issues: &mut Issues) {
             &format!("{at}.poll.interval"),
             issues,
         );
+        if let Some(timeout) = poll.timeout.as_deref() {
+            check_duration(
+                timeout,
+                &field("poll.timeout"),
+                &format!("{at}.poll.timeout"),
+                issues,
+            );
+        }
+        if poll.max_attempts.is_none() && poll.timeout.is_none() {
+            issues.push(
+                format!("{at}.poll"),
+                format!(
+                    "{} needs `max_attempts`, `timeout` or both, so polling ends",
+                    field("poll")
+                ),
+            );
+        }
         check_status(
             poll.until.status.as_ref(),
             &field("poll.until.status"),
@@ -2090,6 +2120,14 @@ fn test_file_issues(tf: &TestFile) -> Vec<Issue> {
     }
     if let Some(delay) = tf.defaults.as_ref().and_then(|d| d.delay.as_deref()) {
         check_duration(delay, "defaults.delay", "root.defaults.delay", &mut issues);
+    }
+    if let Some(retry_delay) = tf.defaults.as_ref().and_then(|d| d.retry_delay.as_deref()) {
+        check_duration(
+            retry_delay,
+            "defaults.retry_delay",
+            "root.defaults.retry_delay",
+            &mut issues,
+        );
     }
     for (at, step) in steps_with_paths(tf) {
         check_step_semantics(step, &at, &mut issues);
@@ -3324,6 +3362,69 @@ tests:
         .unwrap_err()
         .to_string();
         assert!(err.contains("needs at least one case"), "{err}");
+    }
+
+    #[test]
+    fn poll_needs_a_bound_and_durations_must_parse() {
+        let load = |step: &str| {
+            parse_yaml(&format!(
+                "name: p\ndefaults:\n  retry_delay: soon\nsteps:\n  - name: s\n    request: {{ method: GET, url: http://x }}\n{step}"
+            ))
+            .unwrap_err()
+            .to_string()
+        };
+        let err = load("    poll:\n      until: { status: 200 }\n      interval: 1s\n");
+        assert!(
+            err.contains("defaults.retry_delay: invalid duration 'soon'"),
+            "{err}"
+        );
+
+        let file = |step: &str| {
+            parse_yaml(&format!(
+                "name: p\nsteps:\n  - name: s\n    request: {{ method: GET, url: http://x }}\n{step}"
+            ))
+        };
+        let err = file("    poll:\n      until: { status: 200 }\n      interval: 1s\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("step 's' poll needs `max_attempts`, `timeout` or both, so polling ends"),
+            "{err}"
+        );
+        let err = file(
+            "    poll:\n      until: { status: 200 }\n      interval: 1s\n      timeout: never\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("step 's' poll.timeout: invalid duration 'never'"),
+            "{err}"
+        );
+        let err = file("    retries: 2\n    retry_delay: x\n")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("step 's' retry_delay: invalid duration 'x'"),
+            "{err}"
+        );
+        let err = file("    retry_backoff: random\n").unwrap_err().to_string();
+        assert!(err.contains("unknown variant `random`"), "{err}");
+
+        let tf =
+            file("    retries: 2\n    retry_delay: 1s\n    retry_backoff: exponential\n").unwrap();
+        assert_eq!(
+            tf.steps[0].retry_backoff,
+            Some(crate::model::RetryBackoff::Exponential)
+        );
+        let tf = file(
+            "    poll:\n      until: { status: 200 }\n      interval: 1s\n      timeout: 30s\n",
+        )
+        .unwrap();
+        let poll = tf.steps[0].poll.as_ref().unwrap();
+        assert_eq!(
+            (poll.max_attempts, poll.timeout.as_deref()),
+            (None, Some("30s"))
+        );
     }
 
     #[test]

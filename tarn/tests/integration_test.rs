@@ -11444,3 +11444,64 @@ steps:
         "{step}"
     );
 }
+
+#[test]
+fn a_poll_with_only_a_timeout_stops_when_the_next_attempt_would_pass_it() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("poll.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: poll
+steps:
+  - name: never ready
+    request: {{ method: GET, url: "{url}/job" }}
+    poll:
+      until:
+        body:
+          "$.path": "/never"
+      interval: 40ms
+      timeout: 200ms
+"#,
+            url = server.url()
+        ),
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let output = tarn()
+        .args([
+            "run",
+            &path.display().to_string(),
+            "--format",
+            "json",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let step = &report["files"][0]["tests"][0]["steps"][0];
+    assert_eq!(step["failure_category"], json!("timeout"));
+    let failure = &step["assertions"]["failures"][0];
+    let message = failure["message"].as_str().unwrap();
+    assert!(
+        message.contains("(interval: 40ms, timeout: 200ms). Last response: HTTP 200"),
+        "{message}"
+    );
+    // 200ms of 40ms waits leaves room for at most six attempts.
+    let attempts: u32 = failure["actual"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("not met after ")
+        .trim_end_matches(" attempts")
+        .parse()
+        .unwrap();
+    assert!(
+        (2..=6).contains(&attempts),
+        "{attempts} attempts: {message}"
+    );
+    assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+}

@@ -43,8 +43,8 @@ impl Project {
     }
 
     /// Fill what `test_file` leaves unset from the project: request
-    /// defaults (headers per name, auth, timeouts, redirects, retries,
-    /// delay) and the redaction policy.
+    /// defaults (headers per name, auth, timeouts, redirects, retries and
+    /// their delay and backoff, delay) and the redaction policy.
     pub fn apply_defaults(&self, test_file: &mut TestFile) {
         let project_defaults = self.config.request_defaults();
         let defaults = test_file
@@ -74,6 +74,12 @@ impl Project {
         }
         if defaults.retries.is_none() {
             defaults.retries = project_defaults.retries;
+        }
+        if defaults.retry_delay.is_none() {
+            defaults.retry_delay = project_defaults.retry_delay.clone();
+        }
+        if defaults.retry_backoff.is_none() {
+            defaults.retry_backoff = project_defaults.retry_backoff;
         }
         if defaults.delay.is_none() {
             defaults.delay = project_defaults.delay.clone();
@@ -378,6 +384,8 @@ mod tests {
                 follow_redirects: None,
                 max_redirs: None,
                 retries: None,
+                retry_delay: None,
+                retry_backoff: None,
                 delay: None,
             }),
             setup: vec![],
@@ -435,6 +443,8 @@ mod tests {
                 follow_redirects: None,
                 max_redirs: None,
                 retries: Some(4),
+                retry_delay: None,
+                retry_backoff: None,
                 delay: None,
             }),
             setup: vec![],

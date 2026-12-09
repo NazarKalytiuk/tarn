@@ -137,6 +137,15 @@
           "description": "Default retry count for all steps",
           "minimum": 0
         },
+        "retry_delay": {
+          "type": "string",
+          "description": "Default wait before a step's first retry (default 100ms); later retries wait as `retry_backoff` says.",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
+          "examples": ["500ms", "1s"]
+        },
+        "retry_backoff": {
+          "$ref": "#/$defs/RetryBackoff"
+        },
         "delay": {
           "type": "string",
           "description": "Default delay before each request: milliseconds (500 or 500ms), seconds (2s, 1.5s) or minutes (1m)",
@@ -308,6 +317,15 @@
           "type": "integer",
           "description": "Number of retries on failure (0 = no retries)",
           "minimum": 0
+        },
+        "retry_delay": {
+          "type": "string",
+          "description": "Wait before the first retry (default 100ms, or defaults.retry_delay); later retries wait as `retry_backoff` says.",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
+          "examples": ["500ms", "1s"]
+        },
+        "retry_backoff": {
+          "$ref": "#/$defs/RetryBackoff"
         },
         "timeout": {
           "type": "integer",
@@ -532,10 +550,16 @@
       },
       "additionalProperties": false
     },
+    "RetryBackoff": {
+      "type": "string",
+      "enum": ["linear", "exponential", "constant"],
+      "description": "How the wait between retries grows from `retry_delay`: `linear` (default; delay, 2×, 3×, ...), `exponential` (delay, 2×, 4×, ...) or `constant`."
+    },
     "PollConfig": {
       "type": "object",
       "description": "Polling configuration: re-execute until condition is met",
-      "required": ["until", "interval", "max_attempts"],
+      "required": ["until", "interval"],
+      "anyOf": [{ "required": ["max_attempts"] }, { "required": ["timeout"] }],
       "properties": {
         "until": {
           "$ref": "#/$defs/Assertion",
@@ -549,8 +573,14 @@
         },
         "max_attempts": {
           "type": "integer",
-          "description": "Maximum number of polling attempts",
+          "description": "Maximum number of polling attempts. Set this, `timeout`, or both.",
           "minimum": 1
+        },
+        "timeout": {
+          "type": "string",
+          "description": "Longest the polling may take in all: no attempt starts once waiting for it would pass this. Set this, `max_attempts`, or both.",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
+          "examples": ["30s", "2m"]
         }
       },
       "additionalProperties": false

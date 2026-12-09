@@ -19,6 +19,8 @@ pub struct ProjectDefaults {
     #[serde(alias = "max-redirs")]
     pub max_redirs: Option<u32>,
     pub retries: Option<u32>,
+    pub retry_delay: Option<String>,
+    pub retry_backoff: Option<crate::model::RetryBackoff>,
     pub delay: Option<String>,
 }
 
@@ -214,6 +216,8 @@ impl TarnConfig {
             follow_redirects: defaults.follow_redirects,
             max_redirs: defaults.max_redirs,
             retries: defaults.retries,
+            retry_delay: defaults.retry_delay,
+            retry_backoff: defaults.retry_backoff,
             delay: defaults.delay,
         }
     }
@@ -287,6 +291,22 @@ mod tests {
         assert_eq!(config.cert, None);
         assert_eq!(config.key, None);
         assert!(!config.insecure);
+    }
+
+    #[test]
+    fn project_defaults_carry_retry_delay_and_backoff() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("tarn.config.yaml"),
+            "defaults:\n  retries: 2\n  retry_delay: 250ms\n  retry_backoff: constant\n",
+        )
+        .unwrap();
+        let defaults = load_config(dir.path()).unwrap().request_defaults();
+        assert_eq!(defaults.retry_delay.as_deref(), Some("250ms"));
+        assert_eq!(
+            defaults.retry_backoff,
+            Some(crate::model::RetryBackoff::Constant)
+        );
     }
 
     #[test]
