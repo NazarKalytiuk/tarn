@@ -70,9 +70,15 @@ Pre-built binaries for **macOS** (Intel + Apple Silicon), **Linux** (amd64 + arm
 The 60-second path:
 
 ```bash
-tarn init                              # scaffold tests/ + tarn.env.yaml + advanced templates
-# edit tarn.env.yaml so base_url points at your API
-tarn run                               # runs every .tarn.yaml under tests/
+tarn init --demo                       # scaffold a project whose first test calls a public demo API
+tarn run                               # green: runs every .tarn.yaml under tests/
+```
+
+For your own API, point the scaffold at it; `tests/health.tarn.yaml` expects `GET <base_url>/health` to answer 200:
+
+```bash
+tarn init --base-url http://localhost:8080
+tarn run
 ```
 
 Layer on the flags you actually need:
@@ -1055,7 +1061,7 @@ tarn fmt [PATH...] [--check]       Normalize Tarn YAML
 tarn list [PATH...]                List all tests
 tarn summary <PATH|->              Re-render a prior JSON report (llm/compact)
 tarn import-hurl <PATH> [--force]  Convert common-case Hurl files to Tarn
-tarn init                          Scaffold a new project
+tarn init                          Scaffold a new project (--base-url URL, or --demo)
 tarn update                        Update to the latest version
 tarn update --check                Check for updates without installing
 tarn completions <SHELL>           Generate shell completions

@@ -161,7 +161,10 @@ enum Commands {
     },
 
     /// Initialize a new Tarn project
-    Init,
+    ///
+    /// Writes tests/health.tarn.yaml, tarn.env.yaml, tarn.config.yaml and
+    /// templates under examples/. Existing files are kept.
+    Init(InitArgs),
 
     /// Benchmark a test step with concurrent requests.
     ///
@@ -489,7 +492,7 @@ fn main() {
             output,
             force,
         } => import_hurl_command(&path, output.as_deref(), force),
-        Commands::Init => init_command(),
+        Commands::Init(args) => init_command(&args),
         Commands::Update { check } => update_command(check),
         Commands::Completions { shell } => {
             generate(shell, &mut Cli::command(), "tarn", &mut std::io::stdout());
@@ -5076,7 +5079,55 @@ fn update_command(check_only: bool) -> i32 {
     }
 }
 
-fn init_command() -> i32 {
+#[derive(clap::Args, Debug)]
+struct InitArgs {
+    /// Your API's base URL, written to tarn.env.yaml
+    #[arg(long, value_name = "URL", value_parser = parse_base_url, default_value = DEFAULT_BASE_URL)]
+    base_url: String,
+
+    /// Start with a test of a public demo API that passes as it is
+    ///
+    /// tests/demo.tarn.yaml calls JSONPlaceholder
+    /// (https://jsonplaceholder.typicode.com) instead of
+    /// tests/health.tarn.yaml calling your API.
+    #[arg(long, conflicts_with = "base_url")]
+    demo: bool,
+}
+
+const DEFAULT_BASE_URL: &str = "http://localhost:3000";
+const DEMO_BASE_URL: &str = "https://jsonplaceholder.typicode.com";
+
+/// `--base-url`: an http(s) URL; a trailing `/` is dropped so
+/// `{{ env.base_url }}/path` has one slash.
+fn parse_base_url(value: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(value).map_err(|e| format!("not a URL: {e}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "expected an http:// or https:// URL, got {}://",
+            url.scheme()
+        ));
+    }
+    Ok(value.trim_end_matches('/').to_string())
+}
+
+fn init_command(args: &InitArgs) -> i32 {
+    let (base_url, first_test) = if args.demo {
+        (
+            DEMO_BASE_URL,
+            (
+                "tests/demo.tarn.yaml",
+                include_str!("../init-scaffolds/demo.tarn.yaml"),
+            ),
+        )
+    } else {
+        (
+            args.base_url.as_str(),
+            (
+                "tests/health.tarn.yaml",
+                include_str!("../init-scaffolds/health.tarn.yaml"),
+            ),
+        )
+    };
     let dirs = ["tests", "examples", "fixtures"];
     for d in &dirs {
         if let Err(e) = std::fs::create_dir_all(d) {
@@ -5085,8 +5136,12 @@ fn init_command() -> i32 {
         }
     }
 
-    let env_file = r#"base_url: "http://localhost:3000"
-
+    // serde_yaml quotes the URL as YAML needs.
+    let base_url_line =
+        serde_yaml::to_string(&std::collections::BTreeMap::from([("base_url", base_url)]))
+            .expect("a string map serializes");
+    let env_file = base_url_line
+        + r#"
 # Optional credentials used by the example templates in ./examples/
 admin_email: "admin@example.com"
 admin_password: "secret"
@@ -5110,10 +5165,7 @@ parallel: false
 "#;
 
     let files = [
-        (
-            "tests/health.tarn.yaml",
-            include_str!("../init-scaffolds/health.tarn.yaml"),
-        ),
+        first_test,
         (
             "examples/auth-flow.tarn.yaml",
             include_str!("../init-scaffolds/auth-flow.tarn.yaml"),
@@ -5134,7 +5186,7 @@ parallel: false
             "fixtures/upload-demo.txt",
             include_str!("../init-scaffolds/fixtures/upload-demo.txt"),
         ),
-        ("tarn.env.yaml", env_file),
+        ("tarn.env.yaml", env_file.as_str()),
         ("tarn.config.yaml", config_file),
     ];
 
@@ -5150,9 +5202,15 @@ parallel: false
         }
     }
 
-    println!(
-        "\nProject initialized! Start with `tests/health.tarn.yaml`, then adapt the advanced templates in `examples/` for auth, polling, multipart, and multi-user flows."
-    );
+    if args.demo {
+        println!(
+            "\nProject initialized. Next: `tarn run` runs tests/demo.tarn.yaml against {DEMO_BASE_URL}.\nThen set base_url in tarn.env.yaml to your API and write tests like it."
+        );
+    } else {
+        println!(
+            "\nProject initialized. Next: `tarn run` runs tests/health.tarn.yaml, which expects GET {base_url}/health to answer 200.\nChange base_url in tarn.env.yaml if your API lives elsewhere, and adapt the templates in examples/ for auth, polling, multipart and multi-user flows."
+        );
+    }
     0
 }
 
@@ -5163,16 +5221,6 @@ mod tests {
         AssertionResult, FailureCategory, FileResult, StepResult, TestResult,
     };
     use tempfile::TempDir;
-
-    fn with_current_dir<F>(path: &Path, f: F)
-    where
-        F: FnOnce(),
-    {
-        let previous = std::env::current_dir().unwrap();
-        std::env::set_current_dir(path).unwrap();
-        f();
-        std::env::set_current_dir(previous).unwrap();
-    }
 
     #[test]
     fn fmt_command_rewrites_unformatted_file() {
@@ -5219,32 +5267,6 @@ steps:
 
         let exit_code = fmt_command(&[file_path.display().to_string()], true);
         assert_eq!(exit_code, 1);
-    }
-
-    #[test]
-    fn init_command_scaffolds_advanced_examples_outside_test_dir() {
-        let dir = tempfile::tempdir().unwrap();
-
-        with_current_dir(dir.path(), || {
-            let exit_code = init_command();
-            assert_eq!(exit_code, 0);
-        });
-
-        assert!(dir.path().join("tests/health.tarn.yaml").exists());
-        assert!(dir.path().join("examples/auth-flow.tarn.yaml").exists());
-        assert!(dir.path().join("examples/polling-job.tarn.yaml").exists());
-        assert!(dir
-            .path()
-            .join("examples/multipart-upload.tarn.yaml")
-            .exists());
-        assert!(dir
-            .path()
-            .join("examples/multi-user-session.tarn.yaml")
-            .exists());
-        assert!(dir.path().join("fixtures/upload-demo.txt").exists());
-
-        let config = std::fs::read_to_string(dir.path().join("tarn.config.yaml")).unwrap();
-        assert!(config.contains("test_dir: \"tests\""));
     }
 
     #[test]

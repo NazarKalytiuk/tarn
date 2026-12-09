@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+#
+# A first test that passes as it is: it calls JSONPlaceholder
+# (https://jsonplaceholder.typicode.com), a free public fake REST API.
+# Point base_url in tarn.env.yaml at your own API and write tests like
+# this one for it.
+name: JSONPlaceholder demo
+tests:
+  post_and_author:
+    description: Read a post, then the user who wrote it
+    steps:
+    - name: GET /posts/1
+      request:
+        method: GET
+        url: '{{ env.base_url }}/posts/1'
+      capture:
+        user_id: $.userId
+      assert:
+        status: 200
+        body:
+          $.id: 1
+          $.title:
+            type: string
+            not_empty: true
+    - name: GET the post's author
+      request:
+        method: GET
+        url: '{{ env.base_url }}/users/{{ capture.user_id }}'
+      assert:
+        status: 200
+        body:
+          $.id: '{{ capture.user_id }}'
+          $.email:
+            type: string
+            contains: '@'
