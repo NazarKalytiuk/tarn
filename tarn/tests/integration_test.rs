@@ -9567,3 +9567,56 @@ fn validate_rejects_a_quoted_status_code() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains(":6:7: step 'a' assert.status: status \"200\" is a string, which never equals a status code; write the number: 200"), "{stdout}");
 }
+
+#[test]
+fn short_help_is_grouped_brief_and_free_of_ticket_ids() {
+    let top = tarn().arg("-h").output().unwrap();
+    let top = String::from_utf8(top.stdout).unwrap();
+    let commands: Vec<&str> = top
+        .lines()
+        .skip_while(|l| !l.starts_with("Commands:"))
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|c| *c != "help")
+        .collect();
+    assert!(commands.len() > 15, "{top}");
+
+    for command in std::iter::once(None).chain(commands.iter().map(Some)) {
+        let mut cmd = tarn();
+        if let Some(command) = command {
+            cmd.arg(command);
+        }
+        let out = cmd.arg("-h").output().unwrap();
+        let help = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            !help.contains("NAZ-"),
+            "{command:?} -h names a ticket:\n{help}"
+        );
+        for line in help.lines() {
+            assert!(
+                line.chars().count() <= 130,
+                "{command:?} -h has a {}-character line:\n{line}",
+                line.chars().count()
+            );
+        }
+    }
+
+    let run = tarn().args(["run", "-h"]).output().unwrap();
+    let run = String::from_utf8(run.stdout).unwrap();
+    for heading in [
+        "Selection:",
+        "Environment:",
+        "Output:",
+        "Execution:",
+        "Transport and TLS:",
+        "Artifacts:",
+    ] {
+        assert!(run.contains(heading), "missing {heading}:\n{run}");
+    }
+    // The details stay in --help.
+    let long = tarn().args(["run", "--help"]).output().unwrap();
+    let long = String::from_utf8(long.stdout).unwrap();
+    assert!(long.contains("serial_only: true"), "{long}");
+    assert!(!run.contains("serial_only: true"), "{run}");
+}

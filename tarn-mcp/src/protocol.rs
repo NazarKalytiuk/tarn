@@ -229,11 +229,11 @@ pub fn tools_list() -> Value {
                         "report_mode": {
                             "type": "string",
                             "enum": ["full", "summary", "failures", "agent"],
-                            "description": "Which slice of the run to return inline. `agent` (default) is the compact root-cause-first payload; `summary` and `failures` return the NAZ-401 artifacts; `full` returns the verbose JSON report. The run still writes every artifact regardless of the chosen mode."
+                            "description": "Which slice of the run to return inline. `agent` (default) is the compact root-cause-first payload; `summary` and `failures` return the `summary.json` / `failures.json` artifacts; `full` returns the verbose JSON report. The run still writes every artifact regardless of the chosen mode."
                         },
                         "allow_exec": {
                             "type": "boolean",
-                            "description": "Authorize `command:` steps (NAZ-464) to spawn child processes. False by default — every shell command in the file is otherwise reported as failure_category: skipped_by_policy. Mirrors the CLI `--allow-exec` flag and tarn.config.yaml allow_exec; pass true only after confirming the test file you're about to run is trusted to execute its embedded scripts."
+                            "description": "Authorize `command:` steps to spawn child processes. False by default — every shell command in the file is otherwise reported as failure_category: skipped_by_policy. Mirrors the CLI `--allow-exec` flag and tarn.config.yaml allow_exec; pass true only after confirming the test file you're about to run is trusted to execute its embedded scripts."
                         }
                     }
                 }
@@ -314,7 +314,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "tarn_last_failures",
-                "description": "Return the grouped failures (NAZ-402) for a specific run as structured JSON. Reads the persisted `failures.json` rather than re-running the tests. Useful for agents that want a failures-only view without loading the full report.",
+                "description": "Return the grouped failures for a specific run as structured JSON. Reads the persisted `failures.json` rather than re-running the tests. Useful for agents that want a failures-only view without loading the full report.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -376,14 +376,14 @@ pub fn tools_list() -> Value {
                         },
                         "allow_exec": {
                             "type": "boolean",
-                            "description": "Authorize `command:` steps (NAZ-464) to spawn child processes during the rerun. Same gate semantics as `tarn_run`."
+                            "description": "Authorize `command:` steps to spawn child processes during the rerun. Same gate semantics as `tarn_run`."
                         }
                     }
                 }
             },
             {
                 "name": "tarn_report",
-                "description": "Render the concise report (NAZ-404) for a persisted run: a tiny JSON envelope with totals, exit code, and grouped failures. No HTTP, no test execution — purely reads `summary.json` + `failures.json`.",
+                "description": "Render the concise report for a persisted run: a tiny JSON envelope with totals, exit code, and grouped failures. No HTTP, no test execution — purely reads `summary.json` + `failures.json`.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -400,7 +400,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "tarn_inspect",
-                "description": "Inspect a prior run's archived report (NAZ-405) at run, file, test, or step granularity. Optional `filter_category` narrows the view to one FailureCategory. Response includes artifact paths for the run that seeded the view.",
+                "description": "Inspect a prior run's archived report at run, file, test, or step granularity. Optional `filter_category` narrows the view to one FailureCategory. Response includes artifact paths for the run that seeded the view.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -552,7 +552,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "tarn_run_agent",
-                "description": "Run a suite with `report_mode=agent` pre-selected, surfacing the compact AgentReport (NAZ-412) plus artifact paths. Preferred entry point when the caller will iterate on failures. Equivalent to: tarn run --agent.",
+                "description": "Run a suite with `report_mode=agent` pre-selected, surfacing the compact AgentReport plus artifact paths. Preferred entry point when the caller will iterate on failures. Equivalent to: tarn run --agent.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -596,14 +596,14 @@ pub fn tools_list() -> Value {
                         },
                         "allow_exec": {
                             "type": "boolean",
-                            "description": "Authorize `command:` steps (NAZ-464) to spawn child processes. Same gate semantics as `tarn_run` — false by default."
+                            "description": "Authorize `command:` steps to spawn child processes. Same gate semantics as `tarn_run` — false by default."
                         }
                     }
                 }
             },
             {
                 "name": "tarn_last_root_causes",
-                "description": "Return only the root-cause failure groups (NAZ-402) for a run, without the wider failures envelope. The fastest failures-first read for an agent planning a fix. Equivalent to: tarn failures --format json (groups only).",
+                "description": "Return only the root-cause failure groups for a run, without the wider failures envelope. The fastest failures-first read for an agent planning a fix. Equivalent to: tarn failures --format json (groups only).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -620,7 +620,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "tarn_pack_context",
-                "description": "Assemble a remediation bundle (NAZ-414) from a prior run's artifacts: failing entries enriched with YAML snippets, request/response excerpts, captures lineage, and rerun hints. Supports truncation budgets for context-limited agents. Equivalent to: tarn pack-context.",
+                "description": "Assemble a remediation bundle from a prior run's artifacts: failing entries enriched with YAML snippets, request/response excerpts, captures lineage, and rerun hints. Supports truncation budgets for context-limited agents. Equivalent to: tarn pack-context.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -654,7 +654,7 @@ pub fn tools_list() -> Value {
                         "max_chars": {
                             "type": "integer",
                             "minimum": 1,
-                            "description": "Soft budget for the rendered output. Triggers structured truncation (see NAZ-414) when exceeded."
+                            "description": "Soft budget for the rendered output. Past it, lower-priority sections are trimmed first and a truncation note is appended."
                         }
                     }
                 }
