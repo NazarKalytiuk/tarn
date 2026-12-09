@@ -161,13 +161,9 @@ fn full_lifecycle_over_memory_transport() {
         .unwrap();
 
     let init_resp = recv_response(&client_conn, &init_id);
-    assert!(
-        init_resp.error.is_none(),
-        "initialize returned error: {:?}",
-        init_resp.error
-    );
-
-    let result = init_resp.result.expect("initialize must return a result");
+    let result = init_resp
+        .response_result
+        .unwrap_or_else(|error| panic!("initialize returned error: {error:?}"));
 
     // serverInfo must report name + version for client log panes.
     let server_info = result
@@ -286,9 +282,9 @@ fn full_lifecycle_over_memory_transport() {
 
     let shutdown_resp = recv_response(&client_conn, &shutdown_id);
     assert!(
-        shutdown_resp.error.is_none(),
+        shutdown_resp.response_result.is_ok(),
         "shutdown returned error: {:?}",
-        shutdown_resp.error
+        shutdown_resp.response_result
     );
 
     // ---- exit ----
@@ -358,8 +354,8 @@ fn unknown_request_returns_method_not_found() {
 
     let resp = recv_response(&client_conn, &bogus_id);
     let err = resp
-        .error
-        .expect("unsupported request must return an error");
+        .response_result
+        .expect_err("unsupported request must return an error");
     assert_eq!(err.code, lsp_server::ErrorCode::MethodNotFound as i32);
 
     // Shutdown + exit so the server thread exits cleanly.
@@ -431,7 +427,7 @@ fn commands_the_client_implements_are_not_advertised_but_still_run() {
         }))
         .unwrap();
     let result = recv_response(&client_conn, &init_id)
-        .result
+        .response_result
         .expect("initialize must return a result");
     let caps: ServerCapabilities = serde_json::from_value(result["capabilities"].clone()).unwrap();
     let advertised = caps.execute_command_provider.unwrap().commands;
@@ -468,8 +464,9 @@ fn commands_the_client_implements_are_not_advertised_but_still_run() {
         .unwrap();
     let exec = recv_response(&client_conn, &exec_id);
     assert!(
-        exec.error
+        exec.response_result
             .as_ref()
+            .err()
             .map(|e| e.code != lsp_server::ErrorCode::MethodNotFound as i32)
             .unwrap_or(true),
         "tarn.debugTest must still be dispatched: {exec:?}"
@@ -666,11 +663,11 @@ fn a_run_in_flight_does_not_block_other_requests_and_runs_the_buffer() {
         }))
         .unwrap();
     let symbols = recv_response_within(&conn, &symbols_id, std::time::Duration::from_secs(5));
-    assert!(symbols.error.is_none(), "{symbols:?}");
+    assert!(symbols.response_result.is_ok(), "{symbols:?}");
 
     release.send(()).unwrap();
     let run = recv_response_within(&conn, &run_id, std::time::Duration::from_secs(10));
-    let data = &run.result.expect("run result")["data"];
+    let data = &run.response_result.expect("run result")["data"];
     assert_eq!(
         data["summary"]["status"], "PASSED",
         "the buffer ran: {data}"

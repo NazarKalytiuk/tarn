@@ -21,7 +21,7 @@ path = "src/main.rs"
 
 [dependencies]
 tarn = { version = "0.15.0", path = "../tarn" }
-lsp-server = "0.7"
+lsp-server = "0.10"
 lsp-types = "0.95"
 # lsp-server uses crossbeam-channel under the hood. We depend on it
 # explicitly so the main loop can call `recv_timeout` and distinguish

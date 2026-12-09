@@ -249,9 +249,12 @@ fn request_document_symbol(client_conn: &Connection, uri: &Url) -> DocumentSymbo
             panic!("timed out waiting for documentSymbol response");
         }
         match client_conn.receiver.recv_timeout(remaining) {
-            Ok(Message::Response(Response { id, result, error })) if id == req_id => {
-                assert!(error.is_none(), "documentSymbol returned error: {error:?}");
-                let value = result.expect("documentSymbol had neither result nor error");
+            Ok(Message::Response(Response {
+                id,
+                response_result,
+            })) if id == req_id => {
+                let value = response_result
+                    .unwrap_or_else(|error| panic!("documentSymbol returned error: {error:?}"));
                 return serde_json::from_value(value).expect("documentSymbol response shape");
             }
             Ok(_) => {}
@@ -324,7 +327,11 @@ fn handshake(client_conn: &Connection) {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break;
             }
         }

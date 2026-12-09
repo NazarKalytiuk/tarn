@@ -239,9 +239,12 @@ fn request_references(
             panic!("timed out waiting for references response");
         }
         match client_conn.receiver.recv_timeout(remaining) {
-            Ok(Message::Response(Response { id, result, error })) if id == req_id => {
-                assert!(error.is_none(), "references returned error: {error:?}");
-                let value = result.expect("references had neither result nor error");
+            Ok(Message::Response(Response {
+                id,
+                response_result,
+            })) if id == req_id => {
+                let value = response_result
+                    .unwrap_or_else(|error| panic!("references returned error: {error:?}"));
                 return serde_json::from_value(value).expect("references response shape");
             }
             Ok(_) => {}
@@ -300,7 +303,11 @@ fn handshake_with_root(client_conn: &Connection, root: &TempDir) {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break;
             }
         }

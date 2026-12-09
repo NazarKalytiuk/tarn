@@ -204,9 +204,12 @@ fn request_definition(
             panic!("timed out waiting for definition response");
         }
         match client_conn.receiver.recv_timeout(remaining) {
-            Ok(Message::Response(Response { id, result, error })) if id == req_id => {
-                assert!(error.is_none(), "definition returned error: {error:?}");
-                let value = result.expect("definition had neither result nor error");
+            Ok(Message::Response(Response {
+                id,
+                response_result,
+            })) if id == req_id => {
+                let value = response_result
+                    .unwrap_or_else(|error| panic!("definition returned error: {error:?}"));
                 // `null` deserialises to `Option<GotoDefinitionResponse>::None`
                 // — the handler returns `None` for non-navigable tokens.
                 return serde_json::from_value(value).expect("definition response shape");
@@ -260,7 +263,11 @@ fn handshake(client_conn: &Connection) {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break;
             }
         }
