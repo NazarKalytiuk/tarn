@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `tarn-lsp` ran `tarn.runFile` / `runTest` / `runStep` / `runLastFailures` on its message loop, so hover, completion and diagnostics stopped for as long as a run waited on the network, and it ran the file on disk rather than the open buffer. Runs now go on a thread of their own and use the buffer, unsaved edits included. `docs/commands.json` no longer lists these, `tarn.diffLastPassing` and `tarn.getCaptureState` as stubs.
 - `tarn-lsp` rename and find-references walked the workspace once per session: a `.tarn.yaml` created, changed or deleted on disk afterwards (a `git checkout`, another editor) was missed, or a deleted file was still edited. Each query now brings the index up to date, re-reading only files whose size or mtime changed; open buffers still win over their files.
 - `tarn-lsp` advertised `tarn.captureField`, `tarn.scaffoldAssertFromResponse` and `tarn.renameCapture` but answered them with `not_yet_implemented`. They now return the `WorkspaceEdit` the matching code action or rename makes, for the open buffer or the file on disk (see `docs/commands.json`).
 - `tarn-lsp` exited when a client sent a notification whose params did not parse (one bad `didChange` ended the session); it now logs and drops it.

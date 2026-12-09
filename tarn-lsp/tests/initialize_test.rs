@@ -597,3 +597,101 @@ fn a_malformed_notification_does_not_stop_the_server() {
 
     stop_server(conn, server_thread);
 }
+
+/// A run waits on the network; the server must keep answering the
+/// editor meanwhile, and run the open buffer rather than the file.
+#[test]
+fn a_run_in_flight_does_not_block_other_requests_and_runs_the_buffer() {
+    use std::io::{Read, Write};
+    use std::sync::mpsc;
+
+    // An API that takes the request, then answers only when released.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (arrived_tx, arrived) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let api = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 2048];
+        let _ = stream.read(&mut buf).unwrap();
+        arrived_tx.send(()).unwrap();
+        release_rx.recv().unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .unwrap();
+    });
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("slow.tarn.yaml");
+    let file = |status: u16| {
+        format!(
+            "name: slow\nsteps:\n  - name: get\n    request:\n      method: GET\n      url: \"http://127.0.0.1:{port}/\"\n    assert:\n      status: {status}\n"
+        )
+    };
+    // On disk the step expects 500; the unsaved buffer expects 200.
+    std::fs::write(&path, file(500)).unwrap();
+    let uri = Url::from_file_path(&path).unwrap();
+
+    let (conn, server_thread) = start_server();
+    send_notification(
+        &conn,
+        DidOpenTextDocument::METHOD,
+        serde_json::to_value(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem::new(uri.clone(), "tarn".into(), 1, file(200)),
+        })
+        .unwrap(),
+    );
+    let run_id: RequestId = 10.into();
+    conn.sender
+        .send(Message::Request(Request {
+            id: run_id.clone(),
+            method: "workspace/executeCommand".to_owned(),
+            params: serde_json::json!({
+                "command": "tarn.runFile",
+                "arguments": [{ "file": uri }],
+            }),
+        }))
+        .unwrap();
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the run reached the API");
+
+    // The run is waiting on the API; another request is answered.
+    let symbols_id: RequestId = 11.into();
+    conn.sender
+        .send(Message::Request(Request {
+            id: symbols_id.clone(),
+            method: "textDocument/documentSymbol".to_owned(),
+            params: serde_json::json!({ "textDocument": { "uri": uri } }),
+        }))
+        .unwrap();
+    let symbols = recv_response_within(&conn, &symbols_id, std::time::Duration::from_secs(5));
+    assert!(symbols.error.is_none(), "{symbols:?}");
+
+    release.send(()).unwrap();
+    let run = recv_response_within(&conn, &run_id, std::time::Duration::from_secs(10));
+    let data = &run.result.expect("run result")["data"];
+    assert_eq!(
+        data["summary"]["status"], "PASSED",
+        "the buffer ran: {data}"
+    );
+    api.join().unwrap();
+    stop_server(conn, server_thread);
+}
+
+/// The response with id `expected`, failing if none comes within `limit`.
+fn recv_response_within(
+    conn: &Connection,
+    expected: &RequestId,
+    limit: std::time::Duration,
+) -> Response {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match conn.receiver.recv_timeout(left) {
+            Ok(Message::Response(resp)) if &resp.id == expected => return resp,
+            Ok(_) => continue,
+            Err(e) => panic!("no response {expected:?} within {limit:?}: {e}"),
+        }
+    }
+}

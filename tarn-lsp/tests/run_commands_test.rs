@@ -13,7 +13,7 @@ use serde_json::json;
 use tarn_lsp::diff::{execute_diff_last_passing, DiffLastPassingArgs, InMemoryFixtureSource};
 use tarn_lsp::run_commands::{
     execute_run_file, execute_run_test, extract_failures, CapturingSink, LastRunArtifact,
-    RunFileArgs, RunTestArgs, PROGRESS_NOTIFICATION,
+    OpenBuffers, RunFileArgs, RunTestArgs, PROGRESS_NOTIFICATION,
 };
 use tempfile::TempDir;
 
@@ -56,6 +56,7 @@ fn run_file_returns_wrapped_envelope_with_schema_version() {
             file: path.display().to_string(),
             env: None,
         },
+        &OpenBuffers::default(),
         &sink,
     )
     .expect("run_file ok");
@@ -81,6 +82,7 @@ fn run_file_emits_progress_notifications_per_step() {
             file: path.display().to_string(),
             env: None,
         },
+        &OpenBuffers::default(),
         &sink,
     )
     .expect("run_file ok");
@@ -114,6 +116,7 @@ fn run_test_filters_down_to_the_named_test() {
             test: "alpha".to_string(),
             env: None,
         },
+        &OpenBuffers::default(),
         &sink,
     )
     .expect("run_test ok");
@@ -152,6 +155,7 @@ fn run_file_merges_project_cacert_into_runtime() {
             file: path.display().to_string(),
             env: None,
         },
+        &OpenBuffers::default(),
         &sink,
     );
 
@@ -361,6 +365,7 @@ tests:
             file: path.display().to_string(),
             env: None,
         },
+        &OpenBuffers::default(),
         &CapturingSink::new(),
     )
     .expect("run_file ok");
@@ -399,6 +404,7 @@ fn diff_last_passing_compares_the_fixtures_a_run_records() {
                 file: path.display().to_string(),
                 env: None,
             },
+            &OpenBuffers::default(),
             &CapturingSink::new(),
         )
         .expect("run_file ok")
@@ -421,5 +427,49 @@ fn diff_last_passing_compares_the_fixtures_a_run_records() {
         diff["data"]["status"],
         json!({ "was": 200, "now": 401 }),
         "{diff}"
+    );
+}
+
+#[test]
+fn a_run_uses_the_open_buffer_over_the_file_on_disk() {
+    let dir = TempDir::new().unwrap();
+    let path = write_fixture(&dir);
+    let unsaved = DRY_FIXTURE.replace("  alpha:", "  from_buffer:");
+    let mut buffers = OpenBuffers::default();
+    buffers.insert(&path, unsaved);
+
+    let envelope = execute_run_file(
+        &RunFileArgs {
+            file: path.display().to_string(),
+            env: None,
+        },
+        &buffers,
+        &CapturingSink::new(),
+    )
+    .expect("run_file ok");
+    let names: Vec<&str> = envelope.data["files"][0]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["from_buffer", "beta"]);
+
+    // A buffer that does not parse is reported, though the file would.
+    buffers.insert(&path, "name: [unclosed\n".to_owned());
+    let err = execute_run_file(
+        &RunFileArgs {
+            file: path.display().to_string(),
+            env: None,
+        },
+        &buffers,
+        &CapturingSink::new(),
+    )
+    .expect_err("the buffer does not parse");
+    assert!(
+        err.message
+            .starts_with(&format!("failed to parse `{}`", path.display())),
+        "{}",
+        err.message
     );
 }

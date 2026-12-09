@@ -8,35 +8,38 @@
     {
       "id": "tarn.runTest",
       "title": "Run test",
-      "status": "stub",
+      "status": "implemented",
       "params": {
-        "file": "string (path to .tarn.yaml)",
-        "test": "string (test name)"
+        "file": "string (path or file URI)",
+        "test": "string (test name)",
+        "env": "string (optional)"
       },
       "returns": "RunOutcome v1",
-      "implementation": "NAZ-256: emits `not_yet_implemented` stub today"
+      "notes": "Runs off the server's message loop (other requests are answered meanwhile) and streams tarn/progress notifications. A file open in the editor runs as its buffer reads, unsaved edits included; includes and env files come from disk."
     },
     {
       "id": "tarn.runStep",
       "title": "Run step",
-      "status": "stub",
+      "status": "implemented",
       "params": {
-        "file": "string (path)",
+        "file": "string (path or file URI)",
         "test": "string",
-        "step": "string | number (name or 0-based index)"
+        "step": "string | number (name or 0-based index)",
+        "env": "string (optional)"
       },
       "returns": "RunOutcome v1",
-      "implementation": "NAZ-256"
+      "notes": "Runs off the server's message loop (other requests are answered meanwhile) and streams tarn/progress notifications. A file open in the editor runs as its buffer reads, unsaved edits included; includes and env files come from disk."
     },
     {
       "id": "tarn.runFile",
       "title": "Run file",
-      "status": "stub",
+      "status": "implemented",
       "params": {
-        "file": "string (path)"
+        "file": "string (path or file URI)",
+        "env": "string (optional)"
       },
       "returns": "RunOutcome v1",
-      "implementation": "NAZ-256"
+      "notes": "Runs off the server's message loop (other requests are answered meanwhile) and streams tarn/progress notifications. A file open in the editor runs as its buffer reads, unsaved edits included; includes and env files come from disk."
     },
     {
       "id": "tarn.debugTest",
@@ -87,10 +90,13 @@
     {
       "id": "tarn.runLastFailures",
       "title": "Rerun last failures",
-      "status": "stub",
-      "params": {},
+      "status": "implemented",
+      "params": {
+        "path": "string (optional — .tarn/last-run.json found from the working directory)",
+        "env": "string (optional — defaults to the env of the recorded run)"
+      },
       "returns": "RunOutcome v1",
-      "implementation": "NAZ-256"
+      "notes": "Reruns every (file, test) that failed in .tarn/last-run.json. Runs off the server's message loop (other requests are answered meanwhile) and streams tarn/progress notifications. A file open in the editor runs as its buffer reads, unsaved edits included; includes and env files come from disk."
     },
     {
       "id": "tarn.explainFailure",
@@ -106,14 +112,14 @@
     {
       "id": "tarn.diffLastPassing",
       "title": "Diff against last passing",
-      "status": "stub",
+      "status": "implemented",
       "params": {
-        "file": "string (path)",
+        "file": "string (path or file URI)",
         "test": "string",
-        "step": "string | number"
+        "step": "number (0-based index)"
       },
       "returns": "Diff v1",
-      "implementation": "NAZ-256"
+      "notes": "Compares the step's latest recorded response with its last passing one; { error: \"no_baseline\" } when no passing run is recorded."
     },
     {
       "id": "tarn.evaluateJsonpath",
@@ -140,13 +146,11 @@
     {
       "id": "tarn.getCaptureState",
       "title": "Get capture state",
-      "status": "stub",
+      "status": "implemented",
       "params": {
-        "file": "string (path)",
-        "test": "string"
+        "sessionId": "string (from tarn.debugTest)"
       },
-      "returns": "CaptureState v1 { captures: { name: value } }",
-      "implementation": "NAZ-256"
+      "returns": "CaptureState v1 { captures: { name: value } }"
     },
     {
       "id": "tarn.captureField",
