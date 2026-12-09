@@ -2,7 +2,10 @@
 //! mistakes a run only finds when it reaches the step: captures that no
 //! step sets before they are used, and JSONPath / regex syntax.
 
-use super::{mapping_value, steps_with_paths, visit_step_templates, Issues, STEP_CONTAINER_KEYS};
+use super::{
+    mapping_value, steps_with_paths, visit_step_templates, Issues, STEP_CONTAINER_KEYS,
+    TEST_STEP_KEYS,
+};
 use crate::model::{Assertion, CaptureSpec, Step, TestFile};
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -42,8 +45,9 @@ impl Captures {
 /// Every `{{ capture.x }}` in a step for which no step it can see sets
 /// `x` (`root` is the file with includes expanded). Setup captures are
 /// visible to every test, the flat steps and teardown; each test or the
-/// flat steps add their own, in order. A step sees its own captures, as
-/// assertions run after they are taken.
+/// flat steps add their own, in order, and a test's teardown sees its
+/// test's. A step sees its own captures, as assertions run after they
+/// are taken.
 pub(super) fn undefined_captures(root: &serde_yaml::Value) -> Vec<CaptureReference> {
     let Some(map) = root.as_mapping() else {
         return Vec::new();
@@ -65,9 +69,26 @@ pub(super) fn undefined_captures(root: &serde_yaml::Value) -> Vec<CaptureReferen
             )
         })
         .unwrap_or_default();
+    // A test's steps hand their captures to the test's teardown, which
+    // follows them in `lists`.
+    let mut test_captures: HashMap<&str, Captures> = HashMap::new();
     for (at, steps) in &lists {
-        if at != "root.setup" {
-            check_list(at, steps, &setup, &setters, &mut found);
+        if at == "root.setup" {
+            continue;
+        }
+        let inherited = match at
+            .strip_suffix(".teardown")
+            .and_then(|test| test_captures.get(test))
+        {
+            Some(captures) if at.starts_with("root.tests.") => captures.clone(),
+            _ => setup.clone(),
+        };
+        let visible = check_list(at, steps, &inherited, &setters, &mut found);
+        if let Some(test) = at
+            .strip_suffix(".steps")
+            .filter(|_| at.starts_with("root.tests."))
+        {
+            test_captures.insert(test, visible);
         }
     }
     found
@@ -86,12 +107,14 @@ fn step_lists(root: &serde_yaml::Mapping) -> Vec<(String, &[serde_yaml::Value])>
         .into_iter()
         .flatten()
     {
-        let steps = group
-            .as_mapping()
-            .and_then(|g| mapping_value(g, "steps"))
-            .and_then(|s| s.as_sequence());
-        if let (Some(name), Some(steps)) = (name.as_str(), steps) {
-            lists.push((format!("root.tests.{name}.steps"), steps.as_slice()));
+        for key in TEST_STEP_KEYS {
+            let steps = group
+                .as_mapping()
+                .and_then(|g| mapping_value(g, key))
+                .and_then(|s| s.as_sequence());
+            if let (Some(name), Some(steps)) = (name.as_str(), steps) {
+                lists.push((format!("root.tests.{name}.{key}"), steps.as_slice()));
+            }
         }
     }
     lists
@@ -147,7 +170,7 @@ fn check_list(
                     "`{{{{ {expr} }}}}` is used before step '{setter}' ({setter_at}) captures `{name}`"
                 ),
                 Some((setter_at, setter)) => format!(
-                    "`{{{{ {expr} }}}}` uses `{name}`, which step '{setter}' ({setter_at}) captures, but this step cannot see it: each test, the flat steps and teardown see only the setup captures and their own"
+                    "`{{{{ {expr} }}}}` uses `{name}`, which step '{setter}' ({setter_at}) captures, but this step cannot see it: each test, the flat steps and the file's teardown see only the setup captures and their own (a test's teardown also sees its test's)"
                 ),
                 None => format!("`{{{{ {expr} }}}}` uses `{name}`, which no step captures"),
             };
@@ -392,6 +415,54 @@ teardown:
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    fn a_test_teardown_sees_its_test_captures_and_no_other() {
+        let yaml = "\
+name: cleanup
+tests:
+  first:
+    steps:
+      - name: create
+        request: { method: POST, url: http://x }
+        capture: { id: $.id }
+    teardown:
+      - name: delete
+        request: { method: DELETE, url: \"http://x/{{ capture.id }}\" }
+        capture: { gone: $.ok }
+      - name: check
+        request: { method: GET, url: \"http://x/{{ capture.id }}?g={{ capture.gone }}\" }
+  second:
+    steps:
+      - name: other
+        request: { method: GET, url: http://x }
+    teardown:
+      - name: wrong test
+        request: { method: DELETE, url: \"http://x/{{ capture.id }}\" }
+      - name: too early
+        request: { method: DELETE, url: \"http://x/{{ capture.later }}\" }
+      - name: sets later
+        request: { method: GET, url: http://x }
+        capture: { later: $.x }
+";
+        let found = located(yaml);
+        let lines: Vec<usize> = found.iter().map(|f| f.0).collect();
+        assert_eq!(lines, vec![20, 22], "{found:?}");
+        assert!(
+            found[0]
+                .2
+                .contains("(root.tests.first.steps[0]) captures, but this step cannot see it"),
+            "{}",
+            found[0].2
+        );
+        assert!(
+            found[1]
+                .2
+                .contains("is used before step 'sets later' (root.tests.second.teardown[2])"),
+            "{}",
+            found[1].2
+        );
     }
 
     #[test]

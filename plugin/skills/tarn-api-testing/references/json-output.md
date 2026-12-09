@@ -55,9 +55,12 @@ Structured output from `tarn run --format json`. Designed for programmatic consu
     "user_id": "usr_123",
     "token": null
   },
-  "steps": [ ... ]
+  "steps": [ ... ],
+  "teardown": [ ... ]
 }
 ```
+
+`teardown` lists the test's own teardown steps and is present only when the test has one. A failed teardown step fails the test.
 
 `captures` shows all captured values at the end of the test group. Missing or failed captures appear as `null`.
 

@@ -31,6 +31,17 @@ tests:
         request:
           method: DELETE
           url: "http://localhost/users/1"
+    teardown:
+      - name: Purge user
+        request:
+          method: DELETE
+          url: "http://localhost/purge"
+        capture:
+          purged: "$.ok"
+      - name: Confirm purge
+        request:
+          method: GET
+          url: "http://localhost/confirm"
   other_flow:
     steps:
       - name: Unrelated
@@ -45,6 +56,12 @@ teardown:
     request:
       method: POST
       url: "http://localhost/cleanup"
+    capture:
+      cleaned: "$.n"
+  - name: Report
+    request:
+      method: GET
+      url: "http://localhost/report"
 `;
 
 function offsetOf(needle: string): number {
@@ -111,18 +128,34 @@ describe("collectVisibleCaptures", () => {
     expect(names).toEqual(["auth_token", "session_id"]);
   });
 
-  it("inside teardown, every declared capture is in scope", () => {
-    const offset = offsetOf("http://localhost/cleanup");
+  it("inside a test's teardown, every capture of its steps is in scope", () => {
+    const offset = offsetOf("http://localhost/purge");
     const captures = collectVisibleCaptures(SOURCE, offset);
     const names = captures.map((c) => c.name).sort();
     expect(names).toEqual([
       "auth_token",
       "created_at",
       "display_name",
-      "pong",
       "session_id",
       "user_id",
     ]);
+    expect(captures.find((c) => c.name === "user_id")?.testName).toBe("create_flow");
+  });
+
+  it("a test's teardown also sees its own earlier teardown steps", () => {
+    const offset = offsetOf("http://localhost/confirm");
+    const names = collectVisibleCaptures(SOURCE, offset).map((c) => c.name);
+    expect(names).toContain("purged");
+    expect(names).not.toContain("pong");
+  });
+
+  it("inside the file's teardown, only setup and earlier teardown captures are in scope", () => {
+    // Tests work on copies of the setup captures: none reaches the
+    // file's teardown.
+    const first = collectVisibleCaptures(SOURCE, offsetOf("http://localhost/cleanup"));
+    expect(first.map((c) => c.name).sort()).toEqual(["auth_token", "session_id"]);
+    const second = collectVisibleCaptures(SOURCE, offsetOf("http://localhost/report"));
+    expect(second.map((c) => c.name).sort()).toEqual(["auth_token", "cleaned", "session_id"]);
   });
 
   it("returns nothing for malformed YAML without throwing", () => {

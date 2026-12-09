@@ -100,6 +100,7 @@ fn example_outputs() {
                 duration_ms: 80,
                 step_results: vec![step],
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         }],

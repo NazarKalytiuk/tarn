@@ -98,8 +98,9 @@ pub struct LintOptions {
 }
 
 /// Iterator-friendly view of every step in a [`TestFile`] paired with a
-/// synthetic `step_path`. Setup and teardown steps are included so
-/// rules see the whole surface; per-rule logic can filter further.
+/// synthetic `step_path`. Setup and teardown steps, the file's and each
+/// test's (`FILE::TEST::teardown::STEP`), are included so rules see the
+/// whole surface; per-rule logic can filter further.
 ///
 /// `file_path` is the *file-system* path the file was loaded from,
 /// used as the stable prefix in `FILE::TEST::STEP` selectors. Tarn's
@@ -117,6 +118,12 @@ pub(crate) fn walk_steps<'a>(file: &'a TestFile, file_path: &str) -> Vec<(String
     for (test_name, group) in &file.tests {
         for step in &group.steps {
             out.push((format!("{}::{}::{}", file_path, test_name, step.name), step));
+        }
+        for step in &group.teardown {
+            out.push((
+                format!("{}::{}::teardown::{}", file_path, test_name, step.name),
+                step,
+            ));
         }
     }
     for step in &file.teardown {
@@ -199,6 +206,28 @@ pub fn lint_path(path: &Path, opts: &LintOptions) -> Result<Vec<Finding>, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn walk_steps_visits_each_test_teardown_after_its_steps() {
+        let file = parser::parse_str(
+            "name: f\nsetup:\n  - name: s\n    request: { method: GET, url: http://x }\ntests:\n  t:\n    steps:\n      - name: a\n        request: { method: GET, url: http://x }\n    teardown:\n      - name: b\n        request: { method: GET, url: http://x }\nteardown:\n  - name: c\n    request: { method: GET, url: http://x }\n",
+            std::path::Path::new("f.tarn.yaml"),
+        )
+        .unwrap();
+        let paths: Vec<String> = walk_steps(&file, "f.tarn.yaml")
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                "f.tarn.yaml::setup::s",
+                "f.tarn.yaml::t::a",
+                "f.tarn.yaml::t::teardown::b",
+                "f.tarn.yaml::teardown::c",
+            ]
+        );
+    }
 
     #[test]
     fn severity_ordering_lets_threshold_filter_correctly() {

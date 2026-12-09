@@ -23,6 +23,8 @@ export interface TestRange {
   description: string | null;
   nameRange: vscode.Range;
   steps: StepRange[];
+  /** The test's own `teardown:` steps; absent when it has none. */
+  teardown?: StepRange[];
 }
 
 export interface FileRanges {
@@ -112,7 +114,14 @@ function collectTests(root: YAMLMap, lineCounter: LineCounter): TestRange[] {
     }
     const description = getScalarString(value, "description") ?? null;
     const steps = collectStepSequence(value, "steps", lineCounter);
-    results.push({ name, description, nameRange, steps });
+    const teardown = collectStepSequence(value, "teardown", lineCounter);
+    results.push({
+      name,
+      description,
+      nameRange,
+      steps,
+      ...(teardown.length > 0 ? { teardown } : {}),
+    });
   }
   return results;
 }

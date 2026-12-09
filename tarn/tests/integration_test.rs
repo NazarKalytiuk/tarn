@@ -466,6 +466,7 @@ fn golden_run_result() -> RunResult {
                     },
                 ],
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![StepResult {
                 name: "Cleanup".into(),
@@ -3918,7 +3919,21 @@ tests:
         request:
           method: GET
           url: "http://localhost/me"
+    teardown:
+      - name: logout
+        request:
+          method: POST
+          url: "http://localhost/logout"
 "#,
+    );
+
+    let human = tarn().args(["list", "--file", &file]).output().unwrap();
+    let human = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        human.contains(
+            "      - fetch_profile\n      teardown: 1 step(s)\n    teardown: 1 step(s)\n"
+        ),
+        "{human}"
     );
 
     let output = tarn()
@@ -3977,6 +3992,7 @@ tests:
     assert_eq!(group_steps.len(), 2);
     assert_eq!(group_steps[0]["name"].as_str().unwrap(), "login");
     assert_eq!(group_steps[1]["name"].as_str().unwrap(), "fetch_profile");
+    assert_eq!(happy["teardown"][0]["name"], "logout");
 }
 
 #[test]
@@ -9315,6 +9331,11 @@ tests:
           until: {{ status: 200 }}
           interval: 10ms
           max_attempts: 2
+    teardown:
+      - name: clean up
+        request: {{ method: GET, url: "{base}/health" }}
+        assert:
+          status: 500
 "#,
             base = server.base_url()
         ),
@@ -9330,6 +9351,10 @@ tests:
     let stdout = String::from_utf8(run.stdout).unwrap();
     assert_report_matches_schema(&validator, "stdout report", &stdout);
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    // A failed test teardown step carries its request and response too.
+    let clean_up = &report["files"][0]["tests"][0]["teardown"][0];
+    assert_eq!(clean_up["status"], "FAILED");
+    assert_eq!(clean_up["response"]["status"], 200);
     let multipart = &report["files"][0]["tests"][0]["steps"][0]["request"]["multipart"];
     assert_eq!(
         multipart["fields"],
@@ -10419,4 +10444,335 @@ fn watch_runs_new_test_files_and_reruns_on_body_file_changes() {
     write_test_file(&dir, "tests/body.json", "{\"n\": 2}");
     watching.wait_for("the reader to rerun", |out, _| runs_of(out, "reader") == 2);
     assert_eq!(runs_of(&watching.stdout.lock().unwrap(), "newcomer"), 1);
+}
+
+/// A file whose tests create users on the demo server and delete them
+/// in their own `teardown:`. The file's teardown checks none is left.
+fn cleanup_file(base: &str) -> String {
+    format!(
+        r#"name: cleanup
+defaults:
+  headers:
+    Content-Type: application/json
+setup:
+  - name: login
+    request:
+      method: POST
+      url: "{base}/auth/login"
+      body: {{ email: admin@example.com, password: password123 }}
+    capture:
+      token: $.token
+tests:
+  passes:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: "{base}/users"
+          headers: AUTH
+          body: {{ name: Pat, email: pat@example.com }}
+        capture:
+          user_id: $.id
+        assert:
+          status: 201
+    teardown:
+      - name: delete
+        request:
+          method: DELETE
+          url: "{base}/users/{{{{ capture.user_id }}}}"
+          headers: AUTH
+        assert:
+          status: 204
+  fails:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: "{base}/users"
+          headers: AUTH
+          body: {{ name: Sam, email: sam@example.com }}
+        capture:
+          user_id: $.id
+        assert:
+          status: 201
+      - name: wrong expectation
+        request:
+          method: GET
+          url: "{base}/users/{{{{ capture.user_id }}}}"
+          headers: AUTH
+        assert:
+          status: 500
+      - name: after the failure
+        request:
+          method: GET
+          url: "{base}/health"
+    teardown:
+      - name: delete
+        request:
+          method: DELETE
+          url: "{base}/users/{{{{ capture.user_id }}}}"
+          headers: AUTH
+        assert:
+          status: 204
+      - name: gone
+        request:
+          method: GET
+          url: "{base}/users/{{{{ capture.user_id }}}}"
+          headers: AUTH
+        assert:
+          status: 404
+  never_created:
+    steps:
+      - name: create with a bad email
+        request:
+          method: POST
+          url: "{base}/users"
+          headers: AUTH
+          body: {{ name: Bad, email: nope }}
+        capture:
+          user_id:
+            jsonpath: $.id
+            optional: true
+        assert:
+          status: 201
+    teardown:
+      - name: delete
+        if: "{{{{ capture.user_id }}}}"
+        request:
+          method: DELETE
+          url: "{base}/users/{{{{ capture.user_id }}}}"
+          headers: AUTH
+teardown:
+  - name: none left
+    request:
+      method: GET
+      url: "{base}/users"
+      headers: AUTH
+    assert:
+      body:
+        "$.meta.totalCount": 0
+"#
+    )
+    .replace("AUTH", r#"{ Authorization: "Bearer {{ capture.token }}" }"#)
+}
+
+fn test_named<'a>(report: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+    report["files"][0]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap_or_else(|| panic!("no test {name} in {report}"))
+}
+
+fn step_names_and_status(steps: &serde_json::Value) -> Vec<(String, String)> {
+    steps
+        .as_array()
+        .unwrap_or_else(|| panic!("not a step list: {steps}"))
+        .iter()
+        .map(|s| {
+            (
+                s["name"].as_str().unwrap().to_string(),
+                s["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_test_teardown_cleans_up_after_a_pass_a_failure_and_a_fail_fast_stop() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(&dir, "cleanup.tarn.yaml", &cleanup_file(&server.base_url()));
+
+    let (code, report, stderr) = run_json(&dir, &["--fail-fast-within-test"]);
+    assert_eq!(code, Some(1), "{stderr}");
+
+    let passes = test_named(&report, "passes");
+    assert_eq!(passes["status"], "PASSED");
+    assert_eq!(
+        step_names_and_status(&passes["teardown"]),
+        [("delete".into(), "PASSED".into())]
+    );
+
+    // The failure stops the test's steps, not its teardown, which sees
+    // the id the test captured.
+    let fails = test_named(&report, "fails");
+    assert_eq!(fails["status"], "FAILED");
+    let skipped = &fails["steps"][2];
+    assert_eq!(skipped["failure_category"], "skipped_due_to_fail_fast");
+    assert_eq!(
+        step_names_and_status(&fails["teardown"]),
+        [
+            ("delete".into(), "PASSED".into()),
+            ("gone".into(), "PASSED".into())
+        ]
+    );
+
+    // No id was captured: `if:` skips the delete cleanly.
+    let never = test_named(&report, "never_created");
+    assert_eq!(never["status"], "FAILED");
+    assert_eq!(never["teardown"][0]["status"], "PASSED");
+    assert_eq!(
+        never["teardown"][0]["failure_category"],
+        "skipped_by_condition"
+    );
+
+    // Every record is gone by the time the file's teardown runs.
+    assert_eq!(
+        step_names_and_status(&report["files"][0]["teardown"]),
+        [("none left".into(), "PASSED".into())],
+        "{report}"
+    );
+    // Teardown steps count: 1 setup, 5 test steps, 4 test teardown
+    // steps, 1 file teardown.
+    assert_eq!(report["summary"]["steps"]["total"], 11);
+}
+
+#[test]
+fn a_failed_test_teardown_step_fails_the_test_and_the_rest_still_run() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(
+        &dir,
+        "td.tarn.yaml",
+        &format!(
+            "name: td\ntests:\n  t:\n    steps:\n      - name: ok\n        request: {{ method: GET, url: \"{0}/health\" }}\n    teardown:\n      - name: broken\n        request: {{ method: GET, url: \"{0}/health\" }}\n        assert: {{ status: 500 }}\n      - name: still runs\n        request: {{ method: GET, url: \"{0}/health\" }}\nteardown:\n  - name: file broken\n    request: {{ method: GET, url: \"{0}/health\" }}\n    assert: {{ status: 500 }}\n  - name: file still runs\n    request: {{ method: GET, url: \"{0}/health\" }}\n",
+            server.base_url()
+        ),
+    );
+
+    // Clean-up never stops at a failure, fail-fast or not.
+    let (code, report, stderr) = run_json(&dir, &["--fail-fast-within-test"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    let t = test_named(&report, "t");
+    assert_eq!(t["status"], "FAILED");
+    assert_eq!(t["steps"][0]["status"], "PASSED");
+    assert_eq!(
+        step_names_and_status(&t["teardown"]),
+        [
+            ("broken".into(), "FAILED".into()),
+            ("still runs".into(), "PASSED".into())
+        ]
+    );
+    assert_eq!(
+        step_names_and_status(&report["files"][0]["teardown"]),
+        [
+            ("file broken".into(), "FAILED".into()),
+            ("file still runs".into(), "PASSED".into())
+        ]
+    );
+
+    // Each format names the phase.
+    let llm = tarn()
+        .args([
+            "run",
+            "--format",
+            "llm",
+            "--no-last-run-json",
+            "td.tarn.yaml",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let llm = String::from_utf8_lossy(&llm.stdout);
+    assert!(
+        llm.contains("FAIL td.tarn.yaml::t::<teardown>::broken\n"),
+        "{llm}"
+    );
+
+    let human = tarn()
+        .args([
+            "run",
+            "--format",
+            "human",
+            "--no-last-run-json",
+            "td.tarn.yaml",
+        ])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let human = String::from_utf8_lossy(&human.stdout);
+    let at = |needle: &str| {
+        human
+            .find(needle)
+            .unwrap_or_else(|| panic!("no {needle:?} in {human}"))
+    };
+    assert!(
+        at("ok") < at("t teardown") && at("t teardown") < at("broken"),
+        "{human}"
+    );
+
+    let ndjson = tarn()
+        .args(["run", "--ndjson", "td.tarn.yaml"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&ndjson.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let broken: Vec<&serde_json::Value> = events.iter().filter(|e| e["step"] == "broken").collect();
+    assert_eq!(broken.len(), 2, "started and finished: {events:?}");
+    for event in &broken {
+        assert_eq!(event["phase"], "test_teardown");
+        assert_eq!(event["test"], "t");
+        assert_eq!(event["step_index"], 0);
+    }
+    let finished = events
+        .iter()
+        .find(|e| e["event"] == "test_finished")
+        .unwrap();
+    assert_eq!(finished["steps"]["total"], 3);
+    assert_eq!(finished["steps"]["failed"], 1);
+
+    let run_dir = dir
+        .path()
+        .join(".tarn/runs")
+        .join(run_id_from_stderr(&String::from_utf8_lossy(&ndjson.stderr)));
+    let log = std::fs::read_to_string(run_dir.join("events.jsonl")).unwrap();
+    let completed: Vec<serde_json::Value> = log
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|e| e["event"] == "step_completed" || e["kind"] == "step_completed")
+        .collect();
+    let phases: Vec<(&str, &str)> = completed
+        .iter()
+        .map(|e| (e["phase"].as_str().unwrap(), e["step"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        phases,
+        [
+            ("test", "ok"),
+            ("test_teardown", "broken"),
+            ("test_teardown", "still runs"),
+            ("teardown", "file broken"),
+            ("teardown", "file still runs"),
+        ]
+    );
+}
+
+#[test]
+fn selecting_one_step_still_runs_its_test_teardown() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(
+        &dir,
+        "sel.tarn.yaml",
+        &format!(
+            "name: sel\ntests:\n  t:\n    steps:\n      - name: first\n        request: {{ method: GET, url: \"{0}/health\" }}\n      - name: second\n        request: {{ method: GET, url: \"{0}/health\" }}\n    teardown:\n      - name: clean\n        request: {{ method: GET, url: \"{0}/health\" }}\n",
+            server.base_url()
+        ),
+    );
+    let (code, report, stderr) = run_json(&dir, &["--select", "sel.tarn.yaml::t::second"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let t = test_named(&report, "t");
+    assert_eq!(
+        step_names_and_status(&t["steps"]),
+        [("second".into(), "PASSED".into())]
+    );
+    assert_eq!(
+        step_names_and_status(&t["teardown"]),
+        [("clean".into(), "PASSED".into())]
+    );
 }

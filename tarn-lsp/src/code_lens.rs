@@ -249,6 +249,7 @@ mod tests {
             range: span(start_line, 3, start_line + steps.len() * 2 + 1, 10),
             selection_range: OutlineSpan::point(start_line, 3),
             steps,
+            teardown: Vec::new(),
         }
     }
 

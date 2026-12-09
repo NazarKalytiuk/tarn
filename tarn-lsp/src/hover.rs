@@ -37,7 +37,9 @@ use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range
 use tarn::env::{self, EnvEntry, EnvSource};
 use tarn::jsonpath::{evaluate_path, JsonPathError};
 use tarn::model::{Step, TestFile};
-use tarn::outline::{find_scalar_at_position, outline_from_str, PathSegment, StepOutline};
+use tarn::outline::{
+    find_scalar_at_position, outline_from_str, PathSegment, StepOutline, TestStepPath,
+};
 use tarn::parser;
 
 use crate::code_actions::response_source::{DiskResponseSource, RecordedResponseSource};
@@ -476,23 +478,11 @@ fn step_context_from_path_and_outline(source: &str, path: &[PathSegment]) -> Opt
             })
         }
         PathSegment::Key(k) if k == "tests" => {
-            let PathSegment::Key(test_name) = path.get(1)? else {
-                return None;
-            };
-            // tests.<name>.steps.<index>
-            let PathSegment::Key(steps_key) = path.get(2)? else {
-                return None;
-            };
-            if steps_key != "steps" {
-                return None;
-            }
-            let PathSegment::Index(i) = path.get(3)? else {
-                return None;
-            };
-            let test = outline.tests.iter().find(|t| &t.name == test_name)?;
-            let step = test.steps.get(*i)?;
+            let at = TestStepPath::from_path(path)?;
+            let test = outline.tests.iter().find(|t| t.name == at.test)?;
+            let step = test.step(&at)?;
             Some(StepContext {
-                test: test_name.clone(),
+                test: at.fixture_label(),
                 step: step.name.clone(),
             })
         }
@@ -656,6 +646,8 @@ enum CursorSection<'a> {
     Setup,
     FlatSteps,
     Test(&'a str),
+    /// The named test's own `teardown:`.
+    TestTeardown(&'a str),
     Teardown,
 }
 
@@ -666,6 +658,10 @@ enum CursorSection<'a> {
 /// VS Code extension:
 ///   * Setup captures are visible from every step in every test.
 ///   * Within a test, captures from strictly earlier steps are visible.
+///   * A test's teardown sees every capture of its test's steps, and
+///     those of its own earlier teardown steps.
+///   * The file's teardown sees the setup's captures and its own earlier
+///     ones, as the runner gives it: tests work on copies.
 ///   * Same-step, later-step, and cross-test captures are not visible.
 ///
 /// Because `Step.location.line` is the only per-step anchor we have, the
@@ -715,22 +711,28 @@ pub fn collect_visible_captures(
             out.extend(in_scope);
             out
         }
-        CursorSection::Teardown => {
-            // Teardown can see every prior capture (setup + tests +
-            // flat steps), regardless of the cursor's step index.
+        CursorSection::TestTeardown(test_name) => {
+            let group = &test_file.tests[test_name];
             let mut out = setup_snapshot;
-            for (test_name, group) in &test_file.tests {
-                out.extend(collect_step_captures(
-                    &group.steps,
-                    CapturePhase::Test,
-                    Some(test_name.as_str()),
-                ));
-            }
             out.extend(collect_step_captures(
-                &test_file.steps,
-                CapturePhase::FlatSteps,
-                None,
+                &group.steps,
+                CapturePhase::Test,
+                Some(test_name),
             ));
+            out.extend(
+                collect_step_captures(&group.teardown, CapturePhase::Test, Some(test_name))
+                    .into_iter()
+                    .filter(|c| c.step_index < step_idx),
+            );
+            out
+        }
+        CursorSection::Teardown => {
+            let mut out = setup_snapshot;
+            out.extend(
+                collect_step_captures(&test_file.teardown, CapturePhase::Teardown, None)
+                    .into_iter()
+                    .filter(|c| c.step_index < step_idx),
+            );
             out
         }
     }
@@ -765,6 +767,10 @@ fn closest_preceding_section<'a>(
     consider(CursorSection::FlatSteps, &test_file.steps);
     for (test_name, group) in &test_file.tests {
         consider(CursorSection::Test(test_name.as_str()), &group.steps);
+        consider(
+            CursorSection::TestTeardown(test_name.as_str()),
+            &group.teardown,
+        );
     }
     consider(CursorSection::Teardown, &test_file.teardown);
 
@@ -781,11 +787,13 @@ pub fn collect_all_captures(test_file: &TestFile) -> Vec<VisibleCapture> {
         None,
     ));
     for (test_name, group) in &test_file.tests {
-        out.extend(collect_step_captures(
-            &group.steps,
-            CapturePhase::Test,
-            Some(test_name.as_str()),
-        ));
+        for steps in [&group.steps, &group.teardown] {
+            out.extend(collect_step_captures(
+                steps,
+                CapturePhase::Test,
+                Some(test_name.as_str()),
+            ));
+        }
     }
     out.extend(collect_step_captures(
         &test_file.teardown,
@@ -1645,6 +1653,97 @@ tests:
         let visible = collect_visible_captures(&tf, use_token_line + 1);
         let names: Vec<_> = visible.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, vec!["token"]);
+    }
+
+    const TEARDOWN_SOURCE: &str = r#"name: cap-teardown
+setup:
+  - name: bootstrap
+    request:
+      method: GET
+      url: http://x/boot
+    capture:
+      boot_id: $.id
+tests:
+  main:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: http://x/users
+        capture:
+          user_id: $.id
+      - name: tag
+        request:
+          method: POST
+          url: http://x/tags
+        capture:
+          tag_id: $.id
+    teardown:
+      - name: untag
+        request:
+          method: DELETE
+          url: http://x/tags
+        capture:
+          untagged: $.ok
+      - name: delete
+        request:
+          method: DELETE
+          url: http://x/users
+  other:
+    steps:
+      - name: elsewhere
+        request:
+          method: GET
+          url: http://x
+        capture:
+          other_id: $.id
+teardown:
+  - name: sweep
+    request:
+      method: DELETE
+      url: http://x/sweep
+    capture:
+      swept: $.n
+  - name: sweep-again
+    request:
+      method: DELETE
+      url: http://x/sweep
+"#;
+
+    fn visible_names(tf: &TestFile, line: usize) -> Vec<String> {
+        let mut names: Vec<String> = collect_visible_captures(tf, line + 1)
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_test_teardown_sees_setup_its_test_and_its_earlier_teardown_steps() {
+        let tf = parse_fixture(TEARDOWN_SOURCE);
+        let teardown = &tf.tests["main"].teardown;
+        let first = teardown[0].location.as_ref().unwrap().line;
+        assert_eq!(visible_names(&tf, first), ["boot_id", "tag_id", "user_id"]);
+        let second = teardown[1].location.as_ref().unwrap().line;
+        assert_eq!(
+            visible_names(&tf, second),
+            ["boot_id", "tag_id", "untagged", "user_id"]
+        );
+    }
+
+    #[test]
+    fn the_file_teardown_sees_only_setup_and_its_earlier_steps() {
+        let tf = parse_fixture(TEARDOWN_SOURCE);
+        let second = tf.teardown[1].location.as_ref().unwrap().line;
+        assert_eq!(visible_names(&tf, second), ["boot_id", "swept"]);
+    }
+
+    #[test]
+    fn collect_all_captures_includes_test_teardown_captures() {
+        let tf = parse_fixture(TEARDOWN_SOURCE);
+        let all = collect_all_captures(&tf);
+        assert!(all.iter().any(|c| c.name == "untagged"), "{all:?}");
     }
 
     #[test]

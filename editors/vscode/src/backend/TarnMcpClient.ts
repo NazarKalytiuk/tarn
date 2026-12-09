@@ -6,6 +6,7 @@ import { readConfig } from "../config";
 import {
   parseReport,
   type EnvReport,
+  type StepPhase,
   type ValidateReport,
 } from "../util/schemaGuards";
 import type {
@@ -742,7 +743,7 @@ export function synthesizeNdjsonEvents(
       file_name: file.name,
     });
     const emitStep = (
-      phase: "setup" | "test" | "teardown",
+      phase: StepPhase,
       test: string,
       step: {
         name: string;
@@ -785,6 +786,9 @@ export function synthesizeNdjsonEvents(
     (file.setup ?? []).forEach((step, idx) => emitStep("setup", "<setup>", step, idx));
     for (const test of file.tests) {
       test.steps.forEach((step, idx) => emitStep("test", test.name, step, idx));
+      const teardown = test.teardown ?? [];
+      teardown.forEach((step, idx) => emitStep("test_teardown", test.name, step, idx));
+      const allSteps = [...test.steps, ...teardown];
       onEvent({
         event: "test_finished",
         file: file.file,
@@ -792,9 +796,9 @@ export function synthesizeNdjsonEvents(
         status: test.status,
         duration_ms: test.duration_ms,
         steps: {
-          total: test.steps.length,
-          passed: test.steps.filter((s) => s.status === "PASSED").length,
-          failed: test.steps.filter((s) => s.status === "FAILED").length,
+          total: allSteps.length,
+          passed: allSteps.filter((s) => s.status === "PASSED").length,
+          failed: allSteps.filter((s) => s.status === "FAILED").length,
         },
       });
     }

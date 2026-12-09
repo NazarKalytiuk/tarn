@@ -153,7 +153,7 @@ pub fn build_summary_and_failures(
             if !test.passed {
                 failed.tests += 1;
             }
-            for step in &test.step_results {
+            for step in test.all_steps() {
                 totals.steps += 1;
                 if !step.passed {
                     failed.steps += 1;
@@ -303,22 +303,25 @@ fn resolve_root_cause(
 ) -> Option<RootCauseRef> {
     let category = step.error_category?;
     let test = file.test_results.iter().find(|t| t.name == test_name)?;
-    let step_index = test
-        .step_results
-        .iter()
-        .position(|s| std::ptr::eq(s, step))?;
+    // The test's steps, or its teardown: a cascade stays within one.
+    let (steps, step_index) = [&test.step_results, &test.teardown_results]
+        .into_iter()
+        .find_map(|steps| {
+            let index = steps.iter().position(|s| std::ptr::eq(s, step))?;
+            Some((steps, index))
+        })?;
 
     let upstream = match category {
         FailureCategory::SkippedDueToFailedCapture => {
             let missing = extract_missing_capture_names(step);
-            test.step_results[..step_index].iter().rfind(|prior| {
+            steps[..step_index].iter().rfind(|prior| {
                 !prior.passed
                     && missing
                         .iter()
                         .any(|name| !prior.captures_set.iter().any(|c| c == name))
             })
         }
-        FailureCategory::SkippedDueToFailFast => test.step_results[..step_index]
+        FailureCategory::SkippedDueToFailFast => steps[..step_index]
             .iter()
             .rfind(|prior| !prior.passed && !is_cascade_category(prior.error_category)),
         _ => None,
@@ -463,6 +466,7 @@ mod tests {
                 duration_ms: 1,
                 step_results: steps,
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         }

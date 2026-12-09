@@ -22,6 +22,38 @@ const makeAst = (tests: TestRange[]): FileRanges => ({
 });
 
 describe("mergeScopedWithAst (NAZ-282)", () => {
+  it("carries a test's own teardown with its AST ranges", () => {
+    const scoped: ScopedListFileStrict = {
+      file: "/tmp/fixture.tarn.yaml",
+      name: "Cleanup",
+      setup: [],
+      steps: [],
+      teardown: [],
+      tests: [
+        {
+          name: "lifecycle",
+          steps: [{ name: "Create user" }],
+          teardown: [{ name: "Delete user" }],
+        },
+        { name: "plain", steps: [{ name: "Read" }] },
+      ],
+    };
+    const ast = makeAst([
+      {
+        name: "lifecycle",
+        description: null,
+        nameRange: astRange(2),
+        steps: [{ index: 0, name: "Create user", nameRange: astRange(4) }],
+        teardown: [{ index: 0, name: "Delete user", nameRange: astRange(7) }],
+      },
+    ]);
+    const merged = mergeScopedWithAst(scoped, ast);
+    expect(merged.tests[0].teardown).toEqual([
+      { index: 0, name: "Delete user", nameRange: astRange(7) },
+    ]);
+    expect(merged.tests[1].teardown).toBeUndefined();
+  });
+
   it("uses Tarn's tests list verbatim and overlays AST ranges by name", () => {
     // The AST reports two tests with real ranges; Tarn reports the
     // same two tests (authoritative list). The merge must carry

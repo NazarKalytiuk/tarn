@@ -401,19 +401,27 @@ pub struct TestResult {
     pub step_results: Vec<StepResult>,
     /// All captured values at the end of this test group
     pub captures: HashMap<String, serde_json::Value>,
+    /// The test's own `teardown:` steps, run after `step_results`
+    /// however they ended. Their failures fail the test.
+    pub teardown_results: Vec<StepResult>,
 }
 
 impl TestResult {
+    /// The test's steps, then its teardown steps.
+    pub fn all_steps(&self) -> impl Iterator<Item = &StepResult> {
+        self.step_results.iter().chain(&self.teardown_results)
+    }
+
     pub fn total_steps(&self) -> usize {
-        self.step_results.len()
+        self.step_results.len() + self.teardown_results.len()
     }
 
     pub fn passed_steps(&self) -> usize {
-        self.step_results.iter().filter(|s| s.passed).count()
+        self.all_steps().filter(|s| s.passed).count()
     }
 
     pub fn failed_steps(&self) -> usize {
-        self.step_results.iter().filter(|s| !s.passed).count()
+        self.all_steps().filter(|s| !s.passed).count()
     }
 }
 
@@ -460,7 +468,7 @@ impl FileResult {
     pub fn all_steps(&self) -> impl Iterator<Item = &StepResult> {
         self.setup_results
             .iter()
-            .chain(self.test_results.iter().flat_map(|t| &t.step_results))
+            .chain(self.test_results.iter().flat_map(TestResult::all_steps))
             .chain(&self.teardown_results)
     }
 }
@@ -737,6 +745,7 @@ mod tests {
                 },
             ],
             captures: HashMap::new(),
+            teardown_results: vec![],
         };
         assert_eq!(tr.total_steps(), 2);
         assert_eq!(tr.passed_steps(), 1);
@@ -811,6 +820,7 @@ mod tests {
                     },
                 ],
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         };
@@ -854,6 +864,7 @@ mod tests {
                             ..Default::default()
                         }],
                         captures: HashMap::new(),
+                        teardown_results: vec![],
                     }],
                     teardown_results: vec![],
                 },
@@ -888,6 +899,7 @@ mod tests {
                             ..Default::default()
                         }],
                         captures: HashMap::new(),
+                        teardown_results: vec![],
                     }],
                     teardown_results: vec![],
                 },

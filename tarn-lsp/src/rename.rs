@@ -608,7 +608,7 @@ fn collect_capture_key_names(
         }
         CaptureScope::Test(name) => {
             if let Some(group) = test_file.tests.get(*name) {
-                for step in &group.steps {
+                for step in group.steps.iter().chain(&group.teardown) {
                     push(step, &mut out);
                 }
             }
@@ -621,7 +621,7 @@ fn collect_capture_key_names(
                 push(step, &mut out);
             }
             for group in test_file.tests.values() {
-                for step in &group.steps {
+                for step in group.steps.iter().chain(&group.teardown) {
                     push(step, &mut out);
                 }
             }
@@ -1007,6 +1007,7 @@ fn pick_capture_scope(
     consider(CaptureScopeOwned::FlatSteps, &test_file.steps);
     for (test_name, group) in &test_file.tests {
         consider(CaptureScopeOwned::Test(test_name.clone()), &group.steps);
+        consider(CaptureScopeOwned::Test(test_name.clone()), &group.teardown);
     }
     consider(CaptureScopeOwned::Teardown, &test_file.teardown);
 

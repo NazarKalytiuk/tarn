@@ -252,6 +252,11 @@
           "type": "array",
           "items": { "$ref": "#/$defs/stepResult" }
         },
+        "teardown": {
+          "type": "array",
+          "description": "The test's own `teardown:` steps, run after its steps however they ended. Present only when the test has a teardown.",
+          "items": { "$ref": "#/$defs/stepResult" }
+        },
         "captures": {
           "type": "object"
         }

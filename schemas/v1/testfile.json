@@ -195,6 +195,11 @@
           "items": { "$ref": "#/$defs/StepOrInclude" },
           "minItems": 1
         },
+        "teardown": {
+          "type": "array",
+          "description": "Steps run after this test's steps, whether they passed, failed or were cut short by fail_fast_within_test. They see the setup captures and this test's captures, and every one of them runs even after one fails. A failure fails the test. Supports include directives.",
+          "items": { "$ref": "#/$defs/StepOrInclude" }
+        },
         "serial_only": {
           "type": "boolean",
           "description": "When true, this test must never run concurrently with other work under --parallel. Because Tarn's parallelism unit is the file, this escalates the whole file to the serial bucket to preserve per-file isolation (setup, teardown, cookie jars, captures).",

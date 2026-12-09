@@ -27,6 +27,11 @@ pub fn render(result: &RunResult) -> String {
                 test_num += 1;
                 render_step(&mut output, test_num, &test.name, step, file);
             }
+            let teardown = format!("{} teardown", test.name);
+            for step in &test.teardown_results {
+                test_num += 1;
+                render_step(&mut output, test_num, &teardown, step, file);
+            }
         }
 
         // Teardown
@@ -129,6 +134,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -228,6 +234,7 @@ mod tests {
                         },
                     ],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -288,6 +295,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],

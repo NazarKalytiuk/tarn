@@ -325,9 +325,13 @@ export function mergeScopedWithAst(
   for (const test of scoped.tests) {
     const astTest = astTestsByName.get(test.name);
     const stepAstByName = new Map<string, StepRange>();
+    const teardownAstByName = new Map<string, StepRange>();
     if (astTest) {
       for (const s of astTest.steps) {
         stepAstByName.set(s.name, s);
+      }
+      for (const s of astTest.teardown ?? []) {
+        teardownAstByName.set(s.name, s);
       }
     }
     mergedTests.push({
@@ -335,6 +339,9 @@ export function mergeScopedWithAst(
       description: test.description ?? null,
       nameRange: astTest?.nameRange ?? zero,
       steps: mergeSteps(test.steps, stepAstByName),
+      ...(test.teardown && test.teardown.length > 0
+        ? { teardown: mergeSteps(test.teardown, teardownAstByName) }
+        : {}),
     });
   }
 

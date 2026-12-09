@@ -14,7 +14,8 @@ import type {
 export interface VisibleCapture {
   name: string;
   stepIndex: number;
-  phase: "setup" | "test";
+  /** A test's own teardown counts as `test`, with its `testName`. */
+  phase: "setup" | "test" | "teardown";
   testName?: string;
   stepName: string;
 }
@@ -25,9 +26,11 @@ export interface VisibleCapture {
  *
  *   * Setup captures are visible from every step in every test.
  *   * Within a test, captures from strictly earlier steps are visible.
+ *   * A test's own `teardown:` sees every capture of its test's steps,
+ *     and those of its earlier teardown steps.
+ *   * The file's `teardown:` sees the setup captures and its own earlier
+ *     ones: each test works on a copy, so test captures never reach it.
  *   * Captures from the same step, later steps, or other tests are not.
- *   * Teardown is not considered because templates in teardown can see
- *     both setup and test captures, so the full union is returned.
  *
  * Parses the YAML via the shared `yaml` library and walks the CST so
  * we do not need to keep a separate AST in sync with the workspace
@@ -98,23 +101,28 @@ export function collectVisibleCaptures(
     return setupCaptures;
   }
 
-  if (location === "teardown") {
-    // Teardown runs after tests, so every previously declared capture
-    // is in scope.
+  if (location === "test-teardown" && testName) {
     const testsNode = getMapValue(root, "tests");
-    const allTestCaptures: VisibleCapture[] = [];
-    if (isMap(testsNode)) {
-      for (const pair of testsNode.items) {
-        if (!isScalar(pair.key)) continue;
-        const name = String(pair.key.value);
-        const value = pair.value;
-        if (!isMap(value)) continue;
-        allTestCaptures.push(
-          ...collectStepSequence(value, "steps", "test", name),
-        );
-      }
+    const testValue = isMap(testsNode) ? getMapValue(testsNode, testName) : undefined;
+    if (isMap(testValue)) {
+      return [
+        ...setupCaptures,
+        ...collectStepSequence(testValue, "steps", "test", testName),
+        ...collectStepSequence(testValue, "teardown", "test", testName).filter(
+          (c) => c.stepIndex < stepIndex,
+        ),
+      ];
     }
-    return [...setupCaptures, ...allTestCaptures];
+    return setupCaptures;
+  }
+
+  if (location === "teardown") {
+    return [
+      ...setupCaptures,
+      ...collectStepSequence(root, "teardown", "teardown", undefined).filter(
+        (c) => c.stepIndex < stepIndex,
+      ),
+    ];
   }
 
   return setupCaptures;
@@ -125,6 +133,7 @@ type CursorLocation =
   | "setup"
   | "flat-steps"
   | "test"
+  | "test-teardown"
   | "teardown";
 
 interface CursorInfo {
@@ -158,10 +167,18 @@ function locateCursor(root: YAMLMapType, offset: number): CursorInfo {
       const value = pair.value;
       if (!isMap(value)) continue;
       const stepsSeq = getMapValue(value, "steps");
-      if (!isSeq(stepsSeq)) continue;
-      const idx = indexOfStepContainingOffset(stepsSeq, offset);
-      if (idx !== undefined) {
-        return { location: "test", testName: name, stepIndex: idx };
+      if (isSeq(stepsSeq)) {
+        const idx = indexOfStepContainingOffset(stepsSeq, offset);
+        if (idx !== undefined) {
+          return { location: "test", testName: name, stepIndex: idx };
+        }
+      }
+      const teardownSeq = getMapValue(value, "teardown");
+      if (isSeq(teardownSeq)) {
+        const idx = indexOfStepContainingOffset(teardownSeq, offset);
+        if (idx !== undefined) {
+          return { location: "test-teardown", testName: name, stepIndex: idx };
+        }
       }
     }
   }
@@ -221,7 +238,7 @@ function indexOfStepContainingOffset(
 function collectStepSequence(
   parent: YAMLMapType,
   key: string,
-  phase: "setup" | "test",
+  phase: VisibleCapture["phase"],
   testName: string | undefined,
 ): VisibleCapture[] {
   const value = getMapValue(parent, key);
@@ -306,7 +323,8 @@ export interface CaptureIndex {
 
 /**
  * Walk a Tarn YAML file's CST and collect every capture declaration
- * (from setup, flat steps, named tests, and teardown). Returns
+ * (from setup, flat steps, named tests and their own teardowns, and
+ * the file's teardown). Returns
  * `undefined` when the document has parse errors so callers can bail
  * out before offering a broken rename.
  */
@@ -367,6 +385,7 @@ export function buildCaptureIndex(source: string): CaptureIndex | undefined {
       const value = pair.value;
       if (!isMap(value)) continue;
       collectStepCaptures(getMapValue(value, "steps"), "test", testName);
+      collectStepCaptures(getMapValue(value, "teardown"), "test", testName);
     }
   }
 

@@ -24,6 +24,10 @@ fn render(result: &RunResult, include_passed: bool) -> String {
             for step in &test.step_results {
                 exported += render_step(&mut output, file, &test.name, step, include_passed);
             }
+            let teardown = format!("{} teardown", test.name);
+            for step in &test.teardown_results {
+                exported += render_step(&mut output, file, &teardown, step, include_passed);
+            }
         }
         for step in &file.teardown_results {
             exported += render_step(&mut output, file, "teardown", step, include_passed);
@@ -199,6 +203,7 @@ mod tests {
                 duration_ms: 10,
                 step_results: vec![step],
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         }

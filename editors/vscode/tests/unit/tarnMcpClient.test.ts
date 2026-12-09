@@ -616,6 +616,7 @@ describe("synthesizeNdjsonEvents", () => {
               status: "PASSED",
               duration_ms: 1,
               steps: [{ name: "s", status: "PASSED", duration_ms: 1 }],
+              teardown: [{ name: "test teardown 1", status: "FAILED", duration_ms: 0 }],
             },
           ],
           teardown: [{ name: "teardown 1", status: "PASSED", duration_ms: 0 }],
@@ -629,12 +630,18 @@ describe("synthesizeNdjsonEvents", () => {
       },
     };
     const phases: string[] = [];
+    let testFinished: NdjsonEvent | undefined;
     synthesizeNdjsonEvents(report, (e) => {
       if (e.event === "step_finished") {
-        phases.push(e.phase);
+        phases.push(`${e.phase} ${e.test}`);
+      }
+      if (e.event === "test_finished") {
+        testFinished = e;
       }
     });
-    expect(phases).toEqual(["setup", "test", "teardown"]);
+    expect(phases).toEqual(["setup <setup>", "test t", "test_teardown t", "teardown <teardown>"]);
+    // The test's counts include its teardown.
+    expect(testFinished).toMatchObject({ steps: { total: 2, passed: 1, failed: 1 } });
   });
 });
 

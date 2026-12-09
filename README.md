@@ -254,7 +254,7 @@ tests:
 
 ### Setup and Teardown
 
-`setup` runs once before all tests. `teardown` runs after all tests **even if tests fail**.
+`setup` runs once before all tests. `teardown` runs after all tests **even if tests fail**. Each test works on its own copy of the setup's captures, so the file's `teardown` sees the setup's captures, not the ones a test set: to clean up after a test, give the test its own `teardown:` (see [Cleaning up test data](#cleaning-up-test-data)).
 
 ```yaml
 name: "CRUD with auth"
@@ -288,6 +288,49 @@ tests:
         assert:
           status: 200
 ```
+
+### Cleaning up test data
+
+A test's own `teardown:` runs right after its steps and sees what they captured, so a record is deleted by the id the test got back:
+
+```yaml
+tests:
+  user_lifecycle:
+    steps:
+      - name: Create user
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          body: { name: "Jane", email: "jane@example.com" }
+        capture:
+          user_id: "$.id"
+        assert:
+          status: 201
+      - name: Rename user
+        request:
+          method: PATCH
+          url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+          body: { name: "Janet" }
+        assert:
+          status: 200
+    teardown:
+      - name: Delete user
+        if: "{{ capture.user_id }}"
+        request:
+          method: DELETE
+          url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+        assert:
+          status: { in: [200, 204, 404] }
+```
+
+- It runs after the test passes, after it fails, and after `fail_fast_within_test` stops it. When the create step never captured an id, `if:` is falsy and the delete is skipped cleanly.
+- It sees the setup's captures and those of its test, never another test's. A teardown step's own captures are visible to the teardown steps after it.
+- Every teardown step runs, even after one of them fails (so does every step of the file's `teardown`). A failed teardown step fails its test; reports list it apart from the test's steps.
+- It runs in the same worker and cookie jar as its test. `--select FILE::TEST::STEP` narrows the test's steps, not its teardown: whatever the chosen steps create is cleaned up.
+- `include:` works in it like in `steps:`, so a cleanup helper can be shared between files.
+- Reports name the phase: the test's `teardown` array in JSON, `phase: "test_teardown"` in NDJSON and `events.jsonl`, `FILE::TEST::<teardown>::STEP` in `--format llm`, and the label `TEST teardown` in human, compact, JUnit and TAP output.
+
+Use the file's `teardown` for what the whole file set up (a fixture created in `setup`, a final sweep), and a test's `teardown` for what that test created.
 
 ## Request Body
 
@@ -864,7 +907,7 @@ steps:
       status: 200
 ```
 
-The included file's `setup` and `steps` are inlined at the include point. Includes work in `setup`, `teardown`, `steps`, and `tests.*.steps`. Circular includes are detected and rejected.
+The included file's `setup` and `steps` are inlined at the include point. Includes work in `setup`, `teardown`, `steps`, `tests.*.steps` and `tests.*.teardown`. Circular includes are detected and rejected.
 
 Includes also support lightweight parametrization and deep overrides for reusable step packs:
 
@@ -1096,7 +1139,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
 | `-j, --jobs <N>` | Number of parallel workers (default: CPU count); implies `--parallel` |
 | `--no-parallel-warning` | Suppress the `--parallel` isolation warning (use in CI after the suite is audited) |
-| `--fail-fast-within-test` | Stop each test at its first failing step; the rest are reported with `failure_category: skipped_due_to_fail_fast`. Same as `fail_fast_within_test: true` in `tarn.config.yaml`. |
+| `--fail-fast-within-test` | Stop each test at its first failing step; the rest are reported with `failure_category: skipped_due_to_fail_fast`. Teardown steps, the file's and each test's, all still run. Same as `fail_fast_within_test: true` in `tarn.config.yaml`. |
 | `--bail` | Stop the run after the first file that fails; files not started yet are not run, and stderr says how many. |
 | `--timeout <DURATION>` | Request timeout (`500ms`, `5s`, `1m`) for steps that do not set their own `timeout:`; overrides the project's `timeout` and the file's `defaults.timeout`. |
 | `-H, --header <'NAME: VALUE'>` | Send a header with every request (repeatable). Replaces the same header from `defaults:` (case-insensitive); a step's own header still wins. |
@@ -1186,7 +1229,7 @@ output.
 }
 ```
 
-- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Alongside them, whenever the YAML parses: misspelled built-in calls, `{{ capture.x }}` that no step the reference can see sets (setup captures are visible everywhere; each test, the flat `steps` and teardown add only their own; captures a `script:` assigns count, and `if:` / `unless:` may name an unset capture), and invalid JSONPath or regex in assertions and captures.
+- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Alongside them, whenever the YAML parses: misspelled built-in calls, `{{ capture.x }}` that no step the reference can see sets (setup captures are visible everywhere; each test, the flat `steps` and the file's teardown add only their own, and a test's teardown also sees its test's; captures a `script:` assigns count, and `if:` / `unless:` may name an unset capture), and invalid JSONPath or regex in assertions and captures.
 - A `{{ env.x }}` that the file's resolved environment does not define is a warning with code `undefined_env`: validation often runs without the secrets a run gets. `tarn validate` takes `--env` and `--var` like `tarn run` to check against the same environment.
 - `line` and `column` (1-based) point at the offending key or value. A problem in a step that comes from an `include:`, or after one in the same list, points at that step list. `line`/`column` are absent only when no node can be named: an unreadable file or an include that cannot be resolved.
 - `code` is `yaml_syntax`, `tarn_parse` or `tarn_validation`; `warnings` holds brittle-pattern findings for files that load.
@@ -1256,7 +1299,7 @@ Event types, in order:
 
 - `file_started` &mdash; a test file has begun running
 - `step_started` &mdash; a step is about to run (`phase`, `test`, `step`, `step_index`, and `progress` for test steps), so a hung step is visible while it hangs
-- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "teardown"`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`
+- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "test_teardown" | "teardown"`; a test's own teardown steps carry its name in `test`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`
 - `test_finished` &mdash; a named test finished, with per-step counts
 - `file_finished` &mdash; a file finished, with its own summary
 - `done` &mdash; emitted once at the very end, carrying the aggregated summary for the whole run

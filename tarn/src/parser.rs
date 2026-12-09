@@ -48,6 +48,7 @@ const TEST_GROUP_FIELDS: &[(&str, &str)] = &[
     ("description", "description"),
     ("tags", "tags"),
     ("steps", "steps"),
+    ("teardown", "teardown"),
     ("serial_only", "serial_only"),
 ];
 const STEP_FIELDS: &[(&str, &str)] = &[
@@ -447,7 +448,8 @@ fn attach_locations(test_file: &mut TestFile, locations: &FileLocations) {
     attach_section_locations(&mut test_file.steps, &locations.flat_steps);
     for (name, group) in test_file.tests.iter_mut() {
         if let Some(group_locations) = locations.tests.get(name) {
-            attach_section_locations(&mut group.steps, group_locations);
+            attach_section_locations(&mut group.steps, &group_locations.steps);
+            attach_section_locations(&mut group.teardown, &group_locations.teardown);
         }
     }
 }
@@ -562,7 +564,7 @@ fn normalize_tests_value(value: &mut serde_yaml::Value) {
 fn normalize_test_group_value(value: &mut serde_yaml::Value) {
     if let serde_yaml::Value::Mapping(map) = value {
         normalize_known_mapping_in_place(map, TEST_GROUP_FIELDS, |key, value| {
-            if key == "steps" {
+            if TEST_STEP_KEYS.contains(&key) {
                 normalize_steps_value(value);
             }
         });
@@ -797,6 +799,9 @@ const UNINTERPOLATED_KEYS: &[&str] = &["name", "description", "tags", "script"];
 /// Keys of the file that hold steps.
 const STEP_CONTAINER_KEYS: &[&str] = &["setup", "teardown", "steps"];
 
+/// Keys of a named test that hold steps: its own, then its teardown.
+const TEST_STEP_KEYS: &[&str] = &["steps", "teardown"];
+
 /// A `{{ $… }}` call no built-in answers, found by
 /// [`check_builtin_calls`].
 struct BadBuiltinCall {
@@ -834,8 +839,10 @@ fn visit_templates(root: &serde_yaml::Value, visit: &mut dyn FnMut(&str, &str)) 
         let Some(name) = name.as_str() else {
             continue;
         };
-        let steps = group.as_mapping().and_then(|g| mapping_value(g, "steps"));
-        visit_step_list_templates(steps, &format!("root.tests.{name}.steps"), visit);
+        for key in TEST_STEP_KEYS {
+            let steps = group.as_mapping().and_then(|g| mapping_value(g, key));
+            visit_step_list_templates(steps, &format!("root.tests.{name}.{key}"), visit);
+        }
     }
 }
 
@@ -1020,11 +1027,13 @@ impl SourceMap {
                 .into_iter()
                 .flatten()
             {
-                if let (Some(name), Some(steps)) = (
-                    name.as_str(),
-                    group.as_mapping().and_then(|g| mapping_value(g, "steps")),
-                ) {
-                    note(format!("root.tests.{name}.steps"), steps);
+                for key in TEST_STEP_KEYS {
+                    if let (Some(name), Some(steps)) = (
+                        name.as_str(),
+                        group.as_mapping().and_then(|g| mapping_value(g, key)),
+                    ) {
+                        note(format!("root.tests.{name}.{key}"), steps);
+                    }
                 }
             }
         }
@@ -1209,8 +1218,10 @@ fn check_test_group(value: &serde_yaml::Value, context: &str, issues: &mut Issue
     let Some(group) = issues.known_mapping(value, TEST_GROUP_FIELDS, context) else {
         return;
     };
-    if let Some(steps) = mapping_value(group, "steps") {
-        check_steps_sequence(steps, &format!("{context}.steps"), issues);
+    for key in TEST_STEP_KEYS {
+        if let Some(steps) = mapping_value(group, key) {
+            check_steps_sequence(steps, &format!("{context}.{key}"), issues);
+        }
     }
 }
 
@@ -1601,13 +1612,15 @@ fn resolve_includes(
         }
     }
 
-    // Process tests.*.steps arrays
+    // Process tests.*.steps and tests.*.teardown arrays
     if let Some(serde_yaml::Value::Mapping(tests)) = value.get_mut("tests") {
         let keys: Vec<serde_yaml::Value> = tests.keys().cloned().collect();
         for key in keys {
             if let Some(test_group) = tests.get_mut(&key) {
-                if let Some(steps) = test_group.get_mut("steps") {
-                    resolve_step_includes(steps, file, visited)?;
+                for step_key in TEST_STEP_KEYS {
+                    if let Some(steps) = test_group.get_mut(*step_key) {
+                        resolve_step_includes(steps, file, visited)?;
+                    }
                 }
             }
         }
@@ -1732,8 +1745,15 @@ fn collect_include_dependencies_from_value(
 
     if let Some(serde_yaml::Value::Mapping(tests)) = value.get("tests") {
         for (_, group) in tests {
-            if let Some(steps) = group.get("steps") {
-                collect_include_dependencies_from_steps(steps, base_dir, dependencies, visiting)?;
+            for key in TEST_STEP_KEYS {
+                if let Some(steps) = group.get(*key) {
+                    collect_include_dependencies_from_steps(
+                        steps,
+                        base_dir,
+                        dependencies,
+                        visiting,
+                    )?;
+                }
             }
         }
     }
@@ -1904,8 +1924,10 @@ fn steps_with_paths(tf: &TestFile) -> Vec<(String, &Step)> {
         }
     }
     for (test, group) in &tf.tests {
-        for (index, step) in group.steps.iter().enumerate() {
-            out.push((format!("root.tests.{test}.steps[{index}]"), step));
+        for (key, steps) in [("steps", &group.steps), ("teardown", &group.teardown)] {
+            for (index, step) in steps.iter().enumerate() {
+                out.push((format!("root.tests.{test}.{key}[{index}]"), step));
+            }
         }
     }
     out
@@ -3333,6 +3355,60 @@ tests:
         assert_eq!(group.steps.len(), 2);
         assert_eq!(group.steps[0].name, "Shared step A");
         assert_eq!(group.steps[1].name, "Group-specific step");
+    }
+
+    #[test]
+    fn a_test_teardown_parses_with_includes_locations_and_its_own_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("delete.tarn.yaml"),
+            "name: Shared delete\nsteps:\n  - name: Delete user\n    request:\n      method: DELETE\n      url: \"http://localhost:3000/users/{{ capture.user_id }}\"\n",
+        )
+        .unwrap();
+        let main_path = dir.path().join("main.tarn.yaml");
+        let main = "\
+name: Cleanup
+tests:
+  lifecycle:
+    steps:
+      - name: Create user
+        request:
+          method: POST
+          url: http://localhost:3000/users
+        capture:
+          user_id: $.id
+    teardown:
+      - include: ./delete.tarn.yaml
+      - name: Confirm
+        request:
+          method: GET
+          url: \"http://localhost:3000/users/{{ capture.user_id }}\"
+";
+        std::fs::write(&main_path, main).unwrap();
+
+        let tf = parse_file(&main_path).unwrap();
+        let group = &tf.tests["lifecycle"];
+        let names: Vec<&str> = group.teardown.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Delete user", "Confirm"]);
+        assert_eq!(group.steps.len(), 1);
+        assert!(include_dependencies(&main_path)
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("delete.tarn.yaml")));
+
+        // Without includes, each teardown step knows its line.
+        let plain = main.replace("      - include: ./delete.tarn.yaml\n", "");
+        let tf = parse_str(&plain, &main_path).unwrap();
+        let confirm = &tf.tests["lifecycle"].teardown[0];
+        assert_eq!(confirm.location.as_ref().map(|l| l.line), Some(12));
+
+        // A mistake in a teardown step names the teardown.
+        let typo = plain.replace("method: GET", "methd: GET");
+        let err = parse_str(&typo, &main_path).unwrap_err().to_string();
+        assert!(
+            err.contains("root.tests.lifecycle.teardown[0].request"),
+            "{err}"
+        );
     }
 
     #[test]

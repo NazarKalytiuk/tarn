@@ -38,6 +38,11 @@ export class TarnDocumentSymbolProvider implements vscode.DocumentSymbolProvider
           ),
         );
       }
+      if (test.teardown && test.teardown.length > 0) {
+        testSymbol.children.push(
+          this.buildGroup("teardown", test.teardown, vscode.SymbolKind.Event),
+        );
+      }
       result.push(testSymbol);
     }
 

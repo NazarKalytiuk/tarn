@@ -4445,6 +4445,9 @@ fn list_files_human(files: &[String], tag_filter: &[String]) -> i32 {
                     for step in &group.steps {
                         println!("      - {}{}", step.name, list_kind_marker(step));
                     }
+                    if !group.teardown.is_empty() {
+                        println!("      teardown: {} step(s)", group.teardown.len());
+                    }
                 }
                 if !tf.teardown.is_empty() {
                     println!("    teardown: {} step(s)", tf.teardown.len());
@@ -4532,6 +4535,12 @@ fn list_files_json(files: &[String], tag_filter: &[String]) -> i32 {
                             ),
                         );
                         obj.insert("steps".into(), serde_json::Value::Array(group_steps));
+                        if !group.teardown.is_empty() {
+                            obj.insert(
+                                "teardown".into(),
+                                group.teardown.iter().map(list_step_json).collect(),
+                            );
+                        }
                         serde_json::Value::Object(obj)
                     })
                     .collect();
@@ -5323,6 +5332,7 @@ steps:
                 duration_ms: 0,
                 step_results: vec![step],
                 captures: std::collections::HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         };

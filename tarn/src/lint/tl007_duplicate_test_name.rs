@@ -86,6 +86,7 @@ mod tests {
                     description: None,
                     tags: Vec::new(),
                     steps,
+                    teardown: Vec::new(),
                     serial_only: false,
                 },
             );

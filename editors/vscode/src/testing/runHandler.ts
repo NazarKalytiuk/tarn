@@ -260,10 +260,13 @@ export function handleNdjsonEvent(
     }
     case "step_finished": {
       if (event.phase !== "test") {
-        // setup/teardown steps don't have discovered TestItems in this
-        // phase's current shape; surface them as output lines.
+        // Setup and teardown steps (the file's, and a test's own) have
+        // no discovered TestItems; surface them as output lines. A
+        // failed test teardown step fails its test in the final report.
+        const phase =
+          event.phase === "test_teardown" ? `${event.test} teardown` : event.phase;
         run.appendOutput(
-          `[tarn]   ${statusSigil(event.status)} ${event.phase}: ${event.step} (${event.duration_ms}ms)\r\n`,
+          `[tarn]   ${statusSigil(event.status)} ${phase}: ${event.step} (${event.duration_ms}ms)\r\n`,
         );
         return;
       }

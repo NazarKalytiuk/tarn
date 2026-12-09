@@ -171,6 +171,16 @@ fn render_file(file: &FileResult, mode: JsonOutputMode, opts: RenderOptions) -> 
                 "duration_ms": t.duration_ms,
                 "steps": steps_json,
             });
+            if !t.teardown_results.is_empty() {
+                test_obj["teardown"] = t
+                    .teardown_results
+                    .iter()
+                    .filter(|step| !(opts.only_failed && step.passed))
+                    .map(|step| {
+                        render_step(step, &file.redaction, &file.redacted_values, mode, opts)
+                    })
+                    .collect();
+            }
             if !t.captures.is_empty() {
                 test_obj["captures"] = json!(t.captures);
             }
@@ -580,6 +590,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -639,6 +650,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -750,6 +762,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -881,6 +894,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -969,6 +983,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -1105,6 +1120,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -1176,6 +1192,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],

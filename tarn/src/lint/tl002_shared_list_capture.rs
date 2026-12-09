@@ -19,7 +19,7 @@ pub fn lint(file: &TestFile, path: &str) -> Vec<Finding> {
     let mut buckets: HashMap<String, Vec<(&str, &crate::model::Step, String)>> = HashMap::new();
 
     for (test_name, group) in &file.tests {
-        for step in &group.steps {
+        for step in group.steps.iter().chain(&group.teardown) {
             // Only capture-bearing steps matter.
             let has_positional_capture = step
                 .capture

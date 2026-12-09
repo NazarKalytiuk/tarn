@@ -39,7 +39,14 @@ pub(crate) struct FileLocations {
     pub(crate) setup: Vec<StepLocations>,
     pub(crate) teardown: Vec<StepLocations>,
     pub(crate) flat_steps: Vec<StepLocations>,
-    pub(crate) tests: HashMap<String, Vec<StepLocations>>,
+    pub(crate) tests: HashMap<String, TestLocations>,
+}
+
+/// Locations of a named test's steps and of its teardown.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TestLocations {
+    pub(crate) steps: Vec<StepLocations>,
+    pub(crate) teardown: Vec<StepLocations>,
 }
 
 /// Extract step-name and assertion-key locations from raw Tarn YAML.
@@ -534,7 +541,7 @@ impl<'a> Cursor<'a> {
 
     /// Walk the `tests:` mapping, one named group per key. Each group's
     /// `steps:` sequence produces a vector of per-step locations.
-    fn walk_tests_mapping(&mut self) -> Option<HashMap<String, Vec<StepLocations>>> {
+    fn walk_tests_mapping(&mut self) -> Option<HashMap<String, TestLocations>> {
         match self.advance()? {
             (Event::MappingStart(_, _), _) => {}
             _ => return Some(HashMap::new()),
@@ -556,32 +563,29 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Walk a single test group mapping, extracting its `steps:`
-    /// sequence if present.
-    fn walk_test_group_mapping(&mut self) -> Option<Vec<StepLocations>> {
+    /// Walk a single test group mapping, extracting its `steps:` and
+    /// `teardown:` sequences if present.
+    fn walk_test_group_mapping(&mut self) -> Option<TestLocations> {
         match self.advance()? {
             (Event::MappingStart(_, _), _) => {}
             _ => {
                 // Primitive — no steps.
-                return Some(Vec::new());
+                return Some(TestLocations::default());
             }
         }
 
-        let mut group_steps = Vec::new();
+        let mut group = TestLocations::default();
         loop {
             match self.peek()? {
                 (Event::MappingEnd, _) => {
                     self.advance();
-                    return Some(group_steps);
+                    return Some(group);
                 }
-                _ => {
-                    let key = self.read_scalar_key()?;
-                    if key == "steps" {
-                        group_steps = self.walk_step_sequence()?;
-                    } else {
-                        self.skip_node()?;
-                    }
-                }
+                _ => match self.read_scalar_key()?.as_str() {
+                    "steps" => group.steps = self.walk_step_sequence()?,
+                    "teardown" => group.teardown = self.walk_step_sequence()?,
+                    _ => self.skip_node()?,
+                },
             }
         }
     }
@@ -652,7 +656,7 @@ tests:
             $.user.name: \"Alice\"
 ";
         let locs = extract(yaml, "f.yaml").expect("extract");
-        let group = locs.tests.get("group_a").expect("group_a");
+        let group = &locs.tests.get("group_a").expect("group_a").steps;
         assert_eq!(group.len(), 1);
         let step = &group[0];
         assert!(step.name.is_some());
