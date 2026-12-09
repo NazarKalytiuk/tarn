@@ -88,6 +88,23 @@ pub struct Finding {
     pub hint: Option<String>,
 }
 
+impl Finding {
+    /// The finding as `tarn lint --format json` (and MCP `tarn_lint`)
+    /// report it.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "rule_id": self.rule_id,
+            "severity": self.severity.as_str(),
+            "file": self.file,
+            "line": self.line,
+            "column": self.column,
+            "step_path": self.step_path,
+            "message": self.message,
+            "hint": self.hint,
+        })
+    }
+}
+
 /// Options that influence rule behavior. Populated from CLI flags so
 /// rules don't have to know about `clap`.
 #[derive(Debug, Clone, Default)]

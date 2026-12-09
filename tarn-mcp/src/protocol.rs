@@ -222,6 +222,11 @@ pub fn tools_list() -> Value {
                             "description": "Variable overrides as key-value pairs",
                             "additionalProperties": { "type": ["string", "number", "boolean"] }
                         },
+                        "select": {
+                            "type": ["string", "array"],
+                            "items": { "type": "string" },
+                            "description": "Run only these: `FILE[::TEST[::STEP]]` selectors (as `tarn run --select`; STEP is a name or 0-based index; FILE matches by path suffix). A string or an array; combined with `tag` by AND."
+                        },
                         "tag": {
                             "type": "string",
                             "description": "Filter tests by tag (comma-separated; all must match, `!tag` excludes)"
@@ -247,6 +252,32 @@ pub fn tools_list() -> Value {
                         "path": {
                             "type": "string",
                             "description": "Path to a .tarn.yaml file or directory. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`."
+                        },
+                        "cwd": {
+                            "type": "string",
+                            "description": "Absolute path to the project root. Defaults to the workspace root captured during MCP `initialize`, or the server process's current directory."
+                        }
+                    }
+                }
+            },
+            {
+                "name": "tarn_lint",
+                "description": "Lint .tarn.yaml files for likely mistakes (rules TL001–TL008, as `tarn lint`): returns `findings` with rule_id, severity, file, line, column, step_path, message and hint, and `errors` for files that could not be parsed, so were not linted.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "Path to a .tarn.yaml file or directory. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`."
+                        },
+                        "severity": {
+                            "type": "string",
+                            "enum": ["error", "warning", "info"],
+                            "description": "Lowest severity to report. Defaults to `warning`."
+                        },
+                        "allow_absolute_urls": {
+                            "type": "boolean",
+                            "description": "Do not report absolute URLs (TL008), for suites that test third-party services."
                         },
                         "cwd": {
                             "type": "string",

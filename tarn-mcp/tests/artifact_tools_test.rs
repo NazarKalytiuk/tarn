@@ -537,3 +537,78 @@ fn tarn_fix_plan_plans_from_a_run_on_disk_or_the_default_run_report() {
         .expect_err("a report that is neither full nor names a run");
     assert!(bare.message.contains("`run_id`"), "{}", bare.message);
 }
+
+#[test]
+fn tarn_run_select_runs_only_the_selected_steps() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::always_200();
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+    std::fs::write(
+        tmp.path().join("tests/other.tarn.yaml"),
+        r#"name: other
+tests:
+  first:
+    steps:
+      - name: a
+        request: { method: GET, url: "{{ env.base_url }}/a" }
+      - name: b
+        request: { method: GET, url: "{{ env.base_url }}/b" }
+  second:
+    steps:
+      - name: c
+        request: { method: GET, url: "{{ env.base_url }}/c" }
+"#,
+    )
+    .unwrap();
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let steps = |select: serde_json::Value| -> Vec<String> {
+        let run = tarn_mcp::tools::tarn_run(&json!({
+            "cwd": cwd,
+            "select": select,
+            "report_mode": "full",
+        }))
+        .expect("selected run");
+        let mut names = Vec::new();
+        for file in run["report"]["files"].as_array().unwrap() {
+            for test in file["tests"].as_array().unwrap() {
+                for step in test["steps"].as_array().unwrap() {
+                    names.push(format!(
+                        "{}::{}",
+                        test["name"].as_str().unwrap(),
+                        step["name"].as_str().unwrap()
+                    ));
+                }
+            }
+        }
+        names.sort();
+        names
+    };
+
+    assert_eq!(
+        steps(json!("other.tarn.yaml")),
+        ["first::a", "first::b", "second::c"]
+    );
+    assert_eq!(steps(json!("other.tarn.yaml::first::1")), ["first::b"]);
+    assert_eq!(
+        steps(json!(["other.tarn.yaml::second", "health.tarn.yaml"])),
+        ["second::c", "smoke::ping"]
+    );
+
+    let err = tarn_mcp::tools::tarn_run(&json!({ "cwd": cwd, "select": "a::::b" }))
+        .expect_err("malformed selector");
+    assert_eq!(err.code, tarn_mcp::tools::ERR_INVALID_PARAM);
+    assert!(
+        err.message.contains("invalid --select a::::b"),
+        "{}",
+        err.message
+    );
+    let err = tarn_mcp::tools::tarn_run(&json!({ "cwd": cwd, "select": [1] }))
+        .expect_err("non-string selector");
+    assert_eq!(err.message, "`select` entries must be strings, got 1");
+    let err = tarn_mcp::tools::tarn_run(&json!({ "cwd": cwd, "select": "nope.tarn.yaml" }))
+        .expect_err("selector that matches nothing");
+    assert_eq!(err.code, tarn_mcp::tools::ERR_NO_TESTS);
+    assert_eq!(err.message, "No tests matched select nope.tarn.yaml");
+    assert_eq!(err.data.unwrap()["select"], json!(["nope.tarn.yaml"]));
+}

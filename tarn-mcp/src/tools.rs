@@ -603,6 +603,38 @@ fn build_run_response(outputs: &RunOutputs, mode: ReportMode) -> Result<Value, T
     }))
 }
 
+/// The `select` parameter: `FILE[::TEST[::STEP]]` selectors, as
+/// `tarn run --select`.
+struct SelectParam {
+    raw: Vec<String>,
+    selectors: Vec<tarn::selector::Selector>,
+}
+
+fn select_param(params: &Value) -> Result<SelectParam, ToolError> {
+    let invalid = |message: String| {
+        ToolError::new(ERR_INVALID_PARAM, message).with_data(json!({ "param": "select" }))
+    };
+    let raw: Vec<String> = match params.get("select") {
+        None => Vec::new(),
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| invalid(format!("`select` entries must be strings, got {item}")))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(other) => {
+            return Err(invalid(format!(
+                "`select` must be a string or an array of strings, got {other}"
+            )))
+        }
+    };
+    let selectors = tarn::selector::parse_all(&raw).map_err(|errors| invalid(errors.join("; ")))?;
+    Ok(SelectParam { raw, selectors })
+}
+
 /// The `env` parameter: an environment name. `env_name` is its older
 /// spelling, still accepted.
 fn env_param(params: &Value) -> Result<Option<&str>, ToolError> {
@@ -688,6 +720,7 @@ pub fn call(name: &str, arguments: &Value) -> Result<Value, ToolError> {
         "tarn_run" => tarn_run(arguments),
         "tarn_validate" => tarn_validate(arguments),
         "tarn_list" => tarn_list(arguments),
+        "tarn_lint" => tarn_lint(arguments),
         "tarn_fix_plan" => tarn_fix_plan(arguments),
         "tarn_last_failures" => tarn_last_failures(arguments),
         "tarn_get_run_artifacts" => tarn_get_run_artifacts(arguments),
@@ -776,17 +809,26 @@ pub fn tarn_run(params: &Value) -> Result<Value, ToolError> {
         runner::parse_tag_filter(tag_str)
     };
 
+    let select = select_param(params)?;
+
     let files = expand_test_files(path_str, &cwd.path)?;
     if files.is_empty() {
         return Err(ToolError::new(ERR_NO_TESTS, "No .tarn.yaml files found")
             .with_data(json!({ "path": path_str })));
     }
-    if !runner::filters_select_any_step(&files, &tag_filter, &[]) {
+    if !runner::filters_select_any_step(&files, &tag_filter, &select.selectors) {
+        let mut filters = Vec::new();
+        if !tag_str.is_empty() {
+            filters.push(format!("tag filter '{tag_str}'"));
+        }
+        if !select.raw.is_empty() {
+            filters.push(format!("select {}", select.raw.join(", ")));
+        }
         return Err(ToolError::new(
             ERR_NO_TESTS,
-            format!("No tests matched tag filter '{}'", tag_str),
+            format!("No tests matched {}", filters.join(" and ")),
         )
-        .with_data(json!({ "path": path_str, "tag": tag_str })));
+        .with_data(json!({ "path": path_str, "tag": tag_str, "select": select.raw })));
     }
 
     let allow_exec = params
@@ -801,7 +843,7 @@ pub fn tarn_run(params: &Value) -> Result<Value, ToolError> {
         &cli_vars,
         runner::Selection {
             tags: &tag_filter,
-            selectors: &[],
+            selectors: &select.selectors,
         },
         &opts,
         &["tarn-mcp".to_string(), "run".to_string()],
@@ -873,6 +915,53 @@ fn validate_file_json(file_path: &str) -> Value {
         "error": error,
         "errors": errors,
     })
+}
+
+/// Lint .tarn.yaml files (`tarn lint`): findings at or above
+/// `severity` (default `warning`), and the files that could not be
+/// parsed, so were not linted.
+pub fn tarn_lint(params: &Value) -> Result<Value, ToolError> {
+    let cwd = resolve_cwd(params)?;
+    require_config_for_explicit_cwd(&cwd)?;
+    let path_param = path_param(params, &cwd)?;
+    let severity = params
+        .get("severity")
+        .map(|value| value.as_str().unwrap_or(""))
+        .unwrap_or("warning");
+    let threshold = tarn::lint::Severity::parse_threshold(severity).ok_or_else(|| {
+        ToolError::new(
+            ERR_INVALID_PARAM,
+            format!("Unknown severity '{severity}'. Use 'error', 'warning', or 'info'."),
+        )
+        .with_data(json!({ "param": "severity" }))
+    })?;
+    let opts = tarn::lint::LintOptions {
+        allow_absolute_urls: params
+            .get("allow_absolute_urls")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+
+    let files = expand_test_files(&path_param, &cwd.path)?;
+    let mut findings = Vec::new();
+    let mut errors = Vec::new();
+    for file in &files {
+        match tarn::lint::lint_path(Path::new(file), &opts) {
+            Ok(found) => findings.extend(
+                found
+                    .iter()
+                    .filter(|finding| finding.severity >= threshold)
+                    .map(tarn::lint::Finding::to_json),
+            ),
+            Err(message) => errors.push(json!({ "file": file, "message": message.to_string() })),
+        }
+    }
+    Ok(json!({
+        "schema_version": 1,
+        "files_scanned": files.len(),
+        "findings": findings,
+        "errors": errors,
+    }))
 }
 
 /// List available tests from .tarn.yaml files.
@@ -2453,6 +2542,81 @@ mod tests {
             assert_eq!(err.message, message);
             assert_eq!(err.data.unwrap()["param"], json!("vars"));
         }
+    }
+
+    #[test]
+    fn tarn_lint_reports_findings_at_the_severity_asked_and_unparsable_files() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("tarn.config.yaml"), "test_dir: tests\n").unwrap();
+        std::fs::create_dir_all(tmp.path().join("tests")).unwrap();
+        // TL004 (warning): a POST that asserts, but not its status.
+        // TL008 (info): an absolute URL that is not localhost.
+        std::fs::write(
+            tmp.path().join("tests/a.tarn.yaml"),
+            "name: a\nsteps:\n  - name: create\n    request: { method: POST, url: \"https://api.example.com/users\" }\n    assert: { body: { \"$.id\": { exists: true } } }\n",
+        )
+        .unwrap();
+        let cwd = tmp.path().to_string_lossy().to_string();
+        let rules = |args: Value| -> Vec<String> {
+            let mut args = args;
+            args["cwd"] = json!(cwd);
+            let out = call("tarn_lint", &args).unwrap();
+            assert_eq!(out["files_scanned"], json!(1), "{out}");
+            assert_eq!(out["errors"], json!([]), "{out}");
+            out["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{}:{}",
+                        f["rule_id"].as_str().unwrap(),
+                        f["severity"].as_str().unwrap()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(rules(json!({})), ["TL004:warning"]);
+        assert_eq!(
+            rules(json!({ "severity": "info" })),
+            ["TL004:warning", "TL008:info"]
+        );
+        assert_eq!(
+            rules(json!({ "severity": "info", "allow_absolute_urls": true })),
+            ["TL004:warning"]
+        );
+        assert!(rules(json!({ "severity": "error" })).is_empty());
+
+        let out = call(
+            "tarn_lint",
+            &json!({ "cwd": cwd, "path": "tests/a.tarn.yaml" }),
+        )
+        .unwrap();
+        let finding = &out["findings"][0];
+        assert_eq!(
+            finding["step_path"],
+            json!(format!(
+                "{}::create",
+                tmp.path().join("tests/a.tarn.yaml").display()
+            ))
+        );
+        assert_eq!(finding["line"], json!(3));
+
+        std::fs::write(tmp.path().join("tests/b.tarn.yaml"), "name: [\n").unwrap();
+        let out = call("tarn_lint", &json!({ "cwd": cwd })).unwrap();
+        assert_eq!(out["files_scanned"], json!(2));
+        assert_eq!(out["errors"].as_array().unwrap().len(), 1, "{out}");
+        assert!(out["errors"][0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("b.tarn.yaml"));
+
+        let err = call("tarn_lint", &json!({ "cwd": cwd, "severity": "loud" })).unwrap_err();
+        assert_eq!(err.code, ERR_INVALID_PARAM);
+        assert_eq!(
+            err.message,
+            "Unknown severity 'loud'. Use 'error', 'warning', or 'info'."
+        );
     }
 
     #[test]

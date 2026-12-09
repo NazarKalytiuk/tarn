@@ -30,6 +30,16 @@
             ],
             "type": "string"
           },
+          "select": {
+            "description": "Run only these: `FILE[::TEST[::STEP]]` selectors (as `tarn run --select`; STEP is a name or 0-based index; FILE matches by path suffix). A string or an array; combined with `tag` by AND.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "string",
+              "array"
+            ]
+          },
           "tag": {
             "description": "Filter tests by tag (comma-separated; all must match, `!tag` excludes)",
             "type": "string"
@@ -66,6 +76,36 @@
         "type": "object"
       },
       "name": "tarn_validate"
+    },
+    {
+      "description": "Lint .tarn.yaml files for likely mistakes (rules TL001–TL008, as `tarn lint`): returns `findings` with rule_id, severity, file, line, column, step_path, message and hint, and `errors` for files that could not be parsed, so were not linted.",
+      "inputSchema": {
+        "properties": {
+          "allow_absolute_urls": {
+            "description": "Do not report absolute URLs (TL008), for suites that test third-party services.",
+            "type": "boolean"
+          },
+          "cwd": {
+            "description": "Absolute path to the project root. Defaults to the workspace root captured during MCP `initialize`, or the server process's current directory.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Path to a .tarn.yaml file or directory. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`.",
+            "type": "string"
+          },
+          "severity": {
+            "description": "Lowest severity to report. Defaults to `warning`.",
+            "enum": [
+              "error",
+              "warning",
+              "info"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "tarn_lint"
     },
     {
       "description": "List all available tests in .tarn.yaml files. Returns file names, test names, and step counts.",
