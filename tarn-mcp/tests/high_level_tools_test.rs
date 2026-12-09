@@ -89,11 +89,27 @@ impl Drop for FlakyServer {
     }
 }
 
+/// Read a request up to the end of its headers. On Windows an accepted
+/// socket inherits the listener's non-blocking mode, so a lone `read`
+/// returns `WouldBlock` before the request arrives; closing the socket
+/// with the request unread then resets the connection, and the client
+/// sees no response.
+fn read_request_head(stream: &mut TcpStream) -> String {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut head = Vec::new();
+    let mut chunk = [0u8; 2048];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => head.extend_from_slice(&chunk[..n]),
+        }
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
 fn handle_one(mut stream: TcpStream, fail: impl FnOnce(&str) -> bool) {
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-    let mut buf = [0u8; 2048];
-    let read = stream.read(&mut buf).unwrap_or(0);
-    let fail = fail(&String::from_utf8_lossy(&buf[..read]));
+    let fail = fail(&read_request_head(&mut stream));
     let body = b"{\"ok\":true}";
     let status_line = if fail {
         "HTTP/1.1 500 Internal Server Error"
