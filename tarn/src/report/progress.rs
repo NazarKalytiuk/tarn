@@ -9,6 +9,8 @@
 use crate::assert::types::{AssertionResult, FileResult, RunResult, StepResult, TestResult};
 use crate::model::RedactionConfig;
 use crate::report::{human, RenderOptions};
+use crate::runner::StepPhase;
+use colored::Colorize;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::Mutex;
@@ -35,6 +37,20 @@ impl<'a> ReportContext<'a> {
     }
 }
 
+/// A step about to run, for reporters that show live progress.
+#[derive(Debug, Clone, Copy)]
+pub struct StepStart<'a> {
+    pub file_path: &'a str,
+    pub phase: StepPhase,
+    /// The test's name (setup and teardown carry synthetic labels).
+    pub test: &'a str,
+    pub step_index: usize,
+    pub step: &'a str,
+    /// `(index, total)` in the run, for test-phase steps of a run that
+    /// counts them.
+    pub position: Option<(u32, u32)>,
+}
+
 /// Whether the progress reporter is running under sequential or parallel
 /// execution. Sequential fires per-test hooks; parallel only fires `file_finished`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +62,11 @@ pub enum ProgressMode {
 /// Event sink invoked by the runner as tests progress.
 pub trait ProgressReporter: Send + Sync {
     fn file_started(&self, file_path: &str, file_name: &str);
+    /// A step is about to run. Only sequential runs report steps as
+    /// they go: parallel output is written a file at a time.
+    fn step_started(&self, _step: &StepStart<'_>) {}
+    /// The step announced by `step_started` has ended.
+    fn step_finished(&self, _step: &StepStart<'_>, _result: &StepResult) {}
     fn setup_finished(&self, results: &[StepResult], ctx: &ReportContext);
     fn test_finished(&self, test: &TestResult, ctx: &ReportContext);
     fn teardown_finished(&self, results: &[StepResult], ctx: &ReportContext);
@@ -58,20 +79,55 @@ pub trait ProgressReporter: Send + Sync {
     fn run_finished(&self, _result: &RunResult) {}
 }
 
+/// Erases the live step line: carriage return, then clear the line.
+const CLEAR_LIVE_LINE: &str = "\r\x1b[2K";
+
+/// Longest live step line, in characters: a wrapped line could not be
+/// erased.
+const LIVE_LINE_MAX_CHARS: usize = 72;
+
 /// Human-readable progress reporter that writes to a shared writer.
 pub struct HumanProgress {
-    writer: Mutex<Box<dyn Write + Send>>,
+    writer: Mutex<LiveWriter>,
     opts: RenderOptions,
     mode: ProgressMode,
+    /// Show the step that is running on a line of its own, erased by
+    /// the next output. Only for a terminal.
+    live: bool,
+}
+
+struct LiveWriter {
+    out: Box<dyn Write + Send>,
+    /// A live step line is on screen.
+    live_line: bool,
+}
+
+impl LiveWriter {
+    fn erase_live_line(&mut self) {
+        if std::mem::take(&mut self.live_line) {
+            let _ = self.out.write_all(CLEAR_LIVE_LINE.as_bytes());
+        }
+    }
 }
 
 impl HumanProgress {
     pub fn new(writer: Box<dyn Write + Send>, opts: RenderOptions, mode: ProgressMode) -> Self {
         Self {
-            writer: Mutex::new(writer),
+            writer: Mutex::new(LiveWriter {
+                out: writer,
+                live_line: false,
+            }),
             opts,
             mode,
+            live: false,
         }
+    }
+
+    /// Show the running step on a line that the next output replaces.
+    /// Pass `true` only when the writer is a terminal.
+    pub fn with_live_step(mut self, live: bool) -> Self {
+        self.live = live;
+        self
     }
 
     fn write(&self, content: &str) {
@@ -79,10 +135,31 @@ impl HumanProgress {
             return;
         }
         if let Ok(mut w) = self.writer.lock() {
-            let _ = w.write_all(content.as_bytes());
-            let _ = w.flush();
+            w.erase_live_line();
+            let _ = w.out.write_all(content.as_bytes());
+            let _ = w.out.flush();
         }
     }
+}
+
+/// `   … [3/10] login › POST /session`, cut to fit on one line.
+fn live_step_line(step: &StepStart<'_>) -> String {
+    let position = step
+        .position
+        .map(|(index, total)| format!("[{index}/{total}] "))
+        .unwrap_or_default();
+    let group = match step.phase {
+        StepPhase::Test => step.test,
+        phase => phase.as_str(),
+    };
+    let text = format!("{position}{group} › {}", step.step);
+    let text = if text.chars().count() > LIVE_LINE_MAX_CHARS {
+        let cut: String = text.chars().take(LIVE_LINE_MAX_CHARS - 1).collect();
+        format!("{cut}…")
+    } else {
+        text
+    };
+    format!("   {} {}", "…".dimmed(), text.as_str().dimmed())
 }
 
 impl ProgressReporter for HumanProgress {
@@ -91,6 +168,18 @@ impl ProgressReporter for HumanProgress {
             return;
         }
         self.write(&human::render_file_header_parts(file_path, file_name));
+    }
+
+    fn step_started(&self, step: &StepStart<'_>) {
+        if !self.live || self.mode != ProgressMode::Sequential {
+            return;
+        }
+        if let Ok(mut w) = self.writer.lock() {
+            w.erase_live_line();
+            let _ = w.out.write_all(live_step_line(step).as_bytes());
+            let _ = w.out.flush();
+            w.live_line = true;
+        }
     }
 
     fn setup_finished(&self, results: &[StepResult], ctx: &ReportContext) {
@@ -333,6 +422,14 @@ impl NdjsonProgress {
     }
 }
 
+/// NDJSON names setup and teardown steps' test `""`.
+fn ndjson_test_name<'a>(step: &StepStart<'a>) -> &'a str {
+    match step.phase {
+        StepPhase::Test => step.test,
+        StepPhase::Setup | StepPhase::Teardown => "",
+    }
+}
+
 impl ProgressReporter for NdjsonProgress {
     fn file_started(&self, file_path: &str, file_name: &str) {
         if self.mode == ProgressMode::Sequential {
@@ -343,36 +440,49 @@ impl ProgressReporter for NdjsonProgress {
         }
     }
 
-    fn setup_finished(&self, results: &[StepResult], _ctx: &ReportContext) {
+    // Sequential runs stream each step as it starts and ends; the
+    // phase hooks only close the test.
+    fn step_started(&self, step: &StepStart<'_>) {
         if self.mode != ProgressMode::Sequential {
             return;
         }
-        let file_path = self.current_file_path();
-        for (idx, step) in results.iter().enumerate() {
-            self.step_event(&file_path, "setup", "", idx, step);
+        let mut obj = json!({
+            "event": "step_started",
+            "file": step.file_path,
+            "phase": step.phase.as_str(),
+            "test": ndjson_test_name(step),
+            "step": step.step,
+            "step_index": step.step_index,
+        });
+        if let Some((index, total)) = step.position {
+            obj["progress"] = json!({ "index": index, "total": total });
         }
+        self.emit(obj);
     }
+
+    fn step_finished(&self, step: &StepStart<'_>, result: &StepResult) {
+        if self.mode != ProgressMode::Sequential {
+            return;
+        }
+        self.step_event(
+            step.file_path,
+            step.phase.as_str(),
+            ndjson_test_name(step),
+            step.step_index,
+            result,
+        );
+    }
+
+    fn setup_finished(&self, _results: &[StepResult], _ctx: &ReportContext) {}
 
     fn test_finished(&self, test: &TestResult, _ctx: &ReportContext) {
         if self.mode != ProgressMode::Sequential {
             return;
         }
-        let file_path = self.current_file_path();
-        for (idx, step) in test.step_results.iter().enumerate() {
-            self.step_event(&file_path, "test", &test.name, idx, step);
-        }
-        self.emit_test_finished(&file_path, test);
+        self.emit_test_finished(&self.current_file_path(), test);
     }
 
-    fn teardown_finished(&self, results: &[StepResult], _ctx: &ReportContext) {
-        if self.mode != ProgressMode::Sequential {
-            return;
-        }
-        let file_path = self.current_file_path();
-        for (idx, step) in results.iter().enumerate() {
-            self.step_event(&file_path, "teardown", "", idx, step);
-        }
-    }
+    fn teardown_finished(&self, _results: &[StepResult], _ctx: &ReportContext) {}
 
     fn file_finished(&self, file: &FileResult) {
         match self.mode {
@@ -629,8 +739,13 @@ mod tests {
         };
 
         progress.file_started("tests/f.tarn.yaml", "F");
-        progress.test_finished(&make_test("t1", true), &ctx);
-        progress.test_finished(&make_test("t2", false), &ctx);
+        run_test_live(&progress, "tests/f.tarn.yaml", &make_test("t1", true), &ctx);
+        run_test_live(
+            &progress,
+            "tests/f.tarn.yaml",
+            &make_test("t2", false),
+            &ctx,
+        );
         let file = FileResult {
             file: "tests/f.tarn.yaml".into(),
             name: "F".into(),
@@ -647,38 +762,48 @@ mod tests {
         let out = snapshot(&buf);
         let events = collect_ndjson_events(&out);
 
-        assert_eq!(events[0]["event"], "file_started");
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|e| e["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "file_started",
+                "step_started",
+                "step_finished",
+                "test_finished",
+                "step_started",
+                "step_finished",
+                "test_finished",
+                "file_finished",
+            ]
+        );
         assert_eq!(events[0]["file"], "tests/f.tarn.yaml");
 
-        // Per-step events for t1
-        assert_eq!(events[1]["event"], "step_finished");
+        // t1: its step starts, then passes
         assert_eq!(events[1]["file"], "tests/f.tarn.yaml");
+        assert_eq!(events[1]["phase"], "test");
         assert_eq!(events[1]["test"], "t1");
         assert_eq!(events[1]["step"], "t1/step");
-        assert_eq!(events[1]["status"], "PASSED");
-
-        // test_finished for t1
-        assert_eq!(events[2]["event"], "test_finished");
+        assert_eq!(events[1]["step_index"], 0);
         assert_eq!(events[2]["test"], "t1");
+        assert_eq!(events[2]["step"], "t1/step");
         assert_eq!(events[2]["status"], "PASSED");
+        assert_eq!(events[3]["test"], "t1");
+        assert_eq!(events[3]["status"], "PASSED");
 
-        // step_finished (failure) for t2
-        assert_eq!(events[3]["event"], "step_finished");
-        assert_eq!(events[3]["test"], "t2");
-        assert_eq!(events[3]["status"], "FAILED");
-        let fail_details = events[3]["assertion_failures"].as_array().unwrap();
+        // t2: its step fails
+        assert_eq!(events[5]["test"], "t2");
+        assert_eq!(events[5]["status"], "FAILED");
+        let fail_details = events[5]["assertion_failures"].as_array().unwrap();
         assert_eq!(fail_details[0]["assertion"], "status");
         assert_eq!(fail_details[0]["expected"], "200");
         assert_eq!(fail_details[0]["actual"], "500");
+        assert_eq!(events[6]["test"], "t2");
+        assert_eq!(events[6]["status"], "FAILED");
 
-        // test_finished (failure) for t2
-        assert_eq!(events[4]["event"], "test_finished");
-        assert_eq!(events[4]["test"], "t2");
-        assert_eq!(events[4]["status"], "FAILED");
-
-        // file_finished
-        assert_eq!(events[5]["event"], "file_finished");
-        assert_eq!(events[5]["status"], "FAILED");
+        assert_eq!(events[7]["status"], "FAILED");
     }
 
     #[test]
@@ -759,6 +884,29 @@ mod tests {
         assert!(out.is_empty(), "HumanProgress should ignore run_finished");
     }
 
+    /// Fire the hooks the runner fires for a test: each step as it
+    /// starts and ends, then the test.
+    fn run_test_live(
+        progress: &dyn ProgressReporter,
+        file: &str,
+        test: &TestResult,
+        ctx: &ReportContext,
+    ) {
+        for (step_index, result) in test.step_results.iter().enumerate() {
+            let start = StepStart {
+                file_path: file,
+                phase: StepPhase::Test,
+                test: &test.name,
+                step_index,
+                step: &result.name,
+                position: result.progress_index.zip(result.progress_total),
+            };
+            progress.step_started(&start);
+            progress.step_finished(&start, result);
+        }
+        progress.test_finished(test, ctx);
+    }
+
     fn test_with_progress(name: &str, index: Option<u32>, total: Option<u32>) -> TestResult {
         let mut t = make_test(name, true);
         t.step_results[0].progress_index = index;
@@ -779,15 +927,22 @@ mod tests {
             redacted_values: &[],
         };
         progress.file_started("p.tarn.yaml", "P");
-        progress.test_finished(&test_with_progress("t1", Some(3), Some(10)), &ctx);
+        run_test_live(
+            &progress,
+            "p.tarn.yaml",
+            &test_with_progress("t1", Some(3), Some(10)),
+            &ctx,
+        );
 
         let events = collect_ndjson_events(&snapshot(&buf));
-        let step_event = events
-            .iter()
-            .find(|e| e["event"] == "step_finished")
-            .expect("step_finished event should be emitted");
-        assert_eq!(step_event["progress"]["index"], 3);
-        assert_eq!(step_event["progress"]["total"], 10);
+        for kind in ["step_started", "step_finished"] {
+            let step_event = events
+                .iter()
+                .find(|e| e["event"] == kind)
+                .unwrap_or_else(|| panic!("{kind} event should be emitted"));
+            assert_eq!(step_event["progress"]["index"], 3, "{kind}");
+            assert_eq!(step_event["progress"]["total"], 10, "{kind}");
+        }
     }
 
     #[test]
@@ -803,17 +958,150 @@ mod tests {
             redacted_values: &[],
         };
         progress.file_started("p.tarn.yaml", "P");
-        progress.test_finished(&test_with_progress("t1", None, None), &ctx);
+        run_test_live(
+            &progress,
+            "p.tarn.yaml",
+            &test_with_progress("t1", None, None),
+            &ctx,
+        );
 
         let events = collect_ndjson_events(&snapshot(&buf));
-        let step_event = events
-            .iter()
-            .find(|e| e["event"] == "step_finished")
-            .expect("step_finished event should be emitted");
+        for kind in ["step_started", "step_finished"] {
+            let step_event = events
+                .iter()
+                .find(|e| e["event"] == kind)
+                .unwrap_or_else(|| panic!("{kind} event should be emitted"));
+            assert!(
+                step_event.get("progress").is_none(),
+                "no progress key should be emitted for unstamped steps; got {:?}",
+                step_event
+            );
+        }
+    }
+
+    fn live_start<'a>(
+        phase: StepPhase,
+        test: &'a str,
+        step: &'a str,
+        position: Option<(u32, u32)>,
+    ) -> StepStart<'a> {
+        StepStart {
+            file_path: "f.tarn.yaml",
+            phase,
+            test,
+            step_index: 0,
+            step,
+            position,
+        }
+    }
+
+    #[test]
+    fn human_live_step_line_is_erased_by_the_next_output() {
+        let buf = Arc::new(StdMutex::new(Vec::new()));
+        let progress = HumanProgress::new(
+            Box::new(SharedWriter(buf.clone())),
+            RenderOptions::default(),
+            ProgressMode::Sequential,
+        )
+        .with_live_step(true);
+        let ctx = ReportContext {
+            file_name: "F",
+            redaction: &RedactionConfig::default(),
+            redacted_values: &[],
+        };
+        progress.step_started(&live_start(
+            StepPhase::Test,
+            "login",
+            "POST /session",
+            Some((3, 10)),
+        ));
+        let live = snapshot(&buf);
+        assert!(live.contains("[3/10] login › POST /session"), "{live:?}");
         assert!(
-            step_event.get("progress").is_none(),
-            "no progress key should be emitted for unstamped steps; got {:?}",
-            step_event
+            !live.contains('\n'),
+            "the live line has no newline: {live:?}"
         );
+
+        // The next step replaces it; the test block erases it.
+        progress.step_started(&live_start(StepPhase::Setup, "__setup__", "seed", None));
+        progress.test_finished(&make_test("login", true), &ctx);
+        let out = snapshot(&buf);
+        assert_eq!(out.matches(CLEAR_LIVE_LINE).count(), 2, "{out:?}");
+        let after_last_clear = &out[out.rfind(CLEAR_LIVE_LINE).unwrap() + CLEAR_LIVE_LINE.len()..];
+        assert!(after_last_clear.contains("login/step"), "{out:?}");
+        assert!(!after_last_clear.contains('…'), "{out:?}");
+        assert!(
+            out.contains("setup › seed"),
+            "setup shows its phase: {out:?}"
+        );
+    }
+
+    #[test]
+    fn human_live_step_line_is_cut_to_one_line() {
+        let long = "x".repeat(200);
+        let line = live_step_line(&live_start(StepPhase::Test, "t", &long, None));
+        let plain = strip_ansi_codes(&line);
+        assert!(plain.ends_with('…'), "{plain}");
+        assert!(plain.chars().count() <= LIVE_LINE_MAX_CHARS + 5, "{plain}");
+    }
+
+    #[test]
+    fn human_shows_no_live_line_off_a_terminal_or_in_parallel() {
+        for (live, mode) in [
+            (false, ProgressMode::Sequential),
+            (true, ProgressMode::Parallel),
+        ] {
+            let buf = Arc::new(StdMutex::new(Vec::new()));
+            let progress = HumanProgress::new(
+                Box::new(SharedWriter(buf.clone())),
+                RenderOptions::default(),
+                mode,
+            )
+            .with_live_step(live);
+            progress.step_started(&live_start(StepPhase::Test, "t", "s", None));
+            assert!(snapshot(&buf).is_empty(), "live={live} mode={mode:?}");
+        }
+    }
+
+    fn strip_ansi_codes(input: &str) -> String {
+        let mut out = String::new();
+        let mut chars = input.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ndjson_names_setup_steps_with_an_empty_test() {
+        let buf = Arc::new(StdMutex::new(Vec::new()));
+        let progress = NdjsonProgress::new(
+            Box::new(SharedWriter(buf.clone())),
+            ProgressMode::Sequential,
+        );
+        let start = live_start(StepPhase::Setup, "__setup__", "seed", None);
+        progress.step_started(&start);
+        progress.step_finished(&start, &make_test("x", true).step_results[0]);
+        let events = collect_ndjson_events(&snapshot(&buf));
+        assert_eq!(events.len(), 2);
+        for event in &events {
+            assert_eq!(event["phase"], "setup");
+            assert_eq!(event["test"], "");
+        }
+
+        // Parallel output is written a file at a time.
+        let buf = Arc::new(StdMutex::new(Vec::new()));
+        let progress =
+            NdjsonProgress::new(Box::new(SharedWriter(buf.clone())), ProgressMode::Parallel);
+        progress.step_started(&start);
+        assert!(snapshot(&buf).is_empty());
     }
 }

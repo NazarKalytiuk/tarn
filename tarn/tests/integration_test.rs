@@ -10226,3 +10226,91 @@ fn init_rejects_a_bad_base_url_and_demo_with_a_base_url() {
         );
     }
 }
+
+#[test]
+fn ndjson_and_events_report_each_step_as_it_starts_and_ends() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(
+        &dir,
+        "live.tarn.yaml",
+        &format!(
+            "name: live\nsetup:\n  - name: warm up\n    request: {{ method: GET, url: \"{0}/health\" }}\ntests:\n  t:\n    steps:\n      - name: first\n        request: {{ method: GET, url: \"{0}/health\" }}\n      - name: slow second\n        request: {{ method: GET, url: \"{0}/slow?ms=300\" }}\n",
+            server.base_url()
+        ),
+    );
+
+    let out = tarn()
+        .args(["run", "--ndjson"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let trail: Vec<String> = events
+        .iter()
+        .map(|e| {
+            format!(
+                "{} {}",
+                e["event"].as_str().unwrap(),
+                e["step"].as_str().unwrap_or("")
+            )
+        })
+        .collect();
+    assert_eq!(
+        trail,
+        [
+            "file_started ",
+            "step_started warm up",
+            "step_finished warm up",
+            "step_started first",
+            "step_finished first",
+            "step_started slow second",
+            "step_finished slow second",
+            "test_finished ",
+            "file_finished ",
+            "done ",
+        ]
+    );
+    assert_eq!(events[1]["phase"], "setup");
+    assert_eq!(events[3]["progress"]["index"], 1);
+    assert_eq!(events[5]["progress"]["index"], 2);
+    assert_eq!(events[5]["progress"]["total"], 2);
+
+    // events.jsonl: the test starts before its steps, each step starts
+    // before it ends, with the URL as written.
+    let run_dir = dir
+        .path()
+        .join(".tarn/runs")
+        .join(run_id_from_stderr(&String::from_utf8_lossy(&out.stderr)));
+    let log: Vec<serde_json::Value> = std::fs::read_to_string(run_dir.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let kinds: Vec<&str> = log
+        .iter()
+        .map(|e| e["event"].as_str().or(e["kind"].as_str()).unwrap_or("?"))
+        .collect();
+    let position = |kind: &str, step: &str| {
+        log.iter()
+            .position(|e| {
+                (e["event"] == kind || e["kind"] == kind)
+                    && (step.is_empty() || e.to_string().contains(&format!("\"step\":\"{step}\"")))
+            })
+            .unwrap_or_else(|| panic!("no {kind} {step}: {kinds:?}"))
+    };
+    assert!(position("test_started", "") < position("step_started", "first"));
+    assert!(position("step_started", "first") < position("step_completed", "first"));
+    assert!(position("step_completed", "first") < position("step_started", "slow second"));
+    let started = &log[position("step_started", "slow second")];
+    assert!(
+        started
+            .to_string()
+            .contains(&format!("{}/slow?ms=300", server.base_url())),
+        "{started}"
+    );
+}

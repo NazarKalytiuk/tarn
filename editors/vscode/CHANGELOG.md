@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Test Explorer marks a step as running when tarn reports `step_started`, so a step that hangs is the one spinning.
 - The dev container template (`media/remote/devcontainer.json`) installs `tarn` with `cargo install tarn --locked`. It installed `tarn-cli`, a crate that does not exist, so `postCreateCommand` failed.
 
 ## 0.11.7 — Marketplace publish unbroken

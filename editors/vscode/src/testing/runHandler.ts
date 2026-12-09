@@ -232,7 +232,7 @@ function planRun(
   return { filesToRun: Array.from(fileSet.values()), selectors };
 }
 
-function handleNdjsonEvent(
+export function handleNdjsonEvent(
   event: NdjsonEvent,
   run: vscode.TestRun,
   parsedByPath: Map<string, ParsedFile>,
@@ -243,6 +243,19 @@ function handleNdjsonEvent(
   switch (event.event) {
     case "file_started": {
       run.appendOutput(`[tarn] ▶ ${event.file}\r\n`);
+      return;
+    }
+    case "step_started": {
+      // Mark the step running while it runs, so a step that hangs
+      // shows as the one spinning. Older tarn sends no such event.
+      if (event.phase !== "test") {
+        return;
+      }
+      const parsed = resolveParsedFromEventFile(event.file, parsedByPath);
+      const item = parsed && itemsById.get(ids.step(parsed.uri, event.test, event.step_index));
+      if (item) {
+        run.started(item);
+      }
       return;
     }
     case "step_finished": {

@@ -158,19 +158,11 @@ impl DebugState {
         DebugSnapshot {
             session_id: session_id.to_string(),
             step_index: self.step_index,
-            phase: phase_label(self.phase).to_string(),
+            phase: self.phase.as_str().to_string(),
             captures: self.captures.clone(),
             last_response: self.last_response.clone(),
             done: self.done,
         }
-    }
-}
-
-fn phase_label(phase: StepPhase) -> &'static str {
-    match phase {
-        StepPhase::Setup => "setup",
-        StepPhase::Test => "test",
-        StepPhase::Teardown => "teardown",
     }
 }
 
@@ -554,7 +546,7 @@ fn publish_state(
     let payload = CaptureStateNotification {
         session_id: session_id.to_string(),
         step_index: outcome.step_index,
-        phase: phase_label(outcome.phase).to_string(),
+        phase: outcome.phase.as_str().to_string(),
         captures: outcome.captures.clone(),
         last_response,
         last_step: Some(last_step),
@@ -772,13 +764,6 @@ mod tests {
     use super::*;
     use crate::run_commands::CapturingSink;
     use serde_json::json;
-
-    #[test]
-    fn phase_label_covers_every_variant() {
-        assert_eq!(phase_label(StepPhase::Setup), "setup");
-        assert_eq!(phase_label(StepPhase::Test), "test");
-        assert_eq!(phase_label(StepPhase::Teardown), "teardown");
-    }
 
     #[test]
     fn registry_starts_empty() {

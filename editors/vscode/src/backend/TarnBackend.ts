@@ -35,6 +35,15 @@ export interface RunOutcome {
 export type NdjsonEvent =
   | { event: "file_started"; file: string; file_name: string }
   | {
+      event: "step_started";
+      file: string;
+      phase: "setup" | "test" | "teardown";
+      test: string;
+      step: string;
+      step_index: number;
+      progress?: { index: number; total: number };
+    }
+  | {
       event: "step_finished";
       file: string;
       phase: "setup" | "test" | "teardown";

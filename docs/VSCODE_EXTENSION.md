@@ -140,7 +140,7 @@ Every feature above is implemented against a small set of CLI flags and library 
 | Invocation | Used by |
 |---|---|
 | `tarn run --format json` | Batch run fallback when streaming is off. |
-| `tarn run --ndjson` | **Primary runtime path.** Streams `file_started`, `step_finished`, `test_finished`, `file_finished`, and `done` events on stdout, one JSON object per line. Composable with `--format json=<path>` so the final report is still written to disk. Parallel mode buffers each file and emits it atomically on `file_finished` so events never interleave across files. |
+| `tarn run --ndjson` | **Primary runtime path.** Streams `file_started`, `step_started`, `step_finished`, `test_finished`, `file_finished`, and `done` events on stdout, one JSON object per line. Composable with `--format json=<path>` so the final report is still written to disk. Parallel mode buffers each file and emits it atomically on `file_finished` so events never interleave across files. |
 | `tarn run --select FILE[::TEST[::STEP_INDEX]]` | Repeatable. Drives "Run test at cursor", "Run step", and per-item Test Explorer execution. ANDs with `--tag`. `STEP_INDEX` is zero-based and matches the `tarn::selector` parser exactly. |
 | `tarn run --only-failed` | Rerun-failed workflows (Test Explorer "Run failed only"). |
 | `tarn validate --format json` | On-save validation and the `Tarn: Validate Current File` command. Emits `{files: [{file, valid, errors: [{message, line, column}]}]}`; fills diagnostics in the Problems view. |
@@ -180,6 +180,7 @@ The `tarn-lsp` crate carries its own copy of `testfile.json` at `tarn-lsp/schema
 
 ```jsonl
 {"event":"file_started","file":"...","timestamp":"..."}
+{"event":"step_started","file":"...","test":"...","step":"...","phase":"setup|test|teardown","step_index":0}
 {"event":"step_finished","file":"...","test":"...","step":"...","phase":"setup|test|teardown","status":"PASSED","duration_ms":12}
 {"event":"test_finished","file":"...","test":"...","status":"FAILED"}
 {"event":"file_finished","file":"...","summary":{...}}
