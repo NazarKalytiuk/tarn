@@ -15,7 +15,7 @@
 //! with an agent.
 
 use chrono::{DateTime, Utc};
-use rand::RngCore;
+use rand::Rng;
 use std::io;
 use std::path::{Path, PathBuf};
 

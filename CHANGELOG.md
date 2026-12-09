@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- The faker built-ins (`$email`, `$name`, `$uuid`, `$random_int`, …) now use `fake` 5 and `rand` 0.10. With `TARN_FAKER_SEED` / `faker.seed` a run still repeats itself, but the values a given seed produces differ from 0.15.0.
+
 ## 0.15.0 — Audit fixes: Windows CI green, `tarn fmt` house style, runnable examples
 
 The result of a project-wide audit: bugs that gave wrong results are fixed (`tarn bench` ignoring assertions, redacted captures printed in the JSON report, `--watch` rerunning on its own reads on Linux, CRLF files reported as unformatted on Windows), `tarn fmt` writes the style the docs use, every feature has a runnable example checked in CI, and the full test suite runs on Windows again.

@@ -4,7 +4,7 @@ use fake::faker::name::en::{FirstName, LastName, Name};
 use fake::faker::phone_number::en::PhoneNumber;
 use fake::Fake;
 use rand::seq::IndexedRandom;
-use rand::{Rng, RngCore};
+use rand::{Rng, RngExt};
 use uuid::Uuid;
 
 use crate::faker::with_rng;
@@ -226,7 +226,7 @@ pub fn evaluate(expr: &str) -> Option<String> {
 /// `Uuid::new_v4` reads from `getrandom` internally, which bypasses
 /// Tarn's seeded RNG. Constructing the UUID from an RNG-filled byte
 /// buffer routes through the same seed as every other built-in.
-fn build_uuid_v4(r: &mut dyn RngCore) -> Uuid {
+fn build_uuid_v4(r: &mut dyn Rng) -> Uuid {
     let mut bytes = [0u8; 16];
     r.fill_bytes(&mut bytes);
     uuid::Builder::from_random_bytes(bytes).into_uuid()
@@ -237,7 +237,7 @@ fn build_uuid_v4(r: &mut dyn RngCore) -> Uuid {
 /// seeded (see `faker` module docs); only the random portion is
 /// determined by the seed, which is enough to keep v7 valid and
 /// sortable while matching the spirit of the determinism contract.
-fn build_uuid_v7(r: &mut dyn RngCore) -> Uuid {
+fn build_uuid_v7(r: &mut dyn Rng) -> Uuid {
     let ts_millis = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

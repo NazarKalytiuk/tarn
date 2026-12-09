@@ -29,8 +29,8 @@ regex = "1"
 colored = "3"
 similar = "2"
 uuid = { version = "1", features = ["v4", "v7"] }
-rand = { version = "0.9", features = ["std_rng"] }
-fake = "4"
+rand = "0.10"
+fake = "5"
 chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 indexmap = { version = "2", features = ["serde"] }
