@@ -166,15 +166,7 @@ export async function startTarnLspClient(
   // `vscode` namespace at module load. Under production (the
   // extension host), this `import()` is fully synchronous after
   // esbuild has bundled it; under vitest it's simply never called.
-  //
-  // The `.js` subpath is required under `moduleResolution: Node16`:
-  // `vscode-languageclient` ships a `node.js`/`node.d.ts` shim
-  // under its package root but does not expose it via an `exports`
-  // map, so the TypeScript Node16 resolver needs the explicit
-  // extension to find it. Fixed in 9.x's shim layout.
-  const lc = (await import(
-    "vscode-languageclient/node.js"
-  )) as typeof import("vscode-languageclient/node");
+  const lc = await import("vscode-languageclient/node");
 
   const { serverOptions, clientOptions } = buildClientOptions(
     binaryPath,
