@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 — Runs from the editor match the CLI; MCP backend and LSP client work
 
 - Dependencies: `zod` 3 → 4 (every 3.x release is affected by GHSA-mrhx-c7xc-m3w5) and `brace-expansion` under `vscode-languageclient` to a fixed release, so the runtime `npm audit` in CI passes again.
 - `tarn.parallel` is off by default, as `--parallel` is in tarn. It was on, so every run from the editor ran files in parallel (and printed tarn's warning that this needs isolated tests) where the same run in a terminal did not; `parallel:` in `tarn.config.yaml` now decides when the setting is off.
