@@ -116,7 +116,9 @@ pub fn read_state_from_dir(dir: &Path) -> Option<StateDoc> {
 /// Kept pure so tests can construct an expected state doc without
 /// writing to disk. `started_at` / `ended_at` / `exit_code` / `args`
 /// come from the caller because the runner crate doesn't own argv or
-/// know the host process's exit disposition.
+/// know the host process's exit disposition. `run_id` is `None`; a run
+/// archived under `.tarn/runs/<id>/` sets it with
+/// `StateDoc { run_id, ..build_state(..) }`.
 pub fn build_state(
     result: &RunResult,
     started_at: DateTime<Utc>,
@@ -125,22 +127,6 @@ pub fn build_state(
     args: &[String],
     env_name: Option<String>,
     base_url: Option<String>,
-) -> StateDoc {
-    build_state_with_run_id(
-        result, started_at, ended_at, exit_code, args, env_name, base_url, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn build_state_with_run_id(
-    result: &RunResult,
-    started_at: DateTime<Utc>,
-    ended_at: DateTime<Utc>,
-    exit_code: i32,
-    args: &[String],
-    env_name: Option<String>,
-    base_url: Option<String>,
-    run_id: Option<String>,
 ) -> StateDoc {
     let mut passed = 0usize;
     let mut failed = 0usize;
@@ -190,7 +176,7 @@ pub fn build_state_with_run_id(
 
     StateDoc {
         schema_version: STATE_SCHEMA_VERSION,
-        run_id,
+        run_id: None,
         last_run: LastRun {
             started_at: started_at.to_rfc3339(),
             ended_at: ended_at.to_rfc3339(),

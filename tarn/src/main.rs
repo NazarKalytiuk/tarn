@@ -402,43 +402,7 @@ enum Commands {
     ///
     /// Exit codes: 0 on success, 2 on missing inputs / I/O / parse /
     /// git errors.
-    Impact {
-        /// Read changed files from `git diff --name-only HEAD` under CWD.
-        #[arg(long)]
-        diff: bool,
-
-        /// Explicit changed file list (comma-separated).
-        #[arg(long, value_delimiter = ',')]
-        files: Vec<String>,
-
-        /// Endpoints touched by the change, `METHOD:PATH` (repeatable
-        /// / comma-separated). Example: `GET:/users/:id,POST:/users`.
-        #[arg(long, value_delimiter = ',')]
-        endpoints: Vec<String>,
-
-        /// OpenAPI operation ids touched by the change.
-        #[arg(long = "openapi-ops", value_delimiter = ',')]
-        openapi_ops: Vec<String>,
-
-        /// Output format: `human` (default) or `json`.
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Minimum confidence to include in the output: `low` (default),
-        /// `medium`, or `high`. Filtering happens after scoring so the
-        /// reported `matches` array is already filtered.
-        #[arg(long = "min-confidence", default_value = "low")]
-        min_confidence: String,
-
-        /// Restrict test discovery to the given path (file or directory).
-        /// Defaults to the current directory.
-        #[arg(long)]
-        path: Option<String>,
-
-        /// Disable the default excludes (`.git`, `node_modules`, `target`, …).
-        #[arg(long = "no-default-excludes")]
-        no_default_excludes: bool,
-    },
+    Impact(ImpactArgs),
 
     /// Scaffold a minimal `.tarn.yaml` skeleton (NAZ-411).
     ///
@@ -453,62 +417,7 @@ enum Commands {
     /// Exactly one of `--from-openapi`, `--from-curl`, `--method`, or
     /// `--from-recorded` must be provided. Exit codes: 0 on success,
     /// 2 on bad inputs / I/O errors.
-    Scaffold {
-        /// Path to an OpenAPI 3.x spec (JSON or YAML). Requires
-        /// `--op-id`.
-        #[arg(long = "from-openapi", value_name = "FILE")]
-        from_openapi: Option<String>,
-
-        /// OpenAPI `operationId` to scaffold. Required when
-        /// `--from-openapi` is set.
-        #[arg(long = "op-id", value_name = "ID")]
-        op_id: Option<String>,
-
-        /// Path to a file containing a single `curl` invocation
-        /// (multi-line with `\` continuations is fine).
-        #[arg(long = "from-curl", value_name = "FILE")]
-        from_curl: Option<String>,
-
-        /// Explicit HTTP method. Must be paired with `--url`.
-        #[arg(long)]
-        method: Option<String>,
-
-        /// Explicit request URL. Must be paired with `--method`.
-        #[arg(long)]
-        url: Option<String>,
-
-        /// Path to a recorded fixture file or step directory under
-        /// `.tarn/fixtures/...`. Accepts a `latest-passed.json` file,
-        /// a step directory (auto-picks `latest-passed.json` or the
-        /// most recent history entry), or the legacy
-        /// `request.json` + `response.json` split form.
-        #[arg(long = "from-recorded", value_name = "PATH")]
-        from_recorded: Option<String>,
-
-        /// Write the scaffold to this path. Defaults to stdout.
-        #[arg(long, value_name = "PATH")]
-        out: Option<String>,
-
-        /// Override the top-level `name:` in the generated file.
-        /// Default is inferred from the input (op-id, URL path, or
-        /// fixture file name).
-        #[arg(long, value_name = "NAME")]
-        name: Option<String>,
-
-        /// Overwrite the `--out` file if it already exists. Without
-        /// this flag, scaffold refuses to clobber an existing file
-        /// and exits 2.
-        #[arg(long)]
-        force: bool,
-
-        /// Output shape: `yaml` (default) prints the scaffold itself;
-        /// `json` prints a metadata envelope carrying the inferred
-        /// request, the TODO list (with line numbers), validation
-        /// status, and the YAML as a string — designed for agent
-        /// consumption.
-        #[arg(long, default_value = "yaml")]
-        format: String,
-    },
+    Scaffold(ScaffoldArgs),
 }
 
 fn main() {
@@ -611,48 +520,8 @@ fn main() {
             format,
             max_chars,
         } => pack_context_command(failed, run.as_deref(), &file, &test, &format, max_chars),
-        Commands::Impact {
-            diff,
-            files,
-            endpoints,
-            openapi_ops,
-            format,
-            min_confidence,
-            path,
-            no_default_excludes,
-        } => impact_command(
-            diff,
-            &files,
-            &endpoints,
-            &openapi_ops,
-            &format,
-            &min_confidence,
-            path.as_deref(),
-            no_default_excludes,
-        ),
-        Commands::Scaffold {
-            from_openapi,
-            op_id,
-            from_curl,
-            method,
-            url,
-            from_recorded,
-            out,
-            name,
-            force,
-            format,
-        } => scaffold_command(
-            from_openapi.as_deref(),
-            op_id.as_deref(),
-            from_curl.as_deref(),
-            method.as_deref(),
-            url.as_deref(),
-            from_recorded.as_deref(),
-            out.as_deref(),
-            name.as_deref(),
-            force,
-            &format,
-        ),
+        Commands::Impact(args) => impact_command(&args),
+        Commands::Scaffold(args) => scaffold_command(&args),
     };
 
     process::exit(exit_code);
@@ -1296,22 +1165,28 @@ fn run_command(
 
         let exit = execute_run(
             run_files,
-            &cli_vars,
-            env_name,
-            &tag_filter,
-            &selectors,
-            &run_opts,
-            &targets,
-            json_output_mode,
-            render_opts,
-            no_progress,
-            ndjson,
-            cookie_jar_path,
-            effective_parallel,
-            jobs,
-            extra_redact_headers,
+            FileSettings {
+                env_name,
+                cli_vars: &cli_vars,
+                selection: runner::Selection {
+                    tags: &tag_filter,
+                    selectors: &selectors,
+                },
+                run_opts: &run_opts,
+                extra_redact_headers,
+            },
+            RunPlan {
+                output_targets: &targets,
+                json_output_mode,
+                render_opts,
+                no_progress,
+                ndjson,
+                cookie_jar_path,
+                parallel: effective_parallel,
+                jobs,
+                agent,
+            },
             &state_ctx,
-            agent,
         );
         let end_time = chrono::Utc::now();
 
@@ -1390,7 +1265,6 @@ fn run_command(
 /// Augmentation is skipped (without error) if the file is missing: the
 /// user may have passed `--no-last-run-json` between runs, or moved the
 /// artifact elsewhere.
-#[allow(clippy::too_many_arguments)]
 fn augment_last_run_json(
     artifact_path: &Path,
     args: &[String],
@@ -1441,26 +1315,38 @@ fn augment_last_run_json(
     std::fs::write(artifact_path, rendered).map_err(|e| format!("write: {}", e))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn execute_run(
-    files: &[String],
-    cli_vars: &[(String, String)],
-    env_name: Option<&str>,
-    tag_filter: &[String],
-    selectors: &[Selector],
-    run_opts: &runner::RunOptions,
-    output_targets: &[OutputTarget],
+/// How [`execute_run`] schedules a run and reports it.
+struct RunPlan<'a> {
+    output_targets: &'a [OutputTarget],
     json_output_mode: JsonOutputMode,
     render_opts: RenderOptions,
     no_progress: bool,
     ndjson: bool,
-    cookie_jar_path: Option<&str>,
+    cookie_jar_path: Option<&'a str>,
     parallel: bool,
     jobs: Option<usize>,
-    extra_redact_headers: &[String],
-    state_context: &StateContext,
+    /// `--agent`: stdout carries only the final agent report.
     agent: bool,
+}
+
+fn execute_run(
+    files: &[String],
+    settings: FileSettings<'_>,
+    plan: RunPlan<'_>,
+    state_context: &StateContext,
 ) -> i32 {
+    let RunPlan {
+        output_targets,
+        json_output_mode,
+        render_opts,
+        no_progress,
+        ndjson,
+        cookie_jar_path,
+        parallel,
+        jobs,
+        agent,
+    } = plan;
+    let selectors = settings.selection.selectors;
     let started_at = chrono::Utc::now();
     let start = std::time::Instant::now();
 
@@ -1528,32 +1414,15 @@ fn execute_run(
 
     let events_ref = events_stream.as_ref();
 
+    let file_runner = FileRunner {
+        settings,
+        progress: progress_ref,
+        events: events_ref,
+    };
     let file_results = if parallel {
-        run_files_parallel(
-            files,
-            cli_vars,
-            env_name,
-            tag_filter,
-            selectors,
-            run_opts,
-            jobs,
-            progress_ref,
-            events_ref,
-            extra_redact_headers,
-        )
+        run_files_parallel(files, file_runner, jobs)
     } else {
-        run_files_sequential(
-            files,
-            cli_vars,
-            env_name,
-            tag_filter,
-            selectors,
-            run_opts,
-            cookie_jar_path,
-            progress_ref,
-            events_ref,
-            extra_redact_headers,
-        )
+        run_files_sequential(files, file_runner, cookie_jar_path)
     };
 
     let file_results = match file_results {
@@ -1742,16 +1611,18 @@ fn write_state_sidecar(
     ctx: &StateContext,
 ) {
     let ended_at = chrono::Utc::now();
-    let state = tarn::report::state_writer::build_state_with_run_id(
-        run_result,
-        started_at,
-        ended_at,
-        exit_code,
-        &ctx.args,
-        ctx.env_name.clone(),
-        ctx.base_url.clone(),
-        ctx.run_id.clone(),
-    );
+    let state = tarn::report::state_writer::StateDoc {
+        run_id: ctx.run_id.clone(),
+        ..tarn::report::state_writer::build_state(
+            run_result,
+            started_at,
+            ended_at,
+            exit_code,
+            &ctx.args,
+            ctx.env_name.clone(),
+            ctx.base_url.clone(),
+        )
+    };
     let (summary_doc, failures_doc) = tarn::report::summary::build_summary_and_failures(
         run_result,
         started_at,
@@ -2275,17 +2146,58 @@ fn pack_context_command(
 ///
 /// Exit codes: 0 on success, 2 on missing inputs / I/O / parse / git
 /// errors.
-#[allow(clippy::too_many_arguments)]
-fn impact_command(
+/// `tarn impact` options.
+#[derive(clap::Args, Debug)]
+struct ImpactArgs {
+    /// Read changed files from `git diff --name-only HEAD` under CWD.
+    #[arg(long)]
     diff: bool,
-    files: &[String],
-    endpoints: &[String],
-    openapi_ops: &[String],
-    format: &str,
-    min_confidence: &str,
-    path: Option<&str>,
+
+    /// Explicit changed file list (comma-separated).
+    #[arg(long, value_delimiter = ',')]
+    files: Vec<String>,
+
+    /// Endpoints touched by the change, `METHOD:PATH` (repeatable
+    /// / comma-separated). Example: `GET:/users/:id,POST:/users`.
+    #[arg(long, value_delimiter = ',')]
+    endpoints: Vec<String>,
+
+    /// OpenAPI operation ids touched by the change.
+    #[arg(long = "openapi-ops", value_delimiter = ',')]
+    openapi_ops: Vec<String>,
+
+    /// Output format: `human` (default) or `json`.
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Minimum confidence to include in the output: `low` (default),
+    /// `medium`, or `high`. Filtering happens after scoring so the
+    /// reported `matches` array is already filtered.
+    #[arg(long = "min-confidence", default_value = "low")]
+    min_confidence: String,
+
+    /// Restrict test discovery to the given path (file or directory).
+    /// Defaults to the current directory.
+    #[arg(long)]
+    path: Option<String>,
+
+    /// Disable the default excludes (`.git`, `node_modules`, `target`, …).
+    #[arg(long = "no-default-excludes")]
     no_default_excludes: bool,
-) -> i32 {
+}
+
+fn impact_command(args: &ImpactArgs) -> i32 {
+    let ImpactArgs {
+        diff,
+        files,
+        endpoints,
+        openapi_ops,
+        format,
+        min_confidence,
+        path,
+        no_default_excludes,
+    } = args;
+    let (diff, path, no_default_excludes) = (*diff, path.as_deref(), *no_default_excludes);
     let format = match format.to_ascii_lowercase().as_str() {
         "human" => "human",
         "json" => "json",
@@ -3063,48 +2975,80 @@ struct ParsedFiles {
     errors: Vec<(String, TarnError)>,
 }
 
-/// Per-file wiring shared by the sequential and parallel executors:
-/// project defaults, CLI redaction headers, transport config and the
-/// file's resolved environment.
-fn prepare_file_run(
-    parsed: &TestFile,
-    file_path: &str,
-    env_name: Option<&str>,
-    cli_vars: &[(String, String)],
-    run_opts: &runner::RunOptions,
-    extra_redact_headers: &[String],
-) -> Result<
-    (
-        TestFile,
-        std::collections::HashMap<String, String>,
-        runner::RunOptions,
-    ),
-    TarnError,
-> {
-    let mut prepared = tarn::project::prepare_file(
-        Path::new(file_path),
-        parsed.clone(),
-        env_name,
-        cli_vars,
-        run_opts,
-    )?;
-    apply_cli_extra_redact_headers(&mut prepared.test_file, extra_redact_headers);
-    Ok((prepared.test_file, prepared.env, prepared.opts))
+/// How every file of a run is prepared and filtered.
+#[derive(Clone, Copy)]
+struct FileSettings<'a> {
+    env_name: Option<&'a str>,
+    cli_vars: &'a [(String, String)],
+    selection: runner::Selection<'a>,
+    run_opts: &'a runner::RunOptions,
+    /// `--redact-header` values, added to each file's redaction.
+    extra_redact_headers: &'a [String],
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A run in progress: the file settings and where it reports.
+#[derive(Clone, Copy)]
+struct FileRunner<'a> {
+    settings: FileSettings<'a>,
+    progress: Option<&'a (dyn ProgressReporter + Send + Sync)>,
+    events: Option<&'a std::sync::Arc<tarn::report::event_stream::EventStream>>,
+}
+
+impl FileRunner<'_> {
+    /// Prepare a parsed file with its project and the CLI options (see
+    /// [`tarn::project::prepare_file`]) and run it. A file that cannot
+    /// be prepared, or fails to run, becomes a failed result.
+    fn run_file(
+        &self,
+        file_path: &str,
+        parsed: &TestFile,
+        cookie_jars: &mut std::collections::HashMap<String, cookie::CookieJar>,
+        observers: &runner::RunObservers<'_>,
+    ) -> tarn::assert::types::FileResult {
+        let FileSettings {
+            env_name,
+            cli_vars,
+            selection,
+            run_opts,
+            extra_redact_headers,
+        } = self.settings;
+        tarn::project::prepare_file(
+            Path::new(file_path),
+            parsed.clone(),
+            env_name,
+            cli_vars,
+            run_opts,
+        )
+        .and_then(|mut prepared| {
+            apply_cli_extra_redact_headers(&mut prepared.test_file, extra_redact_headers);
+            runner::run_file_with_observers(
+                &prepared.test_file,
+                file_path,
+                &prepared.env,
+                selection,
+                &prepared.opts,
+                cookie_jars,
+                observers,
+            )
+        })
+        .unwrap_or_else(|e| runner::report_file_error(file_path, &e, observers))
+    }
+}
+
 fn run_files_sequential(
     files: &[String],
-    cli_vars: &[(String, String)],
-    env_name: Option<&str>,
-    tag_filter: &[String],
-    selectors: &[Selector],
-    run_opts: &runner::RunOptions,
+    file_runner: FileRunner<'_>,
     cookie_jar_path: Option<&str>,
-    progress: Option<&(dyn ProgressReporter + Send + Sync)>,
-    events: Option<&std::sync::Arc<tarn::report::event_stream::EventStream>>,
-    extra_redact_headers: &[String],
 ) -> Result<Vec<tarn::assert::types::FileResult>, (i32, String)> {
+    let FileRunner {
+        settings,
+        progress,
+        events,
+    } = file_runner;
+    let runner::Selection {
+        tags: tag_filter,
+        selectors,
+    } = settings.selection;
     let mut cookie_jars = if let Some(path) = cookie_jar_path {
         cookie::load_named_jars(Path::new(path)).map_err(|e| (e.exit_code(), e.to_string()))?
     } else {
@@ -3144,30 +3088,12 @@ fn run_files_sequential(
             .with_progress(progress)
             .with_events(events)
             .with_progress_counter(progress_counter.as_ref());
-        let result = prepare_file_run(
-            parsed_test_file,
+        results.push(file_runner.run_file(
             file_path,
-            env_name,
-            cli_vars,
-            run_opts,
-            extra_redact_headers,
-        )
-        .and_then(|(test_file, resolved_env, file_run_opts)| {
-            runner::run_file_with_observers(
-                &test_file,
-                file_path,
-                &resolved_env,
-                runner::Selection {
-                    tags: tag_filter,
-                    selectors,
-                },
-                &file_run_opts,
-                &mut cookie_jars,
-                &observers,
-            )
-        })
-        .unwrap_or_else(|e| runner::report_file_error(file_path, &e, &observers));
-        results.push(result);
+            parsed_test_file,
+            &mut cookie_jars,
+            &observers,
+        ));
     }
 
     if let Some(path) = cookie_jar_path {
@@ -3178,20 +3104,21 @@ fn run_files_sequential(
     Ok(results)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_files_parallel(
     files: &[String],
-    cli_vars: &[(String, String)],
-    env_name: Option<&str>,
-    tag_filter: &[String],
-    selectors: &[Selector],
-    run_opts: &runner::RunOptions,
+    file_runner: FileRunner<'_>,
     jobs: Option<usize>,
-    progress: Option<&(dyn ProgressReporter + Send + Sync)>,
-    events: Option<&std::sync::Arc<tarn::report::event_stream::EventStream>>,
-    extra_redact_headers: &[String],
 ) -> Result<Vec<tarn::assert::types::FileResult>, (i32, String)> {
     use rayon::prelude::*;
+    let FileRunner {
+        settings,
+        progress,
+        events,
+    } = file_runner;
+    let runner::Selection {
+        tags: tag_filter,
+        selectors,
+    } = settings.selection;
 
     // Parse every file once up front so the scheduler can read
     // `serial_only` and `group:` without re-reading YAML from the
@@ -3260,14 +3187,7 @@ fn run_files_parallel(
                 bucket_results.push(execute_one_file(
                     file_path,
                     test_file,
-                    cli_vars,
-                    env_name,
-                    tag_filter,
-                    selectors,
-                    run_opts,
-                    extra_redact_headers,
-                    progress,
-                    events,
+                    file_runner,
                     progress_counter.as_ref(),
                 ));
             }
@@ -3292,14 +3212,7 @@ fn run_files_parallel(
         serial_results.push(execute_one_file(
             file_path,
             test_file,
-            cli_vars,
-            env_name,
-            tag_filter,
-            selectors,
-            run_opts,
-            extra_redact_headers,
-            progress,
-            events,
+            file_runner,
             progress_counter.as_ref(),
         ));
     }
@@ -3319,18 +3232,10 @@ fn run_files_parallel(
 /// defaults -> redaction -> env resolution -> execution). Shared
 /// between the parallel buckets and the serial tail so both paths
 /// exercise identical per-file wiring.
-#[allow(clippy::too_many_arguments)]
 fn execute_one_file(
     file_path: &str,
     test_file: &tarn::model::TestFile,
-    cli_vars: &[(String, String)],
-    env_name: Option<&str>,
-    tag_filter: &[String],
-    selectors: &[Selector],
-    run_opts: &runner::RunOptions,
-    extra_redact_headers: &[String],
-    progress: Option<&(dyn ProgressReporter + Send + Sync)>,
-    events: Option<&std::sync::Arc<tarn::report::event_stream::EventStream>>,
+    file_runner: FileRunner<'_>,
     progress_counter: Option<&std::sync::Arc<runner::ProgressCounter>>,
 ) -> tarn::assert::types::FileResult {
     let mut local_jars = std::collections::HashMap::new();
@@ -3342,32 +3247,10 @@ fn execute_one_file(
     // inner run so the parallel reporter's per-file atomic flush still
     // works via the explicit call below.
     let observers = runner::RunObservers::new()
-        .with_events(events)
+        .with_events(file_runner.events)
         .with_progress_counter(progress_counter);
-    let result = prepare_file_run(
-        test_file,
-        file_path,
-        env_name,
-        cli_vars,
-        run_opts,
-        extra_redact_headers,
-    )
-    .and_then(|(test_file, resolved_env, file_run_opts)| {
-        runner::run_file_with_observers(
-            &test_file,
-            file_path,
-            &resolved_env,
-            runner::Selection {
-                tags: tag_filter,
-                selectors,
-            },
-            &file_run_opts,
-            &mut local_jars,
-            &observers,
-        )
-    })
-    .unwrap_or_else(|e| runner::report_file_error(file_path, &e, &observers));
-    if let Some(p) = progress {
+    let result = file_runner.run_file(file_path, test_file, &mut local_jars, &observers);
+    if let Some(p) = file_runner.progress {
         p.file_finished(&result);
     }
     result
@@ -4464,19 +4347,76 @@ fn import_hurl_command(path: &str, output: Option<&str>) -> i32 {
     0
 }
 
-#[allow(clippy::too_many_arguments)]
-fn scaffold_command(
-    from_openapi: Option<&str>,
-    op_id: Option<&str>,
-    from_curl: Option<&str>,
-    method: Option<&str>,
-    url: Option<&str>,
-    from_recorded: Option<&str>,
-    out: Option<&str>,
-    name: Option<&str>,
+/// `tarn scaffold` options.
+#[derive(clap::Args, Debug)]
+struct ScaffoldArgs {
+    /// Path to an OpenAPI 3.x spec (JSON or YAML). Requires
+    /// `--op-id`.
+    #[arg(long = "from-openapi", value_name = "FILE")]
+    from_openapi: Option<String>,
+
+    /// OpenAPI `operationId` to scaffold. Required when
+    /// `--from-openapi` is set.
+    #[arg(long = "op-id", value_name = "ID")]
+    op_id: Option<String>,
+
+    /// Path to a file containing a single `curl` invocation
+    /// (multi-line with `\` continuations is fine).
+    #[arg(long = "from-curl", value_name = "FILE")]
+    from_curl: Option<String>,
+
+    /// Explicit HTTP method. Must be paired with `--url`.
+    #[arg(long)]
+    method: Option<String>,
+
+    /// Explicit request URL. Must be paired with `--method`.
+    #[arg(long)]
+    url: Option<String>,
+
+    /// Path to a recorded fixture file or step directory under
+    /// `.tarn/fixtures/...`. Accepts a `latest-passed.json` file,
+    /// a step directory (auto-picks `latest-passed.json` or the
+    /// most recent history entry), or the legacy
+    /// `request.json` + `response.json` split form.
+    #[arg(long = "from-recorded", value_name = "PATH")]
+    from_recorded: Option<String>,
+
+    /// Write the scaffold to this path. Defaults to stdout.
+    #[arg(long, value_name = "PATH")]
+    out: Option<String>,
+
+    /// Override the top-level `name:` in the generated file.
+    /// Default is inferred from the input (op-id, URL path, or
+    /// fixture file name).
+    #[arg(long, value_name = "NAME")]
+    name: Option<String>,
+
+    /// Overwrite the `--out` file if it already exists. Without
+    /// this flag, scaffold refuses to clobber an existing file
+    /// and exits 2.
+    #[arg(long)]
     force: bool,
-    format: &str,
-) -> i32 {
+
+    /// Output shape: `yaml` (default) prints the scaffold itself;
+    /// `json` prints a metadata envelope carrying the inferred
+    /// request, the TODO list (with line numbers), validation
+    /// status, and the YAML as a string — designed for agent
+    /// consumption.
+    #[arg(long, default_value = "yaml")]
+    format: String,
+}
+
+fn scaffold_command(args: &ScaffoldArgs) -> i32 {
+    let from_openapi = args.from_openapi.as_deref();
+    let op_id = args.op_id.as_deref();
+    let from_curl = args.from_curl.as_deref();
+    let method = args.method.as_deref();
+    let url = args.url.as_deref();
+    let from_recorded = args.from_recorded.as_deref();
+    let out = args.out.as_deref();
+    let name = args.name.as_deref();
+    let force = args.force;
+    let format = args.format.as_str();
     // Count selected modes: exactly one must be set. `method`+`url`
     // together count as one mode.
     let openapi_set = from_openapi.is_some();

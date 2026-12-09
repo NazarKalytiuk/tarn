@@ -686,7 +686,6 @@ fn internal_error(msg: impl Into<String>) -> ResponseError {
 }
 
 /// Dispatcher hook for the server: handles every `tarn.debug*` command.
-#[allow(clippy::too_many_arguments)]
 pub fn dispatch(
     command: &str,
     arguments: &[Value],

@@ -435,19 +435,21 @@ fn execute_and_persist(
     // 2. state.json / summary.json / failures.json: reuse the same
     //    library builders the CLI calls in `write_state_sidecar`, so
     //    the MCP path produces byte-identical artifacts.
-    let state = report::state_writer::build_state_with_run_id(
-        &run_result,
-        started_at,
-        ended_at,
-        exit_code,
-        extra_args,
-        env_name.map(|s| s.to_string()),
-        cli_vars
-            .iter()
-            .find(|(k, _)| k == "base_url")
-            .map(|(_, v)| v.clone()),
-        Some(run_id.clone()),
-    );
+    let state = report::state_writer::StateDoc {
+        run_id: Some(run_id.clone()),
+        ..report::state_writer::build_state(
+            &run_result,
+            started_at,
+            ended_at,
+            exit_code,
+            extra_args,
+            env_name.map(|s| s.to_string()),
+            cli_vars
+                .iter()
+                .find(|(k, _)| k == "base_url")
+                .map(|(_, v)| v.clone()),
+        )
+    };
     let (summary_doc, failures_doc) = report::summary::build_summary_and_failures(
         &run_result,
         started_at,
