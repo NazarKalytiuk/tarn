@@ -94,13 +94,18 @@ pub fn primary_failure_message(
 }
 
 /// Format `assertion, got actual` line used by llm format. Truncates
-/// very long actual values so the block stays readable.
+/// very long actual values so the block stays readable. An outcome
+/// assertion (a runtime error, a capture or script failure) shows its
+/// message instead, since its `actual` is only a label.
 pub fn format_assertion_line(
     assertion: &AssertionResult,
     redaction: &RedactionConfig,
     secrets: &[String],
 ) -> String {
     let a = sanitize_assertion(assertion, redaction, secrets);
+    if a.is_outcome() {
+        return format!("{}: {}", a.assertion, truncate_string(&a.message, 400));
+    }
     let expected = truncate_string(&a.expected, 200);
     let actual = truncate_string(&a.actual, 200);
     format!("{}: expected {}, got {}", a.assertion, expected, actual)

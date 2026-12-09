@@ -106,7 +106,18 @@ pub struct AssertionResult {
     pub response_shape_mismatch: Option<ShapeMismatchDiagnosis>,
 }
 
+/// Assertions that record how a step ended rather than compare a value:
+/// their `actual` is a fixed label (`runtime error`, `extraction failed`)
+/// and the cause is only in `message`.
+const OUTCOME_ASSERTIONS: &[&str] = &["runtime", "file", "capture", "script"];
+
 impl AssertionResult {
+    /// Whether this records an outcome (see [`OUTCOME_ASSERTIONS`]), so
+    /// `message`, not `expected` / `actual`, says what went wrong.
+    pub fn is_outcome(&self) -> bool {
+        OUTCOME_ASSERTIONS.contains(&self.assertion.as_str())
+    }
+
     pub fn pass(
         assertion: impl Into<String>,
         expected: impl Into<String>,

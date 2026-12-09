@@ -345,6 +345,45 @@ mod tests {
     }
 
     #[test]
+    fn an_outcome_failure_shows_its_cause_not_its_label() {
+        for (assertion, label, cause) in [
+            (
+                "runtime",
+                "runtime error",
+                "HTTP error: Connection refused to http://127.0.0.1:1/x",
+            ),
+            ("file", "error", "body_file 'a.xml' is not valid JSON"),
+            (
+                "capture",
+                "extraction failed",
+                "JSONPath '$.id' matched nothing",
+            ),
+            (
+                "script",
+                "script error",
+                "script of step 'login': attempt to index nil",
+            ),
+        ] {
+            let mut run = failing_run();
+            run.file_results[0].test_results[0].step_results[0].assertion_results =
+                vec![AssertionResult::fail(assertion, "ok", label, cause)];
+            let out = render(&run);
+            assert!(
+                out.contains(&format!("  assert:   {assertion}: {cause}\n")),
+                "{out}"
+            );
+            assert!(!out.contains(&format!("got {label}")), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_value_failure_keeps_its_expected_and_actual() {
+        let out = render(&failing_run());
+        assert!(out.contains("assert:   status: expected 200, got 500\n"));
+        assert!(!out.contains("Expected 200, got 500"));
+    }
+
+    #[test]
     fn failure_summary_appears_at_end() {
         let out = render(&failing_run());
         assert!(out.contains("failure summary:"));
