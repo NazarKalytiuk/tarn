@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Dependencies: `zod` 3 → 4 (every 3.x release is affected by GHSA-mrhx-c7xc-m3w5) and `brace-expansion` under `vscode-languageclient` to a fixed release, so the runtime `npm audit` in CI passes again.
 - `tarn.parallel` is off by default, as `--parallel` is in tarn. It was on, so every run from the editor ran files in parallel (and printed tarn's warning that this needs isolated tests) where the same run in a terminal did not; `parallel:` in `tarn.config.yaml` now decides when the setting is off.
 - `tarn.experimentalLspClient: true` started nothing: `tarn-lsp` advertised commands the extension already has (`tarn.runFile`, `tarn.debugTest`, `tarn.diffLastPassing`), and the language client failed with "command 'tarn.runFile' already exists". The extension now tells the server which commands it implements, so the client starts and Debug Test / Diff Last Passing work. The integration test that should have caught this skipped instead when the client failed to start; it now fails.
 - `tarn.backend: "mcp"` ran nothing: it read the `tarn_run` reply as a report, but `tarn-mcp` wraps the report in an envelope (and sends a digest unless asked for the full one), so every run failed to parse. The backend now asks for the full report and reads it and the exit code from the envelope; a run that could not reach the server (exit code 3) is no longer shown as an ordinary failure. An end-to-end test against `tarn-mcp` runs in CI.
