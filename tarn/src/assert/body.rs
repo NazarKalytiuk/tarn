@@ -786,7 +786,7 @@ fn assert_schema(label: &str, path: &str, actual: &Value, schema: &Value) -> Ass
     let violations: Vec<String> = validator
         .iter_errors(actual)
         .map(|error| {
-            let at = error.instance_path.to_string();
+            let at = error.instance_path().to_string();
             let at = if at.is_empty() {
                 "(root)".to_string()
             } else {
