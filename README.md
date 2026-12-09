@@ -601,7 +601,7 @@ body:
 ```yaml
 body:
   "$.name": { type: string }
-  "$.tags": { type: array, length_gt: 0 }
+  "$.tags": { type: array, length_gt: 0, length_lt: 50 }   # also length_gte, length_lte
   "$.meta": { type: object }
 ```
 

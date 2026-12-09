@@ -36,6 +36,7 @@ pub(crate) const ASSERTION_OPERATORS: &[&str] = &[
     "length",
     "length_gt",
     "length_gte",
+    "length_lt",
     "length_lte",
     "gt",
     "gte",
@@ -646,89 +647,8 @@ fn assert_operator_map(
                     ));
                 }
             }
-            "length_gt" => {
-                let Some(threshold) = expected_count(val) else {
-                    results.push(non_count_expectation(&label, path, "length_gt", val));
-                    continue;
-                };
-                let actual_len = value_length(actual_val);
-                let passes = actual_len.map(|l| l > threshold).unwrap_or(false);
-                if passes {
-                    results.push(AssertionResult::pass(
-                        &label,
-                        format!("length > {}", threshold),
-                        format!("length: {}", actual_len.unwrap()),
-                    ));
-                } else {
-                    results.push(AssertionResult::fail(
-                        &label,
-                        format!("length > {}", threshold),
-                        format!(
-                            "length: {}",
-                            actual_len.map(|l| l.to_string()).unwrap_or("N/A".into())
-                        ),
-                        format!(
-                            "JSONPath {}: expected length > {}, got {:?}",
-                            path, threshold, actual_len
-                        ),
-                    ));
-                }
-            }
-            "length_gte" => {
-                let Some(threshold) = expected_count(val) else {
-                    results.push(non_count_expectation(&label, path, "length_gte", val));
-                    continue;
-                };
-                let actual_len = value_length(actual_val);
-                let passes = actual_len.map(|l| l >= threshold).unwrap_or(false);
-                if passes {
-                    results.push(AssertionResult::pass(
-                        &label,
-                        format!("length >= {}", threshold),
-                        format!("length: {}", actual_len.unwrap()),
-                    ));
-                } else {
-                    results.push(AssertionResult::fail(
-                        &label,
-                        format!("length >= {}", threshold),
-                        format!(
-                            "length: {}",
-                            actual_len.map(|l| l.to_string()).unwrap_or("N/A".into())
-                        ),
-                        format!(
-                            "JSONPath {}: expected length >= {}, got {:?}",
-                            path, threshold, actual_len
-                        ),
-                    ));
-                }
-            }
-            "length_lte" => {
-                let Some(threshold) = expected_count(val) else {
-                    results.push(non_count_expectation(&label, path, "length_lte", val));
-                    continue;
-                };
-                let actual_len = value_length(actual_val);
-                let passes = actual_len.map(|l| l <= threshold).unwrap_or(false);
-                if passes {
-                    results.push(AssertionResult::pass(
-                        &label,
-                        format!("length <= {}", threshold),
-                        format!("length: {}", actual_len.unwrap()),
-                    ));
-                } else {
-                    results.push(AssertionResult::fail(
-                        &label,
-                        format!("length <= {}", threshold),
-                        format!(
-                            "length: {}",
-                            actual_len.map(|l| l.to_string()).unwrap_or("N/A".into())
-                        ),
-                        format!(
-                            "JSONPath {}: expected length <= {}, got {:?}",
-                            path, threshold, actual_len
-                        ),
-                    ));
-                }
+            "length_gt" | "length_gte" | "length_lt" | "length_lte" => {
+                results.push(length_bound(&label, path, op, val, actual_val));
             }
             "gt" => {
                 let threshold = yaml_to_f64(val);
@@ -810,6 +730,42 @@ fn assert_operator_map(
     }
 
     results
+}
+
+/// `length_gt` / `length_gte` / `length_lt` / `length_lte`: the length
+/// of a string, array or object against a bound.
+fn length_bound(
+    label: &str,
+    path: &str,
+    op: &str,
+    expected: &serde_yaml::Value,
+    actual: &Value,
+) -> AssertionResult {
+    let (symbol, holds): (&str, fn(usize, usize) -> bool) = match op {
+        "length_gt" => (">", |len, bound| len > bound),
+        "length_gte" => (">=", |len, bound| len >= bound),
+        "length_lt" => ("<", |len, bound| len < bound),
+        _ => ("<=", |len, bound| len <= bound),
+    };
+    let Some(bound) = expected_count(expected) else {
+        return non_count_expectation(label, path, op, expected);
+    };
+    let actual_len = value_length(actual);
+    let wanted = format!("length {symbol} {bound}");
+    let got = format!(
+        "length: {}",
+        actual_len.map_or("N/A".to_string(), |len| len.to_string())
+    );
+    if actual_len.is_some_and(|len| holds(len, bound)) {
+        AssertionResult::pass(label, wanted, got)
+    } else {
+        AssertionResult::fail(
+            label,
+            wanted,
+            got,
+            format!("JSONPath {path}: expected length {symbol} {bound}, got {actual_len:?}"),
+        )
+    }
 }
 
 /// `schema:` — the value at `path` validates against the JSON Schema
@@ -2157,6 +2113,50 @@ mod tests {
             r#""$.items": { length_lte: 5 }"#,
         );
         assert!(!results[0].passed);
+    }
+
+    #[test]
+    fn length_bounds_hold_exactly_at_their_edge() {
+        // (operator, bound, passes for a length of 3)
+        let cases = [
+            ("length_gt", 2, true),
+            ("length_gt", 3, false),
+            ("length_gte", 3, true),
+            ("length_gte", 4, false),
+            ("length_lt", 4, true),
+            ("length_lt", 3, false),
+            ("length_lte", 3, true),
+            ("length_lte", 2, false),
+        ];
+        for body in [
+            r#"{"v": [1, 2, 3]}"#,
+            r#"{"v": "abc"}"#,
+            r#"{"v": {"a":1,"b":2,"c":3}}"#,
+        ] {
+            for (op, bound, passes) in cases {
+                let results = run(body, &format!(r#""$.v": {{ {op}: {bound} }}"#));
+                assert_eq!(results.len(), 1);
+                assert_eq!(
+                    results[0].passed, passes,
+                    "{body} {op} {bound}: {results:?}"
+                );
+                assert_eq!(results[0].actual, "length: 3");
+            }
+        }
+        let results = run(r#"{"v": [1, 2, 3]}"#, r#""$.v": { length_lt: 3 }"#);
+        assert_eq!(results[0].expected, "length < 3");
+        assert_eq!(
+            results[0].message,
+            "JSONPath $.v: expected length < 3, got Some(3)"
+        );
+        let results = run(r#"{"v": 5}"#, r#""$.v": { length_lt: 3 }"#);
+        assert!(!results[0].passed);
+        assert_eq!(results[0].actual, "length: N/A");
+        let results = run(r#"{"v": []}"#, r#""$.v": { length_lt: "x" }"#);
+        assert_eq!(
+            results[0].message,
+            "JSONPath $.v: `length_lt` needs a non-negative integer, got \"x\""
+        );
     }
 
     // --- Numeric comparisons ---
