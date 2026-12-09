@@ -144,7 +144,7 @@ fn header_line(summary: &SummaryDoc, run_id: &str, no_color: bool) -> String {
     // Saturating subtraction: an inconsistent artifact with failed >
     // total should not panic, just cap at zero.
     let passed = total.saturating_sub(failed);
-    let duration = format_duration(summary.duration_ms);
+    let duration = crate::duration::format_ms(summary.duration_ms);
     let dim_start = if no_color { "" } else { "\x1b[2m" };
     let dim_end = if no_color { "" } else { "\x1b[0m" };
     let verdict = if failed == 0 { "PASS" } else { "FAIL" };
@@ -259,22 +259,6 @@ fn category_label(cat: FailureCategory) -> &'static str {
         FailureCategory::SkippedByPolicy => "skipped_by_policy",
         FailureCategory::SkippedByMark => "skipped_by_mark",
         FailureCategory::CommandFailed => "command_failed",
-    }
-}
-
-/// Pretty-print the run duration using the smallest unit that keeps
-/// meaningful precision. Matches the compact format's feel so users
-/// moving between `tarn run` and `tarn report` see consistent units.
-fn format_duration(ms: u64) -> String {
-    if ms < 1_000 {
-        format!("{}ms", ms)
-    } else if ms < 60_000 {
-        format!("{:.1}s", ms as f64 / 1_000.0)
-    } else {
-        let total_seconds = ms / 1_000;
-        let minutes = total_seconds / 60;
-        let seconds = total_seconds % 60;
-        format!("{}m{:02}s", minutes, seconds)
     }
 }
 

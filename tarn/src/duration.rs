@@ -1,4 +1,20 @@
-//! Duration specs used by `delay:`, `poll.interval` and `tarn bench --ramp-up`.
+//! Duration specs used by `delay:`, `retry_delay:`, `poll.interval` /
+//! `poll.timeout` and `tarn bench --ramp-up`, and how durations are shown.
+
+/// A duration in the smallest unit that keeps meaningful precision:
+/// `850ms`, `2.5s`, `1m05s`.
+pub fn format_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{}ms", ms)
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    } else {
+        let total_seconds = ms / 1_000;
+        let minutes = total_seconds / 60;
+        let seconds = total_seconds % 60;
+        format!("{}m{:02}s", minutes, seconds)
+    }
+}
 
 /// Parse a duration such as `500ms`, `2s`, `1.5s`, `1m` or a bare number
 /// of milliseconds into milliseconds.
@@ -34,6 +50,21 @@ pub fn parse_duration_ms(spec: &str) -> Result<u64, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_ms_picks_the_unit() {
+        for (ms, shown) in [
+            (0, "0ms"),
+            (999, "999ms"),
+            (1_000, "1.0s"),
+            (2_540, "2.5s"),
+            (59_999, "60.0s"),
+            (60_000, "1m00s"),
+            (65_000, "1m05s"),
+        ] {
+            assert_eq!(format_ms(ms), shown, "{ms}");
+        }
+    }
 
     #[test]
     fn accepts_every_documented_unit() {

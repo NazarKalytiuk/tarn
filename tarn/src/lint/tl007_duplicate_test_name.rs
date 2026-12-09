@@ -135,6 +135,8 @@ mod tests {
             run_if: None,
             unless: None,
             retries: None,
+            retry_delay: None,
+            retry_backoff: None,
             timeout: None,
             connect_timeout: None,
             follow_redirects: None,

@@ -344,6 +344,13 @@ pub struct Step {
     #[serde(default)]
     pub retries: Option<u32>,
 
+    /// Wait before the first retry (e.g. "500ms"; default 100ms). Later
+    /// retries wait longer as `retry_backoff` says.
+    pub retry_delay: Option<String>,
+
+    /// How the wait between retries grows (default `linear`).
+    pub retry_backoff: Option<RetryBackoff>,
+
     /// Step-level timeout in milliseconds (overrides defaults). On a
     /// `command:` step it limits the child process, which is killed with
     /// everything it started; `defaults.timeout` does not apply there.
@@ -579,6 +586,7 @@ where
 }
 
 /// Polling configuration: re-execute step until a condition is met.
+/// At least one of `max_attempts` and `timeout` bounds it.
 #[derive(Debug, Deserialize, Clone)]
 pub struct PollConfig {
     /// Assertions that must pass for polling to stop
@@ -586,7 +594,37 @@ pub struct PollConfig {
     /// Time between attempts (e.g., "2s", "500ms")
     pub interval: String,
     /// Maximum number of polling attempts
-    pub max_attempts: u32,
+    pub max_attempts: Option<u32>,
+    /// Longest the polling may take in all (e.g. "30s"): no attempt
+    /// starts after it would be exceeded.
+    pub timeout: Option<String>,
+}
+
+/// How the wait between retries grows, from `retry_delay`.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RetryBackoff {
+    /// delay, 2 × delay, 3 × delay, ...
+    #[default]
+    Linear,
+    /// delay, 2 × delay, 4 × delay, ...
+    Exponential,
+    /// delay every time
+    Constant,
+}
+
+impl RetryBackoff {
+    /// Milliseconds to wait before retry number `retry` (1 for the first).
+    pub fn wait_ms(self, delay_ms: u64, retry: u32) -> u64 {
+        let retry = retry.max(1);
+        match self {
+            RetryBackoff::Linear => delay_ms.saturating_mul(u64::from(retry)),
+            RetryBackoff::Exponential => {
+                delay_ms.saturating_mul(1u64.checked_shl(retry - 1).unwrap_or(u64::MAX))
+            }
+            RetryBackoff::Constant => delay_ms,
+        }
+    }
 }
 
 /// Shell-command step (NAZ-464). Executes a child process via the
@@ -807,6 +845,12 @@ pub struct Defaults {
     /// Default retries for all steps
     pub retries: Option<u32>,
 
+    /// Default wait before a step's first retry.
+    pub retry_delay: Option<String>,
+
+    /// Default growth of the wait between retries.
+    pub retry_backoff: Option<RetryBackoff>,
+
     /// Default delay before each request (e.g., "100ms", "1s")
     pub delay: Option<String>,
 }
@@ -914,6 +958,21 @@ pub struct StatusSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_backoff_grows_the_wait_from_the_delay() {
+        let waits = |backoff: RetryBackoff| -> Vec<u64> {
+            (1..=4).map(|retry| backoff.wait_ms(100, retry)).collect()
+        };
+        assert_eq!(waits(RetryBackoff::Linear), [100, 200, 300, 400]);
+        assert_eq!(waits(RetryBackoff::Exponential), [100, 200, 400, 800]);
+        assert_eq!(waits(RetryBackoff::Constant), [100, 100, 100, 100]);
+        assert_eq!(RetryBackoff::default(), RetryBackoff::Linear);
+        // Never overflows, whatever the retry count.
+        assert_eq!(RetryBackoff::Exponential.wait_ms(100, 200), u64::MAX);
+        assert_eq!(RetryBackoff::Linear.wait_ms(u64::MAX, 3), u64::MAX);
+        assert_eq!(RetryBackoff::Exponential.wait_ms(0, 50), 0);
+    }
 
     #[test]
     fn deserialize_minimal_test_file() {

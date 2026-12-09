@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The README said `retries` back off exponentially; they back off linearly by default (100ms, 200ms, ...), which `retry_backoff` can now change.
 - The site's assertion reference showed header assertions as `{ contains: "json" }` / `{ matches: "..." }`, which tarn rejects; it now shows the string forms `contains "json"` / `matches "..."`.
 - The VS Code extension showed no results for a run with a skipped step, a `command:` failure or a response-shape mismatch: it rejected any report whose failure category or error code it did not know, and it knew only some of them. `tarn summary` also lost the `skipped_by_policy` and `command_failed` categories of a stored report.
 - Docs: the Zed extension was described as published in Zed's registry; it is not, and the docs now explain installing it as a dev extension. They also no longer promise that `lsp.tarn-lsp.settings` reaches the server, which reads no settings.
@@ -63,6 +64,8 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 - `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
+- `retry_delay` and `retry_backoff` (`linear`, the default, `exponential` or `constant`) on a step or in `defaults:` (of a file or `tarn.config.yaml`) set the waits between retries, which were fixed at 100ms, 200ms, 300ms, ...
+- `poll.timeout` bounds polling by time: no attempt starts once waiting for it would pass the timeout. `max_attempts` becomes optional when `timeout` is set (one of them is required). A poll that runs out reports the attempts it made and how long they took.
 - `length_lt` body assertion, next to `length_gt` / `length_gte` / `length_lte`.
 - Header assertions take `{ exists: false }` (the header is absent) and `{ exists: true }` (present with any value), and a number or boolean as the expected value. Results follow the order the headers are written in.
 - JSON Schema body assertions: `schema:` (inline) and `schema_file:` (a JSON or YAML file relative to the test file) check the value at a JSONPath against a schema. A failure lists the first five violations with where each is. A schema file is read before the request is sent, so a missing or broken one fails the step without sending it; `tarn validate` checks both forms. `$ref` to URLs or other files is not followed.

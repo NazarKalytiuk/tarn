@@ -87,6 +87,8 @@ defaults:
 | `capture` | object | No | Extract values from response (`request:` steps) or from stdout/exit code (`command:` steps) |
 | `assert` | object | No | Assertions on response. Only valid on `request:` steps |
 | `retries` | integer | No | Retry count on failure |
+| `retry_delay` | duration | No | Wait before the first retry (default 100ms) |
+| `retry_backoff` | string | No | `linear` (default), `exponential` or `constant` growth of the wait between retries |
 | `timeout` | integer | No | Step timeout in ms |
 | `connect_timeout` | integer | No | Connect timeout in ms |
 | `follow_redirects` | boolean | No | Follow HTTP redirects |
@@ -270,7 +272,10 @@ poll:
       "$.status": "completed"
   interval: "2s"                   # time between attempts
   max_attempts: 10                 # max tries
+  timeout: 1m                      # and/or: longest the polling may take in all
 ```
+
+Set `max_attempts`, `timeout`, or both.
 
 ## Redaction Config
 
