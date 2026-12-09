@@ -361,10 +361,28 @@ pub fn read_latest_fixture(
     test: &str,
     step_index: usize,
 ) -> Option<Fixture> {
-    if let Some(passed) = read_fixture_file(&latest_passed_path(root, file_path, test, step_index))
-    {
-        return Some(passed);
-    }
+    read_latest_passed_fixture(root, file_path, test, step_index)
+        .or_else(|| read_newest_fixture(root, file_path, test, step_index))
+}
+
+/// The step's last passing fixture (`latest-passed.json`), if any.
+pub fn read_latest_passed_fixture(
+    root: &Path,
+    file_path: &Path,
+    test: &str,
+    step_index: usize,
+) -> Option<Fixture> {
+    read_fixture_file(&latest_passed_path(root, file_path, test, step_index))
+}
+
+/// The step's most recent fixture, passed or failed: the newest entry
+/// of `_index.json`.
+pub fn read_newest_fixture(
+    root: &Path,
+    file_path: &Path,
+    test: &str,
+    step_index: usize,
+) -> Option<Fixture> {
     let dir = step_fixture_dir(root, file_path, test, step_index);
     let index = read_index(&dir);
     let newest = index.history.last()?;

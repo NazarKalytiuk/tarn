@@ -71,12 +71,17 @@ pub const INDEX_FILENAME: &str = "_index.json";
 /// Return the first 16 hex characters of the SHA-256 of the file's
 /// path **relative** to the workspace root.
 ///
-/// If `file_path` is absolute we try to strip `root` first; if the
-/// strip fails we hash the absolute path verbatim so two workspaces
+/// A relative `file_path` (or `root`) is read from the current
+/// directory, as the CLI's paths are. If `root` cannot be stripped we
+/// hash the absolute path verbatim so two workspaces
 /// that legitimately store the same relative filename under different
 /// roots still get distinct fixture trees.
 pub fn file_path_hash(root: &Path, file_path: &Path) -> String {
-    let relative = file_path.strip_prefix(root).unwrap_or(file_path);
+    // Both sides absolute, so `tests/a.tarn.yaml` given from the root
+    // and `/repo/tests/a.tarn.yaml` from an editor hash alike.
+    let root = crate::project::absolute_path(root);
+    let file_path = crate::project::absolute_path(file_path);
+    let relative = file_path.strip_prefix(&root).unwrap_or(&file_path);
     // Canonicalise the separator so the hash is stable across
     // Windows/Unix. `Path::display()` already yields forward slashes
     // on Windows except when a component contains `\`, so we normalise
@@ -195,13 +200,27 @@ mod tests {
     }
 
     #[test]
-    fn file_path_hash_matches_relative_input() {
-        let root = Path::new("/tmp/workspace");
-        let absolute = root.join("tests").join("users.tarn.yaml");
+    fn file_path_hash_reads_a_relative_path_from_the_current_directory() {
+        // The CLI passes paths as the user typed them; an editor passes
+        // absolute ones. Both must name the same fixture tree.
+        let cwd = std::env::current_dir().unwrap();
         let relative = Path::new("tests/users.tarn.yaml");
+        let absolute = cwd.join(relative);
         assert_eq!(
-            file_path_hash(root, &absolute),
-            file_path_hash(root, relative)
+            file_path_hash(&cwd, &absolute),
+            file_path_hash(&cwd, relative)
+        );
+        // Run from a subdirectory of the project, the path is still
+        // hashed relative to the project root.
+        let root = cwd.parent().unwrap();
+        let from_root = cwd.strip_prefix(root).unwrap().join(relative);
+        assert_eq!(
+            file_path_hash(root, relative),
+            file_path_hash(root, &root.join(&from_root))
+        );
+        assert_ne!(
+            file_path_hash(root, relative),
+            file_path_hash(root, &root.join(relative))
         );
     }
 

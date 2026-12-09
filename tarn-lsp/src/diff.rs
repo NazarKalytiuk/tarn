@@ -11,15 +11,16 @@
 //!   * `body_keys_removed` — JSON paths that were dropped.
 //!   * `body_values_changed` — per-path `{ path, was, now }` entries.
 //!
-//! Fixture format (documented by the NAZ-252/254 agent):
+//! Fixtures are the ones the runner records
+//! ([`tarn::report::fixture_writer`]):
 //!
 //! ```text
-//! .tarn/fixtures/<hash>/<test>/<step>.json
-//! .tarn/fixtures/<hash>/<test>/<step>.latest-passed.json
+//! .tarn/fixtures/<hash>/<test>/<step>/_index.json
+//! .tarn/fixtures/<hash>/<test>/<step>/latest-passed.json
 //! ```
 //!
-//! The handler compares the current (`<step>.json`) fixture to the
-//! most recent passing fixture (`<step>.latest-passed.json`). When the
+//! The handler compares the response of the step's newest fixture to
+//! the one in `latest-passed.json`. When the
 //! passing fixture does not exist, the handler returns
 //! `{ error: "no_baseline", message: "..." }` so clients can surface a
 //! UI hint instead of an actual diff.
@@ -36,6 +37,9 @@ use std::path::{Path, PathBuf};
 use lsp_server::{ErrorCode, ResponseError};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+use tarn::fixtures;
+use tarn::report::fixture_writer::{self, Fixture};
 
 use crate::run_commands::parse_file_arg;
 
@@ -64,95 +68,49 @@ pub trait FixtureSource {
     fn read_last_passing(&self, file: &Path, test: &str, step: usize) -> Option<Value>;
 }
 
-/// Filesystem-backed [`FixtureSource`] used in production. Looks under
-/// `<project_root>/.tarn/fixtures/<hash>/<test>/<step>.json` and
-/// `<project_root>/.tarn/fixtures/<hash>/<test>/<step>.latest-passed.json`.
-/// The `<hash>` is derived from the absolute path of the test file so
-/// two files with the same name in different directories never collide.
+/// Filesystem-backed [`FixtureSource`] used in production: reads the
+/// fixtures the runner records under the workspace's `.tarn/fixtures/`.
 #[derive(Debug, Clone, Default)]
 pub struct DiskFixtureSource;
 
-impl DiskFixtureSource {
-    fn current_path(file: &Path, test: &str, step: usize) -> PathBuf {
-        fixture_base(file, test).join(format!("{step}.json"))
-    }
-
-    fn last_passing_path(file: &Path, test: &str, step: usize) -> PathBuf {
-        fixture_base(file, test).join(format!("{step}.latest-passed.json"))
-    }
-}
-
 impl FixtureSource for DiskFixtureSource {
     fn read_current(&self, file: &Path, test: &str, step: usize) -> Option<Value> {
-        let path = Self::current_path(file, test, step);
-        read_json(&path).ok()
+        let (root, test) = fixture_scope(file, test);
+        response_value(fixture_writer::read_newest_fixture(
+            &root, file, &test, step,
+        )?)
     }
 
     fn read_last_passing(&self, file: &Path, test: &str, step: usize) -> Option<Value> {
-        let path = Self::last_passing_path(file, test, step);
-        read_json(&path).ok()
+        let (root, test) = fixture_scope(file, test);
+        response_value(fixture_writer::read_latest_passed_fixture(
+            &root, file, &test, step,
+        )?)
     }
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
-    let content = std::fs::read_to_string(path).map_err(|e| format!("read: {e}"))?;
-    serde_json::from_str(&content).map_err(|e| format!("parse: {e}"))
-}
-
-/// Build the `<project_root>/.tarn/fixtures/<hash>/<test>/` path that
-/// sidecar fixtures live under. The hash is derived from the file's
-/// absolute path so two files with the same basename in different
-/// directories never share a fixture directory.
-fn fixture_base(file: &Path, test: &str) -> PathBuf {
-    // The NAZ-252 agent owns the exact hash shape. We use a short
-    // deterministic hex derived from the canonicalised absolute path
-    // so both agents produce the same layout even when the process
-    // has different working directories.
-    let canonical = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
-    let hash = stable_hash(&canonical.display().to_string());
-    let project_root = find_project_root(file).unwrap_or_else(|| {
-        file.parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| PathBuf::from("."))
-    });
-    project_root
-        .join(".tarn")
-        .join("fixtures")
-        .join(hash)
-        .join(test)
-}
-
-/// Walk upward looking for the project root (marked by
-/// `tarn.config.yaml` or `.tarn/`). Mirrors the CLI's
-/// `config::find_project_root` behaviour so fixture paths line up with
-/// every other `.tarn/` artifact.
-fn find_project_root(start: &Path) -> Option<PathBuf> {
-    let start = start
-        .parent()
-        .map(|p| p.to_path_buf())
+/// The root the fixtures of `file` live under (the same lookup as
+/// `tarn.getFixture`) and the label the runner records `test` under:
+/// a file's flat `steps:` are recorded as [`fixtures::FLAT_TEST_SLUG`],
+/// so the file's own name maps to it.
+fn fixture_scope(file: &Path, test: &str) -> (PathBuf, String) {
+    let root = crate::code_actions::response_source::workspace_root_for(file)
+        .or_else(|| file.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."));
-    let mut current: &Path = start.as_path();
-    loop {
-        if current.join("tarn.config.yaml").exists() || current.join(".tarn").is_dir() {
-            return Some(current.to_path_buf());
-        }
-        match current.parent() {
-            Some(parent) => current = parent,
-            None => break,
-        }
-    }
-    None
+    let flat = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|source| tarn::parser::parse_str(&source, file).ok())
+        .is_some_and(|parsed| {
+            !parsed.tests.contains_key(test) && parsed.name == test && !parsed.steps.is_empty()
+        });
+    let label = if flat { fixtures::FLAT_TEST_SLUG } else { test };
+    (root, label.to_string())
 }
 
-/// FNV-1a 64-bit hash rendered as hex. Stable across runs and
-/// platforms so two processes always produce the same fixture path.
-fn stable_hash(input: &str) -> String {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in input.as_bytes() {
-        hash ^= *byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{:016x}", hash)
+/// The `{ status, headers, body }` the diff compares, or `None` when the
+/// step got no response.
+fn response_value(fixture: Fixture) -> Option<Value> {
+    serde_json::to_value(fixture.response?).ok()
 }
 
 /// Outer envelope returned by the command: either a structured diff or
@@ -530,11 +488,5 @@ mod tests {
         let res = dispatch(DIFF_LAST_PASSING_COMMAND, &[]);
         let err = res.unwrap().unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidParams as i32);
-    }
-
-    #[test]
-    fn stable_hash_is_deterministic() {
-        assert_eq!(stable_hash("abc"), stable_hash("abc"));
-        assert_ne!(stable_hash("abc"), stable_hash("abd"));
     }
 }

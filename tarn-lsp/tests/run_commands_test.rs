@@ -378,3 +378,48 @@ tests:
         "one passing step, one fixture: {fixtures:?}"
     );
 }
+
+#[test]
+fn diff_last_passing_compares_the_fixtures_a_run_records() {
+    let api = TeamApi::start();
+    let dir = TempDir::new().unwrap();
+    let config = dir.path().join("tarn.config.yaml");
+    let path = dir.path().join("team.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            "name: team\nsteps:\n  - name: get team\n    request:\n      method: GET\n      url: \"http://127.0.0.1:{}/team\"\n    assert:\n      status: 200\n",
+            api.port
+        ),
+    )
+    .unwrap();
+    let run = || {
+        execute_run_file(
+            &RunFileArgs {
+                file: path.display().to_string(),
+                env: None,
+            },
+            &CapturingSink::new(),
+        )
+        .expect("run_file ok")
+    };
+
+    // Passes with the project's header, then fails once it is gone.
+    fs::write(&config, "defaults:\n  headers:\n    X-Team: api\n").unwrap();
+    assert_eq!(run().data["summary"]["status"], "PASSED");
+    fs::write(&config, "test_dir: tests\n").unwrap();
+    assert_eq!(run().data["summary"]["status"], "FAILED");
+
+    // The flat steps are addressed by the file's name.
+    let diff = tarn_lsp::diff::dispatch(
+        tarn_lsp::diff::DIFF_LAST_PASSING_COMMAND,
+        &[json!({ "file": path.display().to_string(), "test": "team", "step": 0 })],
+    )
+    .expect("handled")
+    .expect("diff ok");
+    assert_eq!(
+        diff["data"]["status"],
+        json!({ "was": 200, "now": 401 }),
+        "{diff}"
+    );
+}
