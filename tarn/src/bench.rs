@@ -295,13 +295,9 @@ fn bench_step(
         return Err(error);
     }
     let schema_files = runner::SchemaFiles::load(step, &base_dir)?;
-    let mut unresolved = runner::unresolved_request_refs(&probe);
-    let probe_assertion = step
-        .assertions
-        .as_ref()
-        .map(|a| schema_files.apply(runner::interpolate_assertion(a, &probe.ctx)));
-    if let Some(ref assertion) = probe_assertion {
-        unresolved.extend(runner::unresolved_assertion_refs(assertion));
+    let mut unresolved = probe.unresolved.clone();
+    if let Some(assertion) = step.assertions.as_ref() {
+        unresolved.extend(runner::interpolate_assertion_checked(assertion, &probe.ctx).1);
     }
     unresolved.sort();
     unresolved.dedup();

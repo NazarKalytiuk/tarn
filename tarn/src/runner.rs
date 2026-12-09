@@ -1708,11 +1708,7 @@ fn run_command_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Ste
     if opts.dry_run {
         let interpolated = interpolation::interpolate(
             &spec.run,
-            &Context {
-                env: env.clone(),
-                captures: captures.clone(),
-                optional_unset: optional_unset.clone(),
-            },
+            &Context::with_values(env.clone(), captures.clone(), optional_unset.clone()),
         );
         eprintln!("  [dry-run] command: {}", interpolated);
         return StepResult {
@@ -1734,11 +1730,7 @@ fn run_command_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Ste
         };
     }
 
-    let ctx = Context {
-        env: env.clone(),
-        captures: captures.clone(),
-        optional_unset: optional_unset.clone(),
-    };
+    let ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone());
 
     let started = std::time::Instant::now();
     // `workdir:` and the default working directory are the project
@@ -1875,16 +1867,10 @@ fn evaluate_step_condition(
     if step.run_if.is_none() && step.unless.is_none() {
         return None;
     }
-    let ctx = Context {
-        env: env.clone(),
-        captures: captures.clone(),
-        optional_unset: optional_unset.clone(),
-    };
+    let ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone());
 
     if let Some(ref expr) = step.run_if {
-        let rendered = interpolation::interpolate(expr, &ctx);
-        let truthy = is_truthy(&rendered);
-        if !truthy {
+        if !condition_is_truthy(expr, &ctx) {
             return Some(condition_skipped_step(
                 step,
                 format!(
@@ -1895,9 +1881,7 @@ fn evaluate_step_condition(
         }
     }
     if let Some(ref expr) = step.unless {
-        let rendered = interpolation::interpolate(expr, &ctx);
-        let truthy = is_truthy(&rendered);
-        if truthy {
+        if condition_is_truthy(expr, &ctx) {
             return Some(condition_skipped_step(
                 step,
                 format!(
@@ -1918,32 +1902,19 @@ fn is_truthy(value: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    // An unresolved capture/env placeholder that passed through
-    // interpolation unchanged is also falsy — users writing
-    // `if: "{{ capture.x }}"` expect "if x is set" behavior, which
-    // the optional-unset code path already maps to an empty string;
-    // but generic missing-capture / missing-env cases leave the
-    // literal `{{ ... }}` in place and should behave identically.
-    if is_unresolved_placeholder(trimmed) {
-        return false;
-    }
     let lower = trimmed.to_ascii_lowercase();
     !matches!(lower.as_str(), "false" | "0" | "null")
 }
 
-/// `true` when the entire string is a single unresolved `{{ expr }}`
-/// template. Used by [`is_truthy`] so an `if:` referencing an unset
-/// variable evaluates falsy without the user having to pre-default it.
-fn is_unresolved_placeholder(s: &str) -> bool {
-    let trimmed = s.trim();
-    if !trimmed.starts_with("{{") || !trimmed.ends_with("}}") {
+/// Whether an `if:` / `unless:` condition holds. A condition that is one
+/// template which cannot be resolved is falsy, so `if: "{{ capture.x }}"`
+/// reads "if x is set" without a `default:`.
+fn condition_is_truthy(expr: &str, ctx: &Context) -> bool {
+    let (rendered, unresolved) = ctx.collect_unresolved(|| interpolation::interpolate(expr, ctx));
+    if !unresolved.is_empty() && interpolation::is_single_template(expr) {
         return false;
     }
-    // Conservative: only single-expression strings with no surrounding
-    // literals. Anything else is user-provided literal-plus-template
-    // and should go through the normal truthy rule.
-    let inner = &trimmed[2..trimmed.len() - 2];
-    !inner.contains("{{") && !inner.contains("}}")
+    is_truthy(&rendered)
 }
 
 fn quote(expr: &str) -> String {
@@ -1956,58 +1927,18 @@ fn quote(expr: &str) -> String {
 /// (typos, forgotten setup) and variables explicitly declared
 /// `optional:` / `when:`-gated in an earlier step — so the user sees
 /// the actionable root cause instead of one umbrella message.
-/// Every `{{ ... }}` reference left unresolved anywhere in a prepared
-/// request: URL, headers, JSON body, form fields and multipart parts.
-pub(crate) fn unresolved_request_refs(request: &PreparedRequest) -> Vec<String> {
-    let mut raw = interpolation::find_unresolved(&request.url);
-    for (key, value) in &request.query {
-        raw.extend(interpolation::find_unresolved(key));
-        raw.extend(interpolation::find_unresolved(value));
-    }
-    for v in request.headers.values() {
-        raw.extend(interpolation::find_unresolved(v));
-    }
-    if let Some(ref body) = request.body {
-        raw.extend(interpolation::find_unresolved_in_json(body));
-    }
-    if let Some(ref form) = request.form {
-        for v in form.values() {
-            raw.extend(interpolation::find_unresolved(v));
-        }
-    }
-    if let Some(ref multipart) = request.multipart {
-        for field in &multipart.fields {
-            raw.extend(interpolation::find_unresolved(&field.name));
-            raw.extend(interpolation::find_unresolved(&field.value));
-        }
-        for file in &multipart.files {
-            raw.extend(interpolation::find_unresolved(&file.name));
-            raw.extend(interpolation::find_unresolved(&file.path));
-            if let Some(ref ct) = file.content_type {
-                raw.extend(interpolation::find_unresolved(ct));
-            }
-            if let Some(ref filename) = file.filename {
-                raw.extend(interpolation::find_unresolved(filename));
-            }
-        }
-    }
-    raw
-}
-
 fn unresolved_template_step(
     step: &Step,
     request: &PreparedRequest,
     request_info: &RequestInfo,
     ctx: &Context,
 ) -> Option<StepResult> {
-    let mut raw = unresolved_request_refs(request);
+    let mut raw = request.unresolved.clone();
     // Assertion expectations are interpolated with the same context; an
     // unresolved `{{ capture.x }}` there would otherwise be compared as
     // literal text, which silently passes `not_eq` / `not_contains`.
     if let Some(ref assertion) = step.assertions {
-        raw.extend(unresolved_assertion_refs(&interpolate_assertion(
-            assertion, ctx,
-        )));
+        raw.extend(interpolate_assertion_checked(assertion, ctx).1);
     }
     if raw.is_empty() {
         return None;
@@ -2388,9 +2319,6 @@ fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
 pub(crate) struct PreparedRequest {
     /// The URL with the `query:` parameters appended, encoded.
     pub(crate) url: String,
-    /// The `query:` parameters with templates resolved, before encoding,
-    /// so an unresolved one is still recognisable.
-    pub(crate) query: Vec<(String, String)>,
     pub(crate) headers: HashMap<String, String>,
     /// The body as reports show it: the JSON body, the form fields, or the
     /// text of a verbatim `body`. `None` for a verbatim `body_file`.
@@ -2408,6 +2336,9 @@ pub(crate) struct PreparedRequest {
     pub(crate) multipart: Option<crate::model::MultipartBody>,
     pub(crate) transport: http::RequestTransportOptions,
     pub(crate) ctx: Context,
+    /// Every `{{ expr }}` in the request that could not be resolved, in
+    /// the order met.
+    pub(crate) unresolved: Vec<String>,
     /// Deferred error from resolving `request.body_file` (unreadable file or
     /// invalid JSON). Surfaced by the runner as a graceful per-step failure
     /// so a broken body file never aborts the whole run — mirroring how
@@ -2491,7 +2422,7 @@ fn dry_run_step(
     redaction: &RedactionConfig,
     redacted_values: &BTreeSet<String>,
 ) -> StepResult {
-    let refs = unresolved_request_refs(request);
+    let refs = request.unresolved.clone();
     let (pending_captures, unresolved): (Vec<String>, Vec<String>) =
         refs.into_iter().partition(|r| r.starts_with("capture."));
     if !unresolved.is_empty() {
@@ -2730,31 +2661,88 @@ pub(crate) fn prepare_request(
     cookie_jar: Option<&CookieJar>,
     base_dir: &Path,
 ) -> PreparedRequest {
-    let ctx = Context {
-        env: env.clone(),
-        captures: captures.clone(),
-        optional_unset: optional_unset.clone(),
+    let ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone());
+
+    let (resolved, unresolved) =
+        ctx.collect_unresolved(|| resolve_request(step, test_file, cookie_jar, base_dir, &ctx));
+    let ResolvedRequest {
+        url,
+        headers,
+        body,
+        verbatim,
+        form,
+        multipart,
+        body_error,
+        user_cookie_header,
+    } = resolved;
+    let transport = http::RequestTransportOptions {
+        timeout_ms: step
+            .timeout
+            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.timeout)),
+        connect_timeout_ms: step
+            .connect_timeout
+            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.connect_timeout)),
+        follow_redirects: step
+            .follow_redirects
+            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.follow_redirects)),
+        max_redirs: step
+            .max_redirs
+            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.max_redirs)),
     };
 
+    PreparedRequest {
+        url,
+        headers,
+        body,
+        verbatim,
+        form,
+        multipart,
+        transport,
+        ctx,
+        unresolved,
+        body_error,
+        user_cookie_header,
+    }
+}
+
+/// The parts of a request that come from its templates, resolved
+/// against `ctx`.
+struct ResolvedRequest {
+    url: String,
+    headers: HashMap<String, String>,
+    body: Option<serde_json::Value>,
+    verbatim: Option<VerbatimBody>,
+    form: Option<IndexMap<String, String>>,
+    multipart: Option<crate::model::MultipartBody>,
+    body_error: Option<TarnError>,
+    user_cookie_header: bool,
+}
+
+fn resolve_request(
+    step: &Step,
+    test_file: &TestFile,
+    cookie_jar: Option<&CookieJar>,
+    base_dir: &Path,
+    ctx: &Context,
+) -> ResolvedRequest {
     // Carries a `body_file` resolution failure out of the body-selection
     // block below so the caller can turn it into a step-level failure.
     let mut body_error: Option<TarnError> = None;
     let mut verbatim: Option<VerbatimBody> = None;
 
     let request_spec = step.request();
-    let ctx_ref = &ctx;
     let query: Vec<(String, String)> = request_spec
         .query
         .iter()
         .flat_map(|(key, values)| {
-            let key = interpolation::interpolate(key, ctx_ref);
+            let key = interpolation::interpolate(key, ctx);
             values
                 .0
                 .iter()
-                .map(move |value| (key.clone(), interpolation::interpolate(value, ctx_ref)))
+                .map(move |value| (key.clone(), interpolation::interpolate(value, ctx)))
         })
         .collect();
-    let url = http::append_query(&interpolation::interpolate(&request_spec.url, &ctx), &query);
+    let url = http::append_query(&interpolation::interpolate(&request_spec.url, ctx), &query);
 
     let mut merged_headers = test_file
         .defaults
@@ -2764,7 +2752,7 @@ pub(crate) fn prepare_request(
     for (k, v) in &request_spec.headers {
         merged_headers.insert(k.clone(), v.clone());
     }
-    apply_auth_header(&mut merged_headers, effective_auth(step, test_file), &ctx);
+    apply_auth_header(&mut merged_headers, effective_auth(step, test_file), ctx);
 
     // Inject cookies from jar (if not already set by the user)
     let user_cookie_header = merged_headers
@@ -2781,14 +2769,14 @@ pub(crate) fn prepare_request(
     // GraphQL: build body from graphql block and auto-set Content-Type
     let (body, form) = if let Some(ref gql) = request_spec.graphql {
         let mut gql_body = serde_json::json!({
-            "query": interpolation::interpolate(&gql.query, &ctx),
+            "query": interpolation::interpolate(&gql.query, ctx),
         });
         if let Some(ref vars) = gql.variables {
-            gql_body["variables"] = interpolation::interpolate_json(vars, &ctx);
+            gql_body["variables"] = interpolation::interpolate_json(vars, ctx);
         }
         if let Some(ref op) = gql.operation_name {
             gql_body["operationName"] =
-                serde_json::Value::String(interpolation::interpolate(op, &ctx));
+                serde_json::Value::String(interpolation::interpolate(op, ctx));
         }
         if !merged_headers
             .keys()
@@ -2812,13 +2800,13 @@ pub(crate) fn prepare_request(
                 "application/x-www-form-urlencoded".to_string(),
             );
         }
-        let form = interpolation::interpolate_string_map(form, &ctx);
+        let form = interpolation::interpolate_string_map(form, ctx);
         (Some(form_to_report_body(&form)), Some(form))
     } else if let Some(ref inline_body) = request_spec.body {
         match inline_body {
             // A string under a non-JSON Content-Type is the body's text.
-            serde_json::Value::String(text) if verbatim_content_type(&merged_headers, &ctx) => {
-                let text = interpolation::interpolate(text, &ctx);
+            serde_json::Value::String(text) if verbatim_content_type(&merged_headers, ctx) => {
+                let text = interpolation::interpolate(text, ctx);
                 verbatim = Some(VerbatimBody {
                     bytes: text.clone().into_bytes(),
                     file: None,
@@ -2826,7 +2814,7 @@ pub(crate) fn prepare_request(
                 (Some(serde_json::Value::String(text)), None)
             }
             _ => (
-                Some(interpolation::interpolate_json(inline_body, &ctx)),
+                Some(interpolation::interpolate_json(inline_body, ctx)),
                 None,
             ),
         }
@@ -2837,7 +2825,7 @@ pub(crate) fn prepare_request(
         // downstream reporting, curl export, and assertions see an identical
         // resolved value. A read/parse failure is deferred to the caller.
         let full_path = base_dir.join(body_file);
-        let loaded = if verbatim_content_type(&merged_headers, &ctx) {
+        let loaded = if verbatim_content_type(&merged_headers, ctx) {
             read_body_file(&full_path).map(|bytes| {
                 verbatim = Some(VerbatimBody {
                     bytes,
@@ -2846,7 +2834,7 @@ pub(crate) fn prepare_request(
                 None
             })
         } else {
-            load_json_body_file(&full_path, &ctx).map(Some)
+            load_json_body_file(&full_path, ctx).map(Some)
         };
         match loaded {
             Ok(value) => (value, None),
@@ -2864,34 +2852,16 @@ pub(crate) fn prepare_request(
     let multipart = request_spec
         .multipart
         .as_ref()
-        .map(|mp| interpolate_multipart(mp, &ctx));
+        .map(|mp| interpolate_multipart(mp, ctx));
 
-    let headers = interpolation::interpolate_headers(&merged_headers, &ctx);
-    let transport = http::RequestTransportOptions {
-        timeout_ms: step
-            .timeout
-            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.timeout)),
-        connect_timeout_ms: step
-            .connect_timeout
-            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.connect_timeout)),
-        follow_redirects: step
-            .follow_redirects
-            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.follow_redirects)),
-        max_redirs: step
-            .max_redirs
-            .or_else(|| test_file.defaults.as_ref().and_then(|d| d.max_redirs)),
-    };
-
-    PreparedRequest {
+    let headers = interpolation::interpolate_headers(&merged_headers, ctx);
+    ResolvedRequest {
         url,
-        query,
         headers,
         body,
         verbatim,
         form,
         multipart,
-        transport,
-        ctx,
         body_error,
         user_cookie_header,
     }
@@ -4050,41 +4020,14 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
     result
 }
 
-/// Every `{{ ... }}` reference left unresolved in an interpolated
-/// assertion: header values, body assertion values (at any depth),
-/// duration spec and redirect URL.
-pub(crate) fn unresolved_assertion_refs(assertion: &Assertion) -> Vec<String> {
-    fn scan_yaml(value: &serde_yaml::Value, out: &mut Vec<String>) {
-        match value {
-            serde_yaml::Value::String(s) => out.extend(interpolation::find_unresolved(s)),
-            serde_yaml::Value::Mapping(map) => map.values().for_each(|v| scan_yaml(v, out)),
-            serde_yaml::Value::Sequence(seq) => seq.iter().for_each(|v| scan_yaml(v, out)),
-            serde_yaml::Value::Tagged(tagged) => scan_yaml(&tagged.value, out),
-            _ => {}
-        }
-    }
-
-    let mut raw = Vec::new();
-    if let Some(ref headers) = assertion.headers {
-        for spec in headers
-            .values()
-            .filter_map(crate::model::HeaderAssertion::spec)
-        {
-            raw.extend(interpolation::find_unresolved(spec));
-        }
-    }
-    if let Some(ref body) = assertion.body {
-        for value in body.values() {
-            scan_yaml(value, &mut raw);
-        }
-    }
-    if let Some(ref duration) = assertion.duration {
-        raw.extend(interpolation::find_unresolved(duration));
-    }
-    if let Some(url) = assertion.redirect.as_ref().and_then(|r| r.url.as_ref()) {
-        raw.extend(interpolation::find_unresolved(url));
-    }
-    raw
+/// [`interpolate_assertion`], with every `{{ ... }}` reference it could
+/// not resolve: in header values, body assertion values (at any depth),
+/// the duration spec and the redirect URL.
+pub(crate) fn interpolate_assertion_checked(
+    assertion: &Assertion,
+    ctx: &Context,
+) -> (Assertion, Vec<String>) {
+    ctx.collect_unresolved(|| interpolate_assertion(assertion, ctx))
 }
 
 /// Direction given by a debug session callback after each step outcome.
@@ -5555,11 +5498,11 @@ poll:
         let files = SchemaFiles::load(&step, dir.path()).unwrap();
         assert_eq!(files.0.len(), 1);
 
-        let ctx = Context {
-            env: HashMap::new(),
-            captures: HashMap::from([("id".to_string(), serde_json::json!(7))]),
-            optional_unset: HashSet::new(),
-        };
+        let ctx = Context::with_values(
+            HashMap::new(),
+            HashMap::from([("id".to_string(), serde_json::json!(7))]),
+            HashSet::new(),
+        );
         let applied = files.apply(interpolate_assertion(
             step.assertions.as_ref().unwrap(),
             &ctx,
@@ -5648,7 +5591,7 @@ steps:
             request.url,
             "https://api.example.com/users?sort=asc&q=Jane%20%26%20co%2F%C3%BC&page=5&tag=a%20b&tag=c#list"
         );
-        assert!(unresolved_request_refs(&request).is_empty());
+        assert!(request.unresolved.is_empty());
     }
 
     #[test]
@@ -5658,7 +5601,7 @@ steps:
             Path::new("."),
         );
         assert_eq!(
-            unresolved_request_refs(&request),
+            request.unresolved,
             vec!["env.key_name".to_string(), "capture.missing".to_string()]
         );
     }
@@ -5747,7 +5690,7 @@ steps:
         );
         assert!(request.body_error.is_none());
         assert_eq!(request.body, None);
-        assert!(unresolved_request_refs(&request).is_empty());
+        assert!(request.unresolved.is_empty());
         let verbatim = request.verbatim.expect("file is sent as it is");
         // Never interpolated: the template text is part of the bytes.
         assert_eq!(verbatim.bytes, bytes);
@@ -5871,6 +5814,43 @@ steps:
         assert!(mp.fields[2].value.starts_with("UC04-DOC-"));
         assert_eq!(mp.fields[2].value.len(), "UC04-DOC-".len() + 8);
         assert!(!mp.fields[2].value.contains("{{"));
+    }
+
+    #[test]
+    fn prepare_request_sends_escaped_braces_and_template_like_values_as_written() {
+        let yaml = r#"
+name: templates
+steps:
+  - name: save
+    request:
+      method: POST
+      url: "https://api.example.com/t?{{ '{{' }}q}}=1"
+      headers:
+        X-Doc: "{{ capture.doc }}"
+      body:
+        template: "Hello {{ \"{{\" }} user.name }}!"
+        stored: "{{ capture.doc }}"
+"#;
+        let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
+        let request = prepare_request(
+            &tf.steps[0],
+            &HashMap::new(),
+            &HashMap::from([("doc".to_string(), serde_json::json!("{{ x }}"))]),
+            &HashSet::new(),
+            &tf,
+            None,
+            Path::new("."),
+        );
+        assert!(request.unresolved.is_empty(), "{:?}", request.unresolved);
+        assert_eq!(
+            request.body,
+            Some(serde_json::json!({
+                "template": "Hello {{ user.name }}!",
+                "stored": "{{ x }}"
+            }))
+        );
+        assert_eq!(request.headers["X-Doc"], "{{ x }}");
+        assert_eq!(request.url, "https://api.example.com/t?{{q}}=1");
     }
 
     /// Field names go through interpolation too, mirroring `form` keys, so a
@@ -6137,14 +6117,14 @@ body:
 "#,
         )
         .unwrap();
-        let ctx = Context {
-            env: HashMap::new(),
-            captures: HashMap::from([
+        let ctx = Context::with_values(
+            HashMap::new(),
+            HashMap::from([
                 ("id".to_string(), serde_json::json!(42)),
                 ("active".to_string(), serde_json::json!(true)),
             ]),
-            optional_unset: HashSet::new(),
-        };
+            HashSet::new(),
+        );
         let body = interpolate_assertion(&assertion, &ctx).body.unwrap();
         assert_eq!(body["$.id"], serde_yaml::Value::from(42));
         assert_eq!(body["$.active"]["eq"], serde_yaml::Value::Bool(true));
@@ -6288,8 +6268,28 @@ steps:
         for truthy in ["true", "1", "ok", " anything ", "00", "false-but-not"] {
             assert!(is_truthy(truthy), "expected {:?} to be truthy", truthy);
         }
-        assert!(!is_truthy("{{ capture.missing }}"));
-        assert!(!is_truthy("{{env.unset}}"));
+    }
+
+    #[test]
+    fn a_condition_that_is_one_unresolved_template_is_falsy() {
+        let ctx = Context::with_values(
+            HashMap::from([("flag".to_string(), "yes".to_string())]),
+            HashMap::from([("open".to_string(), serde_json::json!("{{ x }}"))]),
+            HashSet::new(),
+        );
+        for falsy in ["{{ capture.missing }}", " {{env.unset}} ", "{{ \"\" }}"] {
+            assert!(!condition_is_truthy(falsy, &ctx), "{falsy:?}");
+        }
+        // Text around an unresolved template, a resolved one, and a
+        // value that itself reads like a template are all truthy.
+        for truthy in [
+            "x{{ capture.missing }}",
+            "{{ env.flag }}",
+            "{{ capture.open }}",
+            "{{ \"{{\" }}",
+        ] {
+            assert!(condition_is_truthy(truthy, &ctx), "{truthy:?}");
+        }
     }
 
     #[test]

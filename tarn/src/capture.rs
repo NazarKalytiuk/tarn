@@ -349,37 +349,35 @@ fn resolve_capture_spec(
     spec: &CaptureSpec,
     ctx: &Context,
 ) -> Result<CaptureSpec, TarnError> {
+    let text = |field: &str, raw: &str| -> Result<String, TarnError> {
+        let (resolved, unresolved) =
+            ctx.collect_unresolved(|| interpolation::interpolate(raw, ctx));
+        ensure_resolved(
+            name,
+            &format!("{field} expression '{resolved}'"),
+            unresolved,
+        )?;
+        Ok(resolved)
+    };
     match spec {
-        CaptureSpec::JsonPath(path_str) => {
-            let resolved = interpolation::interpolate(path_str, ctx);
-            ensure_resolved(name, "jsonpath", &resolved)?;
-            Ok(CaptureSpec::JsonPath(resolved))
-        }
+        CaptureSpec::JsonPath(path_str) => Ok(CaptureSpec::JsonPath(text("jsonpath", path_str)?)),
         CaptureSpec::Extended(ext) => {
             let mut out = ext.clone();
             if let Some(ref raw) = ext.header {
-                let resolved = interpolation::interpolate(raw, ctx);
-                ensure_resolved(name, "header", &resolved)?;
-                out.header = Some(resolved);
+                out.header = Some(text("header", raw)?);
             }
             if let Some(ref raw) = ext.cookie {
-                let resolved = interpolation::interpolate(raw, ctx);
-                ensure_resolved(name, "cookie", &resolved)?;
-                out.cookie = Some(resolved);
+                out.cookie = Some(text("cookie", raw)?);
             }
             if let Some(ref raw) = ext.jsonpath {
-                let resolved = interpolation::interpolate(raw, ctx);
-                ensure_resolved(name, "jsonpath", &resolved)?;
-                out.jsonpath = Some(resolved);
+                out.jsonpath = Some(text("jsonpath", raw)?);
             }
             if let Some(ref raw) = ext.regex {
-                let resolved = interpolation::interpolate(raw, ctx);
-                ensure_resolved(name, "regex", &resolved)?;
-                out.regex = Some(resolved);
+                out.regex = Some(text("regex", raw)?);
             }
             if let Some(ref raw) = ext.where_predicate {
-                let resolved = interpolate_yaml(raw, ctx);
-                ensure_resolved_yaml(name, "where", &resolved)?;
+                let (resolved, unresolved) = ctx.collect_unresolved(|| interpolate_yaml(raw, ctx));
+                ensure_resolved(name, "where predicate", unresolved)?;
                 out.where_predicate = Some(resolved);
             }
             Ok(CaptureSpec::Extended(out))
@@ -410,64 +408,22 @@ fn interpolate_yaml(value: &serde_yaml::Value, ctx: &Context) -> serde_yaml::Val
     }
 }
 
-fn ensure_resolved_yaml(
-    name: &str,
-    field: &str,
-    value: &serde_yaml::Value,
-) -> Result<(), TarnError> {
-    let mut remaining: Vec<String> = Vec::new();
-    collect_unresolved_yaml(value, &mut remaining);
-    if remaining.is_empty() {
-        Ok(())
-    } else {
-        remaining.sort();
-        remaining.dedup();
-        Err(TarnError::Capture(format!(
-            "Failed to capture '{}': unresolved template variable(s) in {} predicate: {}. {}",
-            name,
-            field,
-            remaining.join(", "),
-            interpolation::unresolved_hint(&remaining)
-        )))
+/// Fail capture `name` when its `what` (e.g. `jsonpath expression '$.x'`)
+/// left templates unresolved.
+fn ensure_resolved(name: &str, what: &str, unresolved: Vec<String>) -> Result<(), TarnError> {
+    if unresolved.is_empty() {
+        return Ok(());
     }
-}
-
-fn collect_unresolved_yaml(value: &serde_yaml::Value, out: &mut Vec<String>) {
-    match value {
-        serde_yaml::Value::String(s) => {
-            out.extend(interpolation::find_unresolved(s));
-        }
-        serde_yaml::Value::Sequence(seq) => {
-            for v in seq {
-                collect_unresolved_yaml(v, out);
-            }
-        }
-        serde_yaml::Value::Mapping(map) => {
-            for (_, v) in map {
-                collect_unresolved_yaml(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn ensure_resolved(name: &str, field: &str, value: &str) -> Result<(), TarnError> {
-    let remaining = interpolation::find_unresolved(value);
-    if remaining.is_empty() {
-        Ok(())
-    } else {
-        let mut names = remaining;
-        names.sort();
-        names.dedup();
-        Err(TarnError::Capture(format!(
-            "Failed to capture '{}': unresolved template variable(s) in {} expression '{}': {}. {}",
-            name,
-            field,
-            value,
-            names.join(", "),
-            interpolation::unresolved_hint(&names)
-        )))
-    }
+    let mut names = unresolved;
+    names.sort();
+    names.dedup();
+    Err(TarnError::Capture(format!(
+        "Failed to capture '{}': unresolved template variable(s) in {}: {}. {}",
+        name,
+        what,
+        names.join(", "),
+        interpolation::unresolved_hint(&names)
+    )))
 }
 
 /// Extract a value using an extended capture spec.

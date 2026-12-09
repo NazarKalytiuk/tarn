@@ -296,7 +296,10 @@
               <li><code class="ic">{{ capture.x }}</code> &mdash; Captured value from a previous step</li>
               <li><code class="ic">{{ params.x }}</code> &mdash; Parameter from an <code class="ic">include</code> directive</li>
               <li><code class="ic">{{ $builtin }}</code> &mdash; Built-in function</li>
+              <li><code class="ic">{{ '{{' }}</code> &mdash; A literal <code class="ic">{{</code>: a quoted string inside <code class="ic">{{ }}</code> is that text, so <code class="ic">"Hello {{ '{{' }} user.name }}!"</code> sends <code class="ic">Hello {{ user.name }}!</code></li>
             </ul>
+
+            <p>Text a template produced is never interpolated again: a captured value or env var that contains <code class="ic">{{ … }}</code> is sent and compared as it is.</p>
 
             <p><strong>Priority chain</strong> (highest to lowest):</p>
             <ol>
