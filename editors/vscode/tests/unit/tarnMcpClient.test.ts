@@ -199,6 +199,22 @@ function mcpTextResult(value: unknown): Record<string, unknown> {
   };
 }
 
+/**
+ * A `tarn_run` reply as `tarn-mcp` sends it for `report_mode: "full"`:
+ * the report inside an envelope naming the run and its exit code
+ * (keys taken from the real server's output).
+ */
+function mcpRunResult(report: Report, exitCode: number): Record<string, unknown> {
+  return mcpTextResult({
+    artifacts: { report: "/workspace/.tarn/runs/r1/report.json" },
+    exit_code: exitCode,
+    report,
+    report_mode: "full",
+    run_id: "r1",
+    workspace_root: "/workspace",
+  });
+}
+
 const SAMPLE_REPORT: Report = {
   duration_ms: 42,
   files: [
@@ -300,13 +316,14 @@ describe("TarnMcpClient: JSON-RPC request/response mapping", () => {
       arguments: {
         cwd: "/workspace",
         path: "tests/health.tarn.yaml",
+        report_mode: "full",
       },
     });
 
     transport.respond({
       jsonrpc: "2.0",
       id: call.id,
-      result: mcpTextResult(SAMPLE_REPORT),
+      result: mcpRunResult(SAMPLE_REPORT, 0),
     });
 
     const outcome = await runPromise;
@@ -315,6 +332,59 @@ describe("TarnMcpClient: JSON-RPC request/response mapping", () => {
     expect(outcome.report).toBeDefined();
     expect(outcome.report?.summary.status).toBe("PASSED");
     expect(fallback.runCalls.length).toBe(0);
+    client.dispose();
+  });
+
+  it.each([
+    [1, "FAILED"],
+    [3, "FAILED"],
+  ] as const)(
+    "takes the exit code (%i) from the run, not from the report's status",
+    async (exitCode, status) => {
+      const transport = new ScriptedTransport();
+      const client = new TarnMcpClient(new StubFallback(), { transport });
+      const runPromise = client.run({
+        files: ["tests/health.tarn.yaml"],
+        cwd: "/workspace",
+        token: makeToken(),
+      });
+      const init = transport.lastSentRequestOfMethod("initialize");
+      transport.respond({ jsonrpc: "2.0", id: init.id, result: {} });
+      await new Promise((r) => setImmediate(r));
+      const call = transport.lastSentRequestOfMethod("tools/call");
+      const failed: Report = {
+        ...SAMPLE_REPORT,
+        summary: { ...SAMPLE_REPORT.summary, status },
+      };
+      transport.respond({ jsonrpc: "2.0", id: call.id, result: mcpRunResult(failed, exitCode) });
+
+      const outcome = await runPromise;
+      expect(outcome.exitCode).toBe(exitCode);
+      expect(outcome.report?.summary.status).toBe(status);
+      expect(JSON.parse(outcome.stdout)).toEqual(failed);
+      client.dispose();
+    },
+  );
+
+  it("rejects a reply that is not a full tarn_run envelope", async () => {
+    const transport = new ScriptedTransport();
+    const client = new TarnMcpClient(new StubFallback(), { transport });
+    const runPromise = client.run({
+      files: ["tests/health.tarn.yaml"],
+      cwd: "/workspace",
+      token: makeToken(),
+    });
+    const init = transport.lastSentRequestOfMethod("initialize");
+    transport.respond({ jsonrpc: "2.0", id: init.id, result: {} });
+    await new Promise((r) => setImmediate(r));
+    const call = transport.lastSentRequestOfMethod("tools/call");
+    // A bare report — what this client wrongly expected before.
+    transport.respond({ jsonrpc: "2.0", id: call.id, result: mcpTextResult(SAMPLE_REPORT) });
+
+    const outcome = await runPromise;
+    expect(outcome.report).toBeUndefined();
+    expect(outcome.exitCode).toBeNull();
+    expect(outcome.stderr).toContain("exit_code");
     client.dispose();
   });
 
@@ -456,7 +526,7 @@ describe("TarnMcpClient: JSON-RPC request/response mapping", () => {
     transport.respond({
       jsonrpc: "2.0",
       id: call.id,
-      result: mcpTextResult(SAMPLE_REPORT),
+      result: mcpRunResult(SAMPLE_REPORT, 0),
     });
     await runPromise;
     expect(fallback.runCalls).toHaveLength(0);
@@ -508,7 +578,7 @@ describe("TarnMcpClient: JSON-RPC request/response mapping", () => {
     transport.respond({
       jsonrpc: "2.0",
       id: call.id,
-      result: mcpTextResult(SAMPLE_REPORT),
+      result: mcpRunResult(SAMPLE_REPORT, 0),
     });
 
     const outcome = await runPromise;

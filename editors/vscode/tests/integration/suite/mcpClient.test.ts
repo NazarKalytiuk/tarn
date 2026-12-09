@@ -55,7 +55,7 @@ function parseTextContent<T>(envelope: unknown): T {
 describe("MCP backend E2E (NAZ-279)", () => {
   const shouldRun = process.env.TARN_MCP_E2E === "1";
 
-  it("handshakes with tarn-mcp and round-trips tarn_list", async function () {
+  it("handshakes with tarn-mcp and round-trips tarn_list and tarn_run", async function () {
     this.timeout(30000);
     if (!shouldRun) {
       console.log("[mcp-test] skipped: TARN_MCP_E2E != 1");
@@ -155,6 +155,39 @@ describe("MCP backend E2E (NAZ-279)", () => {
         result.files.some((f) => f.file.endsWith("dry.tarn.yaml")),
         `expected dry.tarn.yaml in result, got ${JSON.stringify(result.files)}`,
       );
+
+      // Step 4: tarn_run as the extension's MCP backend calls it. The
+      // client reads `exit_code` and the full `report` from this
+      // envelope (see parseMcpRunResponse).
+      send({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "tarn_run",
+          arguments: {
+            cwd: fixtureWorkspace,
+            // Hermetic: every request is refused, so the run ends
+            // with exit code 3 and a report, without the network.
+            path: "tests/dry.tarn.yaml",
+            vars: {},
+            report_mode: "full",
+          },
+        },
+      });
+      const runResp = await waitFor(3, 20000);
+      assert.strictEqual(runResp.error, undefined);
+      const run = parseTextContent<{
+        exit_code: unknown;
+        report_mode: unknown;
+        report: { files: Array<{ file: string; tests: unknown[] }>; summary: { status: string } };
+      }>(runResp.result);
+      assert.strictEqual(run.exit_code, 3);
+      assert.strictEqual(run.report_mode, "full");
+      assert.strictEqual(run.report.files.length, 1);
+      assert.ok(run.report.files[0].file.endsWith("dry.tarn.yaml"));
+      assert.strictEqual(run.report.files[0].tests.length, 2);
+      assert.strictEqual(run.report.summary.status, "FAILED");
     } finally {
       try {
         child.stdin.end();

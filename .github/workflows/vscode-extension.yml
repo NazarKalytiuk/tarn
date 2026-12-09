@@ -56,10 +56,13 @@ jobs:
       - name: Build tarn binaries for integration tests
         if: matrix.os == 'ubuntu-latest'
         working-directory: ${{ github.workspace }}
-        run: cargo build -p tarn -p tarn-lsp -p demo-server
+        run: cargo build -p tarn -p tarn-lsp -p tarn-mcp -p demo-server
 
       - name: Integration tests
         if: matrix.os == 'ubuntu-latest'
+        env:
+          # Run the MCP backend E2E against the tarn-mcp built above.
+          TARN_MCP_E2E: "1"
         run: xvfb-run -a npm run test:integration
 
       - name: Build bundle
