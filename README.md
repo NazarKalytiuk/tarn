@@ -366,9 +366,40 @@ request:
     quantity: "{{ capture.qty }}"     # stays a JSON number
 ```
 
+### Text and binary bodies
+
+The `Content-Type` header decides how `body` and `body_file` are sent. Without one, or with a JSON type (`application/json`, `application/*+json`), the body is JSON as described above. Under any other type, a string `body` is sent as its text and a `body_file` as its bytes:
+
+```yaml
+- name: Create a user from XML
+  request:
+    method: POST
+    url: "{{ env.base_url }}/users"
+    headers:
+      Content-Type: application/xml
+    body: |
+      <user>
+        <name>Jane</name>
+        <team>{{ capture.team_id }}</team>
+      </user>
+
+- name: Upload an avatar
+  request:
+    method: PUT
+    url: "{{ env.base_url }}/users/{{ capture.user_id }}/avatar"
+    headers:
+      Content-Type: image/png
+    body_file: fixtures/avatar.png
+```
+
+- Templates in a text `body` are resolved as text: `"{{ capture.count }}"` sends `5`, not a JSON number.
+- A `body_file` sent as it is is never interpolated, so binary files and files that contain `{{` arrive byte for byte. To template a text payload, write it inline in `body`.
+- The `Content-Type` can come from the file's `defaults.headers`. A body that is an object or a list is always sent as JSON.
+- Reports name the file instead of inlining it (`request.body_file: { path, bytes }` in JSON), and `--format curl` replays it with `--data-binary @path`.
+
 ### Body from a file (`body_file`)
 
-For larger or shared payloads, keep the JSON in its own file and reference it with `body_file`. The path resolves relative to the test file, the content is parsed as JSON, and it is interpolated exactly like an inline `body` (so `{{ env }}`, `{{ capture }}`, and builtins work inside the file). `body_file` is mutually exclusive with `body`.
+For larger or shared payloads, keep the JSON in its own file and reference it with `body_file`. The path resolves relative to the test file, the content is parsed as JSON, and it is interpolated exactly like an inline `body` (so `{{ env }}`, `{{ capture }}`, and builtins work inside the file). `body_file` is mutually exclusive with `body`. Under a non-JSON `Content-Type` the file is sent as it is instead (see [Text and binary bodies](#text-and-binary-bodies)).
 
 ```yaml
 request:
@@ -386,9 +417,9 @@ request:
 }
 ```
 
-A missing file or invalid JSON fails that step with `failure_category: parse_error` (the run continues; it does not abort). Runnable end-to-end example: [`examples/post-json.tarn.yaml`](./examples/post-json.tarn.yaml).
+A missing file or invalid JSON fails that step with `failure_category: parse_error` (the run continues; it does not abort; the exit code is 2). Runnable end-to-end example: [`examples/post-json.tarn.yaml`](./examples/post-json.tarn.yaml).
 
-> Sending a non-JSON body? Use [`form`](#form-url-encoding) for URL-encoded data, [`multipart`](#multipart--file-upload) for file uploads, or [`graphql`](#graphql) for GraphQL queries.
+> Sending a non-JSON body? Set its `Content-Type` and send text or a file as it is ([Text and binary bodies](#text-and-binary-bodies)), or use [`form`](#form-url-encoding) for URL-encoded data, [`multipart`](#multipart--file-upload) for file uploads, or [`graphql`](#graphql) for GraphQL queries.
 
 ## Assertions
 

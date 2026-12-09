@@ -236,7 +236,16 @@ function renderAssertionFailure(
         parts.push(`${k}: ${v}`);
       }
     }
-    if (step.request.body !== undefined) {
+    if (step.request.body_file) {
+      parts.push("");
+      parts.push(
+        vscode.l10n.t(
+          "<{0}: {1} bytes, sent as is>",
+          step.request.body_file.path,
+          step.request.body_file.bytes,
+        ),
+      );
+    } else if (step.request.body !== undefined && step.request.body !== null) {
       parts.push("");
       parts.push(stringifyBody(step.request.body));
     }

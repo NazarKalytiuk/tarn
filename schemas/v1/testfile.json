@@ -553,11 +553,11 @@
           "description": "Optional auth helper for bearer/basic flows. Explicit Authorization headers still win."
         },
         "body": {
-          "description": "Request body sent as JSON. Can be any valid JSON value (object, array, string, number, boolean, null)"
+          "description": "Request body, sent as JSON. Can be any valid JSON value (object, array, string, number, boolean, null). A string under a non-JSON Content-Type header (`application/xml`, `text/plain`, ...) is sent as its text instead, with templates resolved."
         },
         "body_file": {
           "type": "string",
-          "description": "Path to an external JSON file (relative to the test file) used as the request body. Parsed as JSON and interpolated like an inline body. Mutually exclusive with `body`.",
+          "description": "Path to a file (relative to the test file) used as the request body. Without a Content-Type header, or with a JSON one, it must hold JSON and is interpolated like an inline body. Under a non-JSON Content-Type (`application/octet-stream`, `image/png`, `application/xml`, ...) its bytes are sent as they are, never interpolated. Mutually exclusive with `body`.",
           "examples": ["./payloads/create-user.json"]
         },
         "body-file": {

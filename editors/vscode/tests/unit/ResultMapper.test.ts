@@ -85,6 +85,32 @@ describe("buildFailureMessages", () => {
     expect(text).toContain("boom");
   });
 
+  it("names a body file sent as is instead of printing a null body", () => {
+    const step: StepResult = {
+      name: "Upload",
+      status: "FAILED",
+      duration_ms: 3,
+      failure_category: "assertion_failed",
+      assertions: {
+        total: 1,
+        passed: 0,
+        failed: 1,
+        failures: [{ assertion: "status", passed: false, expected: "201", actual: "415" }],
+      },
+      request: {
+        method: "PUT",
+        url: "http://localhost/blob",
+        headers: { "Content-Type": "image/png" },
+        body: null,
+        body_file: { path: "/ws/tests/logo.png", bytes: 2048 },
+      },
+    };
+    const [m] = buildFailureMessages(step, fakeStepItem() as never, fakeParsed() as never);
+    const text = (m.message as MarkdownString).value;
+    expect(text).toContain("</ws/tests/logo.png: 2048 bytes, sent as is>");
+    expect(text).not.toContain("null");
+  });
+
   it("emits one message per assertion failure", () => {
     const step: StepResult = {
       name: "Multi-assert",

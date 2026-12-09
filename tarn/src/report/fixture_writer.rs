@@ -430,6 +430,7 @@ mod tests {
                 headers: HashMap::from([("X-Trace".into(), "leaky-secret".into())]),
                 body: Some(serde_json::json!({"name": "leaky-secret"})),
                 multipart: None,
+                body_file: None,
             }),
             response_info: Some(ResponseInfo {
                 status: 200,

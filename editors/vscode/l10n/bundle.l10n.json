@@ -246,5 +246,6 @@
   "{0} tests": "{0} tests",
   "{0} · {1} vars": "{0} · {1} vars",
   "{0}/{1} steps": "{0}/{1} steps",
-  "…and {0} more": "…and {0} more"
+  "…and {0} more": "…and {0} more",
+  "<{0}: {1} bytes, sent as is>": "<{0}: {1} bytes, sent as is>"
 }

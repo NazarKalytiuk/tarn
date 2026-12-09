@@ -71,6 +71,8 @@ const requestSchema = z.object({
   url: z.string(),
   headers: z.record(z.string()).optional(),
   body: z.unknown().optional(),
+  /** A `body_file` sent byte for byte (non-JSON Content-Type); `body` is null. */
+  body_file: z.object({ path: z.string(), bytes: z.number() }).optional(),
 });
 
 const responseSchema = z.object({

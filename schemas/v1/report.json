@@ -133,6 +133,16 @@
               }
             }
           }
+        },
+        "body_file": {
+          "type": "object",
+          "description": "A `body_file` sent byte for byte because the request's Content-Type is not JSON (its `body` is null). The file's contents are not included.",
+          "required": ["path", "bytes"],
+          "properties": {
+            "path": { "type": "string", "description": "Path of the file, resolved against the test file's directory." },
+            "bytes": { "type": "integer", "minimum": 0 }
+          },
+          "additionalProperties": false
         }
       }
     },

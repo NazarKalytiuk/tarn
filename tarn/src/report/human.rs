@@ -577,6 +577,7 @@ mod tests {
                             headers,
                             body: None,
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 400,
@@ -652,6 +653,7 @@ mod tests {
                             headers,
                             body: None,
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 400,
@@ -721,6 +723,7 @@ mod tests {
                             headers: HashMap::new(),
                             body: None,
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 400,

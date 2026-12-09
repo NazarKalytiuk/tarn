@@ -333,6 +333,7 @@ mod tests {
                 headers,
                 body: None,
                 multipart: None,
+                body_file: None,
             }),
             response_info: Some(ResponseInfo {
                 status: actual,

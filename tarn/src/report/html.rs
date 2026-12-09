@@ -696,6 +696,9 @@ const JS: &str = r##"
           if (step.request.body) {
             h += renderPayloadPanel('Request body', toPretty(step.request.body));
           }
+          if (step.request.body_file) {
+            h += renderPayloadPanel('Request body file', `${step.request.body_file.path} (${step.request.body_file.bytes} bytes, sent as is)`);
+          }
         }
         if (step.response) {
           h += `\n<span class="req-label">RESPONSE ${step.response.status}</span>`;
@@ -739,11 +742,42 @@ const JS: &str = r##"
     const request = window.__tarnRequests[id];
     if (!request) return;
     const lines = [`curl -X ${shellEscape(request.method)} ${shellEscape(request.url)}`];
-    Object.entries(request.headers || {}).forEach(([key, value]) => {
+    const headers = Object.assign({}, request.headers || {});
+    const contentTypeKey = Object.keys(headers).find(key => key.toLowerCase() === 'content-type');
+    const contentType = contentTypeKey === undefined ? undefined : headers[contentTypeKey];
+    const hasBody = request.body !== null && request.body !== undefined;
+    // Same rules as `tarn run --format curl`: a string under a non-JSON
+    // Content-Type went out as its text, anything else as JSON.
+    const sendsText = hasBody && typeof request.body === 'string' && contentType !== undefined
+      && !isJsonMediaType(contentType);
+    if (request.multipart) {
+      if (contentTypeKey !== undefined) delete headers[contentTypeKey];
+    } else if (hasBody && !request.body_file && !sendsText && contentType === undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    Object.entries(headers).forEach(([key, value]) => {
       lines.push(`  -H ${shellEscape(`${key}: ${value}`)}`);
     });
-    if (request.body !== null && request.body !== undefined) {
-      lines.push(`  --data-raw ${shellEscape(toPretty(request.body))}`);
+    if (request.multipart) {
+      (request.multipart.fields || []).forEach(field => {
+        lines.push(`  -F ${shellEscape(`${field.name}=${field.value}`)}`);
+      });
+      (request.multipart.files || []).forEach(file => {
+        let part = `${file.name}=@${file.path}`;
+        if (file.filename) part += `;filename=${file.filename}`;
+        if (file.content_type) part += `;type=${file.content_type}`;
+        lines.push(`  -F ${shellEscape(part)}`);
+      });
+    } else if (request.body_file) {
+      lines.push(`  --data-binary ${shellEscape('@' + request.body_file.path)}`);
+    } else if (hasBody) {
+      const isForm = contentType !== undefined
+        && contentType.toLowerCase().startsWith('application/x-www-form-urlencoded')
+        && typeof request.body === 'object';
+      const data = sendsText ? request.body
+        : isForm ? new URLSearchParams(request.body).toString()
+        : JSON.stringify(request.body);
+      lines.push(`  --data-raw ${shellEscape(data)}`);
     }
     copyText(lines.join(' \\\n'));
   };
@@ -765,6 +799,10 @@ const JS: &str = r##"
       return `<div class="diff-line ${cls}">${esc(line)}</div>`;
     }).join('');
     return `<div class="diff-block"><div class="diff-title">Unified diff</div><pre class="diff-pre">${lines}</pre></div>`;
+  }
+  function isJsonMediaType(contentType) {
+    const mediaType = contentType.split(';')[0].trim().toLowerCase();
+    return mediaType.endsWith('/json') || mediaType.endsWith('+json');
   }
   function toPretty(value) {
     return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
@@ -939,6 +977,7 @@ mod tests {
                                 headers,
                                 body: None,
                                 multipart: None,
+                                body_file: None,
                             }),
                             response_info: Some(ResponseInfo {
                                 status: 200,

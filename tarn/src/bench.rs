@@ -89,6 +89,8 @@ pub struct BenchTarget {
 #[derive(Debug, Clone)]
 enum BenchPayload {
     Json(serde_json::Value),
+    /// A text `body` or `body_file` sent as it is (non-JSON Content-Type).
+    Raw(Vec<u8>),
     Form(IndexMap<String, String>),
     Multipart {
         body: MultipartBody,
@@ -333,6 +335,8 @@ fn bench_step(
             })
         } else if let Some(form) = prepared.form {
             Some(BenchPayload::Form(form))
+        } else if let Some(verbatim) = prepared.verbatim {
+            Some(BenchPayload::Raw(verbatim.bytes))
         } else {
             prepared.body.map(BenchPayload::Json)
         };
@@ -467,6 +471,7 @@ async fn execute_single(
     builder = match &request.payload {
         None => builder,
         Some(BenchPayload::Json(body)) => builder.json(body),
+        Some(BenchPayload::Raw(bytes)) => builder.body(bytes.clone()),
         Some(BenchPayload::Form(form)) => match http::encode_form_body(form) {
             Ok(body) => builder.body(body),
             Err(error) => return RequestResult::failed(0, error.to_string()),

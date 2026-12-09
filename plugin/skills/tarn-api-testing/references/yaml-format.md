@@ -153,12 +153,13 @@ A skipped step reports as `failure_category: skipped_by_condition` with `passed:
 | `url` | string | Yes | Request URL (supports interpolation) |
 | `headers` | object | No | Request headers |
 | `auth` | object | No | Auth helper (bearer or basic) |
-| `body` | any | No | JSON request body |
+| `body` | any | No | Request body, sent as JSON. A string under a non-JSON `Content-Type` header (`application/xml`, `text/plain`) is sent as its text, templates resolved |
+| `body_file` | string | No | File used as the body, relative to the test file. JSON (interpolated) without a Content-Type or with a JSON one; under any other Content-Type its bytes are sent as they are, never interpolated |
 | `form` | object | No | URL-encoded form body |
 | `graphql` | object | No | GraphQL query/mutation |
 | `multipart` | object | No | Multipart form data |
 
-**Only one of `body`, `form`, `graphql`, `multipart` should be used per request.**
+**A request may set only one of `body`, `body_file`, `form`, `graphql`, `multipart`.**
 
 ## Auth Config
 
