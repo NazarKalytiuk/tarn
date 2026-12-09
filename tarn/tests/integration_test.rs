@@ -446,6 +446,7 @@ fn golden_run_result() -> RunResult {
                                 "trace": "capture-secret-456"
                             })),
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 200,
@@ -10775,4 +10776,255 @@ fn selecting_one_step_still_runs_its_test_teardown() {
         step_names_and_status(&t["teardown"]),
         [("clean".into(), "PASSED".into())]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Bodies sent as they are (non-JSON Content-Type)
+// ---------------------------------------------------------------------------
+
+/// In-process server whose `/echo` answers with what it received: the
+/// Content-Type, the body as hex and as (lossy) text.
+struct EchoServer {
+    port: u16,
+    shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+
+impl EchoServer {
+    fn start() -> Self {
+        let (listener, port) = bind_ephemeral_listener();
+        listener.set_nonblocking(true).unwrap();
+        let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
+        let thread = thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let app = Router::new().route("/echo", axum::routing::any(echo));
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async {
+                        let _ = stopped.await;
+                    })
+                    .await
+                    .unwrap();
+            });
+        });
+        Self {
+            port,
+            shutdown: Some(shutdown),
+            thread: Some(thread),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}/echo", self.port)
+    }
+}
+
+impl Drop for EchoServer {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+async fn echo(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Json<serde_json::Value> {
+    let hex: String = body.iter().map(|b| format!("{b:02x}")).collect();
+    Json(json!({
+        "content_type": headers.get("content-type").and_then(|v| v.to_str().ok()),
+        "hex": hex,
+        "text": String::from_utf8_lossy(&body),
+    }))
+}
+
+/// Bytes that are not UTF-8 and hold a `{{ }}` a template engine would
+/// trip on: a verbatim `body_file` must arrive exactly like this.
+const BLOB: &[u8] = &[0x00, 0xff, b'{', b'{', b' ', b'x', b' ', b'}', b'}', 0x89];
+
+fn verbatim_bodies_file(dir: &TempDir, url: &str) -> String {
+    fs::write(dir.path().join("blob.bin"), BLOB).unwrap();
+    fs::write(dir.path().join("payload.json"), r#"{"id": "{{ env.id }}"}"#).unwrap();
+    let path = dir.path().join("bodies.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: bodies
+env:
+  id: "42"
+steps:
+  - name: xml text
+    request:
+      method: POST
+      url: "{url}"
+      headers:
+        Content-Type: "application/xml; charset=utf-8"
+      body: "<user><id>{{{{ env.id }}}}</id></user>"
+    assert:
+      body:
+        "$.content_type": "application/xml; charset=utf-8"
+        "$.text": "<user><id>42</id></user>"
+  - name: binary file
+    request:
+      method: PUT
+      url: "{url}"
+      headers:
+        Content-Type: application/octet-stream
+      body_file: blob.bin
+    assert:
+      body:
+        "$.content_type": application/octet-stream
+        "$.hex": "00ff7b7b2078207d7d89"
+  - name: json string
+    request:
+      method: POST
+      url: "{url}"
+      body: "hello"
+    assert:
+      body:
+        "$.content_type": application/json
+        "$.text": '"hello"'
+  - name: json string under a json type
+    request:
+      method: POST
+      url: "{url}"
+      headers:
+        Content-Type: application/vnd.api+json
+      body: "hello"
+    assert:
+      body:
+        "$.text": '"hello"'
+  - name: json file
+    request:
+      method: POST
+      url: "{url}"
+      body_file: payload.json
+    assert:
+      body:
+        "$.content_type": application/json
+        "$.text": '{{"id":"42"}}'
+"#
+        ),
+    )
+    .unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn text_and_file_bodies_under_a_non_json_type_are_sent_as_they_are() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = verbatim_bodies_file(&dir, &server.url());
+
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .args(["--verbose-responses"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let steps = &report["files"][0]["tests"][0]["steps"];
+    assert_eq!(
+        steps[0]["request"]["body"],
+        json!("<user><id>42</id></user>")
+    );
+    // The file is named, not inlined.
+    assert_eq!(steps[1]["request"]["body"], json!(null));
+    assert_eq!(
+        steps[1]["request"]["body_file"],
+        json!({
+            "path": dir.path().join("blob.bin").display().to_string(),
+            "bytes": BLOB.len(),
+        })
+    );
+    assert_eq!(steps[2]["request"].get("body_file"), None);
+}
+
+#[test]
+fn curl_export_replays_text_file_and_json_bodies_as_sent() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = verbatim_bodies_file(&dir, &server.url());
+
+    let output = tarn()
+        .args(["run", &file, "--format", "curl-all", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let commands: Vec<&str> = stdout.split("\n# File: ").skip(1).collect();
+    assert_eq!(commands.len(), 5, "{stdout}");
+    assert!(
+        commands[0].contains("--data-raw '<user><id>42</id></user>'"),
+        "{}",
+        commands[0]
+    );
+    let blob = format!("--data-binary '@{}'", dir.path().join("blob.bin").display());
+    assert!(commands[1].contains(&blob), "{}", commands[1]);
+    assert!(
+        commands[2].contains("-H 'Content-Type: application/json'")
+            && commands[2].contains("--data-raw '\"hello\"'"),
+        "{}",
+        commands[2]
+    );
+}
+
+#[test]
+fn a_non_json_body_file_without_a_content_type_says_how_to_send_it() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("user.xml"), "<user/>").unwrap();
+    let path = dir.path().join("xml.tarn.yaml");
+    fs::write(
+        &path,
+        "name: xml\nsteps:\n  - name: post\n    request:\n      method: POST\n      url: http://127.0.0.1:9/x\n      body_file: user.xml\n",
+    )
+    .unwrap();
+    let output = tarn()
+        .args([
+            "run",
+            path.to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // A body file that cannot be loaded is a configuration error.
+    assert_eq!(output.status.code(), Some(2), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let step = &report["files"][0]["tests"][0]["steps"][0];
+    assert_eq!(step["failure_category"], json!("parse_error"));
+    let message = step["assertions"]["failures"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("user.xml' is not valid JSON"), "{message}");
+    assert!(
+        message.contains("to send it as it is, set its Content-Type"),
+        "{message}"
+    );
+}
+
+#[test]
+fn bench_sends_text_and_file_bodies_as_they_are() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = verbatim_bodies_file(&dir, &server.url());
+    // Steps 0 and 1 are the XML text and the binary file; their
+    // assertions check the exact bytes the server got.
+    for step in ["0", "1"] {
+        let (code, json) = bench_json(&[
+            &file, "--step", step, "-n", "3", "-c", "2", "--format", "json",
+        ]);
+        assert_eq!(code, 0, "step {step}: {json}");
+        assert_eq!(json["successful"], 3, "step {step}: {json}");
+        assert_eq!(json["failed"], 0, "step {step}: {json}");
+    }
 }

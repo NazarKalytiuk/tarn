@@ -475,11 +475,47 @@ impl TransportConfigurable for reqwest::ClientBuilder {
     }
 }
 
+/// Whether a request with this `Content-Type` sends a text `body` or a
+/// `body_file` as it is, instead of encoding it as JSON: a Content-Type is
+/// set and its media type is not JSON (`application/json`, `text/json`,
+/// `application/*+json`). Without a Content-Type the body is JSON.
+pub fn sends_body_verbatim(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|value| !is_json_media_type(value))
+}
+
+/// Whether a `Content-Type` value names a JSON media type, ignoring
+/// parameters (`; charset=utf-8`) and case.
+pub fn is_json_media_type(content_type: &str) -> bool {
+    let media_type = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    media_type.ends_with("/json") || media_type.ends_with("+json")
+}
+
+/// The value of the `Content-Type` header among `headers`, matched
+/// case-insensitively.
+pub fn content_type_header<'a, K, V, I>(headers: I) -> Option<&'a str>
+where
+    K: AsRef<str> + 'a,
+    V: AsRef<str> + 'a,
+    I: IntoIterator<Item = (&'a K, &'a V)>,
+{
+    headers
+        .into_iter()
+        .find(|(name, _)| name.as_ref().eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_ref())
+}
+
 /// Body of an outgoing request.
 #[derive(Debug, Clone, Copy)]
 pub enum RequestBody<'a> {
     Empty,
     Json(&'a serde_json::Value),
+    /// Bytes sent as they are, under the request's own `Content-Type`.
+    Raw(&'a [u8]),
     /// `application/x-www-form-urlencoded` fields.
     Form(&'a IndexMap<String, String>),
     /// `multipart/form-data`; file paths resolve against `base_dir`.
@@ -627,6 +663,7 @@ fn apply_body(
     Ok(match body {
         RequestBody::Empty => builder,
         RequestBody::Json(value) => builder.json(value),
+        RequestBody::Raw(bytes) => builder.body(bytes.to_vec()),
         RequestBody::Form(form) => {
             if !headers
                 .keys()
@@ -911,6 +948,7 @@ mod tests {
         path: String,
         headers: HashMap<String, String>,
         body: String,
+        bytes: Vec<u8>,
     }
 
     /// Minimal HTTP/1.1 server for redirect tests: answers every
@@ -965,6 +1003,7 @@ mod tests {
                         path,
                         headers,
                         body: String::from_utf8_lossy(&body).into_owned(),
+                        bytes: body,
                     };
                     let (status, response_headers) = handler(&request, &base_thread);
                     seen_thread.lock().unwrap().push(request);
@@ -986,6 +1025,76 @@ mod tests {
 
     fn header(name: &str, value: &str) -> (String, String) {
         (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn json_media_types_are_recognised_with_parameters_and_suffixes() {
+        for json in [
+            "application/json",
+            "Application/JSON; charset=utf-8",
+            "text/json",
+            "application/vnd.api+json",
+            "application/problem+json ; q=1",
+        ] {
+            assert!(is_json_media_type(json), "{json}");
+            assert!(!sends_body_verbatim(Some(json)), "{json}");
+        }
+        for other in [
+            "application/xml",
+            "text/plain; charset=utf-8",
+            "application/octet-stream",
+            "application/x-www-form-urlencoded",
+            "application/jsonl",
+            "",
+        ] {
+            assert!(!is_json_media_type(other), "{other}");
+            assert!(sends_body_verbatim(Some(other)), "{other}");
+        }
+        assert!(!sends_body_verbatim(None));
+    }
+
+    #[test]
+    fn content_type_header_is_found_in_any_case() {
+        let headers = HashMap::from([
+            ("accept".to_string(), "text/html".to_string()),
+            ("CONTENT-type".to_string(), "text/plain".to_string()),
+        ]);
+        assert_eq!(content_type_header(&headers), Some("text/plain"));
+        assert_eq!(content_type_header(&HashMap::<String, String>::new()), None);
+    }
+
+    #[test]
+    fn raw_body_is_sent_byte_for_byte_and_resent_on_307() {
+        let server = RedirectServer::start(|req, _| match req.path.as_str() {
+            "/a" => (307, vec![header("Location", "/b")]),
+            _ => (200, vec![]),
+        });
+        let bytes = [0x89, b'P', b'N', b'G', 0x00, 0xff, b'\n'];
+        let headers = HashMap::from([(
+            "Content-Type".to_string(),
+            "application/octet-stream".to_string(),
+        )]);
+        let response = send(
+            &default_client(),
+            "PUT",
+            &format!("{}/a", server.base),
+            &headers,
+            RequestBody::Raw(&bytes),
+            RequestTransportOptions::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(response.status, 200);
+        let seen = server.seen();
+        assert_eq!(seen.len(), 2);
+        for request in &seen {
+            assert_eq!(request.method, "PUT");
+            assert_eq!(request.bytes, bytes);
+            assert_eq!(
+                request.headers.get("content-type").map(String::as_str),
+                Some("application/octet-stream")
+            );
+        }
     }
 
     #[test]

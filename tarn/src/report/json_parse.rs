@@ -238,6 +238,7 @@ fn parse_request(value: &Value) -> Option<RequestInfo> {
         headers,
         body,
         multipart: None,
+        body_file: None,
     })
 }
 
@@ -324,6 +325,7 @@ mod tests {
                     headers: HashMap::new(),
                     body: None,
                     multipart: None,
+                    body_file: None,
                 }),
                 response_info: Some(ResponseInfo {
                     status: 500,

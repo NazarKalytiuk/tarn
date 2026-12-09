@@ -357,6 +357,9 @@ fn render_step(
                 obj["request"]["multipart"] =
                     multipart_json(multipart, &redaction.replacement, secret_values);
             }
+            if let Some(file) = &req.body_file {
+                obj["request"]["body_file"] = json!({ "path": file.path, "bytes": file.bytes });
+            }
         }
         if let Some(ref resp) = step.response_info {
             let body = resp.body.as_ref().map(|body| {
@@ -635,6 +638,7 @@ mod tests {
                             headers,
                             body: None,
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 404,
@@ -879,6 +883,7 @@ mod tests {
                             headers: HashMap::from([("X-Trace".into(), "captured-secret".into())]),
                             body: Some(json!({"token": "captured-secret"})),
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 401,
@@ -968,6 +973,7 @@ mod tests {
                             headers: HashMap::new(),
                             body: None,
                             multipart: None,
+                            body_file: None,
                         }),
                         response_info: Some(ResponseInfo {
                             status: 400,

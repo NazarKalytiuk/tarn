@@ -567,6 +567,7 @@ mod tests {
                 headers: headers.clone(),
                 body: None,
                 multipart: None,
+                body_file: None,
             }),
             response_info: Some(ResponseInfo {
                 status: 500,

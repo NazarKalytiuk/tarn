@@ -381,6 +381,18 @@ pub struct RequestInfo {
     pub headers: HashMap<String, String>,
     pub body: Option<serde_json::Value>,
     pub multipart: Option<MultipartBody>,
+    /// Set when the body was a `body_file` sent byte for byte (under a
+    /// non-JSON Content-Type); `body` is then `None`.
+    pub body_file: Option<RequestBodyFile>,
+}
+
+/// A `body_file` a request sent as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestBodyFile {
+    /// The file's path, resolved against the test file's directory.
+    pub path: String,
+    /// Its size in bytes.
+    pub bytes: u64,
 }
 
 /// HTTP response info for reporting.

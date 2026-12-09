@@ -96,7 +96,18 @@ pub fn request_to_curl(
         ),
     ];
 
-    let headers = redact_headers(&request.headers, redaction, secret_values);
+    let mut headers = redact_headers(&request.headers, redaction, secret_values);
+    let content_type = http::content_type_header(&request.headers);
+    let json_body = request.multipart.is_none()
+        && request.body_file.is_none()
+        && request.body.as_ref().is_some_and(|body| {
+            !is_form_urlencoded(content_type) && !sends_text(body, content_type)
+        });
+    if json_body && content_type.is_none() {
+        // Tarn sent `Content-Type: application/json` for this JSON body;
+        // curl's `--data-raw` would send a form type instead.
+        headers.insert("Content-Type".to_string(), "application/json".to_string());
+    }
     append_headers(&mut lines, &headers);
 
     if let Some(multipart) = &request.multipart {
@@ -120,8 +131,13 @@ pub fn request_to_curl(
             }
             lines.push(format!("  -F {}", shell_quote(&part)));
         }
+    } else if let Some(file) = &request.body_file {
+        lines.push(format!(
+            "  --data-binary {}",
+            shell_quote(&format!("@{}", file.path))
+        ));
     } else if let Some(body) = &request.body {
-        let body = render_body(body, &headers, redaction, secret_values);
+        let body = render_body(body, content_type, redaction, secret_values);
         lines.push(format!("  --data-raw {}", shell_quote(&body)));
     }
 
@@ -134,13 +150,18 @@ fn append_headers(lines: &mut Vec<String>, headers: &BTreeMap<String, String>) {
     }
 }
 
+/// A string body under a non-JSON Content-Type was sent as its text.
+fn sends_text(body: &Value, content_type: Option<&str>) -> bool {
+    body.is_string() && http::sends_body_verbatim(content_type)
+}
+
 fn render_body(
     body: &Value,
-    headers: &BTreeMap<String, String>,
+    content_type: Option<&str>,
     redaction: &crate::model::RedactionConfig,
     secret_values: &[String],
 ) -> String {
-    if is_form_urlencoded(headers) {
+    if is_form_urlencoded(content_type) {
         if let Some(form) = body.as_object() {
             let form = form
                 .iter()
@@ -161,17 +182,16 @@ fn render_body(
     }
 
     match sanitize_json(body, &redaction.replacement, secret_values) {
-        Value::String(text) => text,
+        Value::String(text) if sends_text(body, content_type) => text,
         other => serde_json::to_string(&other).unwrap_or_else(|_| other.to_string()),
     }
 }
 
-fn is_form_urlencoded(headers: &BTreeMap<String, String>) -> bool {
-    headers.iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("content-type")
-            && value
-                .to_ascii_lowercase()
-                .starts_with("application/x-www-form-urlencoded")
+fn is_form_urlencoded(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|value| {
+        value
+            .to_ascii_lowercase()
+            .starts_with("application/x-www-form-urlencoded")
     })
 }
 
@@ -226,6 +246,7 @@ mod tests {
                     headers: HashMap::new(),
                     body: None,
                     multipart: None,
+                    body_file: None,
                 }),
                 response_info: None,
                 error_category: None,
@@ -260,6 +281,7 @@ mod tests {
                     headers: HashMap::new(),
                     body: None,
                     multipart: None,
+                    body_file: None,
                 }),
                 response_info: None,
                 error_category: None,
@@ -285,6 +307,7 @@ mod tests {
             headers: HashMap::from([("Content-Type".into(), "application/json".into())]),
             body: Some(json!({"name": "Alice"})),
             multipart: None,
+            body_file: None,
         };
         let json_command = request_to_curl(&json_request, &RedactionConfig::default(), &Vec::new());
         assert!(json_command.contains("--data-raw '{\"name\":\"Alice\"}'"));
@@ -298,6 +321,7 @@ mod tests {
             )]),
             body: Some(json!({"email": "a@example.com", "password": "secret"})),
             multipart: None,
+            body_file: None,
         };
         let form_command = request_to_curl(&form_request, &RedactionConfig::default(), &Vec::new());
         assert!(form_command.contains("--data-raw 'email=a%40example.com&password=secret'"));
@@ -319,12 +343,80 @@ mod tests {
                     filename: Some("report.txt".into()),
                 }],
             }),
+            body_file: None,
         };
         let multipart_command =
             request_to_curl(&multipart_request, &RedactionConfig::default(), &Vec::new());
         assert!(multipart_command.contains("-F 'title=Report'"));
         assert!(multipart_command
             .contains("-F 'file=@/tmp/report.txt;filename=report.txt;type=text/plain'"));
+    }
+
+    fn request(headers: &[(&str, &str)], body: Option<Value>) -> RequestInfo {
+        RequestInfo {
+            method: "POST".into(),
+            url: "https://example.com/x".into(),
+            headers: headers
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            body,
+            multipart: None,
+            body_file: None,
+        }
+    }
+
+    fn curl(request: &RequestInfo) -> String {
+        request_to_curl(request, &RedactionConfig::default(), &Vec::new())
+    }
+
+    #[test]
+    fn request_to_curl_sends_a_text_body_as_its_text() {
+        let command = curl(&request(
+            &[("Content-Type", "application/xml")],
+            Some(json!("<user name='Jane'/>")),
+        ));
+        assert!(
+            command.ends_with("--data-raw '<user name='\"'\"'Jane'\"'\"'/>'"),
+            "{command}"
+        );
+        assert!(command.contains("-H 'Content-Type: application/xml'"));
+    }
+
+    #[test]
+    fn request_to_curl_encodes_a_json_string_body_as_json() {
+        let command = curl(&request(
+            &[("Content-Type", "application/json")],
+            Some(json!("hello")),
+        ));
+        assert!(command.ends_with("--data-raw '\"hello\"'"), "{command}");
+    }
+
+    #[test]
+    fn request_to_curl_names_the_json_type_tarn_sent_for_a_json_body() {
+        let command = curl(&request(&[], Some(json!({"name": "Alice"}))));
+        assert!(
+            command.contains("-H 'Content-Type: application/json'"),
+            "{command}"
+        );
+        // A body-less request gets no Content-Type.
+        assert!(!curl(&request(&[], None)).contains("Content-Type"));
+    }
+
+    #[test]
+    fn request_to_curl_sends_a_body_file_from_the_file() {
+        let mut request = request(&[("Content-Type", "image/png")], None);
+        request.body_file = Some(crate::assert::types::RequestBodyFile {
+            path: "/data/it's.png".into(),
+            bytes: 2048,
+        });
+        let command = curl(&request);
+        assert!(
+            command.ends_with("--data-binary '@/data/it'\"'\"'s.png'"),
+            "{command}"
+        );
+        assert!(!command.contains("--data-raw"));
+        assert_eq!(command.matches("Content-Type").count(), 1);
     }
 
     #[test]
@@ -335,6 +427,7 @@ mod tests {
             headers: HashMap::from([("Authorization".into(), "Bearer secret-token".into())]),
             body: Some(json!({"token": "secret-token"})),
             multipart: None,
+            body_file: None,
         };
         let redaction = RedactionConfig::default();
         let output = request_to_curl(&request, &redaction, &["secret-token".into()]);

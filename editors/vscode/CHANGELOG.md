@@ -4,6 +4,7 @@
 
 - Test Explorer marks a step as running when tarn reports `step_started`, so a step that hangs is the one spinning.
 - A test's own `teardown:` (new in Tarn) shows in the outline under its test, and a failed teardown step is reported on the test with its expected/actual values and location. Its output lines read `TEST teardown: STEP`.
+- A failed request whose body was a file sent as it is shows `<path: N bytes, sent as is>` in the failure peek; a request without a body no longer shows `null`.
 - Capture completion and hover in the file's `teardown:` offer only the setup's captures and the teardown's earlier ones; a test's captures were offered there though the run never sees them. In a test's `teardown:` they are offered as the run sees them.
 - The dev container template (`media/remote/devcontainer.json`) installs `tarn` with `cargo install tarn --locked`. It installed `tarn-cli`, a crate that does not exist, so `postCreateCommand` failed.
 

@@ -2300,7 +2300,12 @@ fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
 pub(crate) struct PreparedRequest {
     pub(crate) url: String,
     pub(crate) headers: HashMap<String, String>,
+    /// The body as reports show it: the JSON body, the form fields, or the
+    /// text of a verbatim `body`. `None` for a verbatim `body_file`.
     pub(crate) body: Option<serde_json::Value>,
+    /// Set when the body goes out as it is instead of as JSON (see
+    /// [`http::sends_body_verbatim`]).
+    pub(crate) verbatim: Option<VerbatimBody>,
     pub(crate) form: Option<IndexMap<String, String>>,
     /// Multipart body with every string field (field names/values and file
     /// path/filename/content_type) already template-resolved against `ctx`,
@@ -2319,6 +2324,15 @@ pub(crate) struct PreparedRequest {
     /// The step (or its defaults/auth) set a `Cookie` header itself. The
     /// jar then never replaces it, not even across redirects.
     pub(crate) user_cookie_header: bool,
+}
+
+/// A request body sent as it is, under the request's own non-JSON
+/// `Content-Type`: the interpolated text of a string `body`, or the bytes
+/// of a `body_file`, which are never interpolated.
+pub(crate) struct VerbatimBody {
+    pub(crate) bytes: Vec<u8>,
+    /// The file the bytes were read from, for a `body_file`.
+    pub(crate) file: Option<PathBuf>,
 }
 
 /// Resolve `{{ ... }}` templates in every string of a multipart body —
@@ -2445,9 +2459,20 @@ fn render_dry_run_request(
     {
         let _ = writeln!(out, "    {}: {}", name, value);
     }
+    if let Some(file) = &request_info.body_file {
+        let _ = writeln!(
+            out,
+            "    body_file: {} ({} bytes, sent as is)",
+            file.path, file.bytes
+        );
+    }
     if let Some(body) = &request_info.body {
         let body = crate::report::redaction::sanitize_json(body, &redaction.replacement, secrets);
-        let rendered = serde_json::to_string_pretty(&body).unwrap_or_default();
+        // A verbatim text body is shown as the text that is sent.
+        let rendered = match (&request.verbatim, &body) {
+            (Some(_), serde_json::Value::String(text)) => text.clone(),
+            _ => serde_json::to_string_pretty(&body).unwrap_or_default(),
+        };
         let _ = writeln!(out, "    body:");
         for line in rendered.lines() {
             let _ = writeln!(out, "      {}", line);
@@ -2501,6 +2526,19 @@ fn build_request_info(step: &Step, request: &PreparedRequest, base_dir: &Path) -
         headers,
         body: request.body.clone(),
         multipart,
+        body_file: request
+            .verbatim
+            .as_ref()
+            .and_then(|verbatim| {
+                verbatim
+                    .file
+                    .as_ref()
+                    .map(|path| (path, verbatim.bytes.len()))
+            })
+            .map(|(path, len)| crate::assert::types::RequestBodyFile {
+                path: path.display().to_string(),
+                bytes: len as u64,
+            }),
     }
 }
 
@@ -2613,6 +2651,7 @@ pub(crate) fn prepare_request(
     // Carries a `body_file` resolution failure out of the body-selection
     // block below so the caller can turn it into a step-level failure.
     let mut body_error: Option<TarnError> = None;
+    let mut verbatim: Option<VerbatimBody> = None;
 
     let request_spec = step.request();
     let url = interpolation::interpolate(&request_spec.url, &ctx);
@@ -2676,17 +2715,41 @@ pub(crate) fn prepare_request(
         let form = interpolation::interpolate_string_map(form, &ctx);
         (Some(form_to_report_body(&form)), Some(form))
     } else if let Some(ref inline_body) = request_spec.body {
-        (
-            Some(interpolation::interpolate_json(inline_body, &ctx)),
-            None,
-        )
+        match inline_body {
+            // A string under a non-JSON Content-Type is the body's text.
+            serde_json::Value::String(text) if verbatim_content_type(&merged_headers, &ctx) => {
+                let text = interpolation::interpolate(text, &ctx);
+                verbatim = Some(VerbatimBody {
+                    bytes: text.clone().into_bytes(),
+                    file: None,
+                });
+                (Some(serde_json::Value::String(text)), None)
+            }
+            _ => (
+                Some(interpolation::interpolate_json(inline_body, &ctx)),
+                None,
+            ),
+        }
     } else if let Some(ref body_file) = request_spec.body_file {
-        // `body_file` is just an external source for the JSON body: read,
+        // Under a non-JSON Content-Type the file is sent byte for byte.
+        // Otherwise it is just an external source for the JSON body: read,
         // parse as JSON, then interpolate exactly like an inline `body` so
         // downstream reporting, curl export, and assertions see an identical
         // resolved value. A read/parse failure is deferred to the caller.
-        match load_body_file(body_file, base_dir, &ctx) {
-            Ok(value) => (Some(value), None),
+        let full_path = base_dir.join(body_file);
+        let loaded = if verbatim_content_type(&merged_headers, &ctx) {
+            read_body_file(&full_path).map(|bytes| {
+                verbatim = Some(VerbatimBody {
+                    bytes,
+                    file: Some(full_path.clone()),
+                });
+                None
+            })
+        } else {
+            load_json_body_file(&full_path, &ctx).map(Some)
+        };
+        match loaded {
+            Ok(value) => (value, None),
             Err(e) => {
                 body_error = Some(e);
                 (None, None)
@@ -2723,6 +2786,7 @@ pub(crate) fn prepare_request(
         url,
         headers,
         body,
+        verbatim,
         form,
         multipart,
         transport,
@@ -2732,34 +2796,50 @@ pub(crate) fn prepare_request(
     }
 }
 
-/// Read a JSON request body from an external file referenced by
-/// `request.body_file`. The path resolves relative to the test file's
-/// directory (`base_dir`, matching multipart file resolution), the content
-/// is parsed as JSON, then interpolated with [`interpolation::interpolate_json`]
-/// so it behaves identically to an inline `body`. Failures (missing/unreadable
-/// file, invalid JSON) become [`TarnError::Config`] so the runner reports a
+/// Whether the request's `Content-Type` (from the step or the file's
+/// defaults, templates resolved) makes a string `body` or a `body_file`
+/// go out as it is.
+fn verbatim_content_type(headers: &HashMap<String, String>, ctx: &Context) -> bool {
+    let content_type =
+        http::content_type_header(headers).map(|value| interpolation::interpolate(value, ctx));
+    http::sends_body_verbatim(content_type.as_deref())
+}
+
+/// Read the bytes of a `body_file` sent as it is. The path is already
+/// resolved against the test file's directory (like multipart files).
+/// A failure becomes [`TarnError::Config`] so the runner reports a
 /// parse-category step failure instead of aborting the run.
-fn load_body_file(
-    rel_path: &str,
-    base_dir: &Path,
-    ctx: &Context,
-) -> Result<serde_json::Value, TarnError> {
-    let full_path = base_dir.join(rel_path);
-    let raw = std::fs::read_to_string(&full_path).map_err(|e| {
+fn read_body_file(full_path: &Path) -> Result<Vec<u8>, TarnError> {
+    std::fs::read(full_path).map_err(|e| {
         TarnError::Config(format!(
             "Failed to read body_file '{}': {}",
             full_path.display(),
             e
         ))
-    })?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
-        TarnError::Config(format!(
-            "body_file '{}' is not valid JSON: {}",
-            full_path.display(),
-            e
-        ))
-    })?;
+    })
+}
+
+/// Read a JSON request body from a `body_file`. The content is parsed as
+/// JSON, then interpolated with [`interpolation::interpolate_json`] so it
+/// behaves identically to an inline `body`. Failures (missing/unreadable
+/// file, invalid JSON) become [`TarnError::Config`] so the runner reports a
+/// parse-category step failure instead of aborting the run.
+fn load_json_body_file(full_path: &Path, ctx: &Context) -> Result<serde_json::Value, TarnError> {
+    let raw = String::from_utf8(read_body_file(full_path)?)
+        .map_err(|_| not_json_body_file(full_path, "it is not UTF-8 text".to_string()))?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| not_json_body_file(full_path, e.to_string()))?;
     Ok(interpolation::interpolate_json(&parsed, ctx))
+}
+
+fn not_json_body_file(full_path: &Path, reason: String) -> TarnError {
+    TarnError::Config(format!(
+        "body_file '{}' is not valid JSON: {}. Without a Content-Type header, or with a JSON one, \
+         the file must hold JSON; to send it as it is, set its Content-Type \
+         (for example `application/octet-stream` or `application/xml`)",
+        full_path.display(),
+        reason
+    ))
 }
 
 fn execute_prepared_request(
@@ -2776,6 +2856,8 @@ fn execute_prepared_request(
         }
     } else if let Some(ref form) = request.form {
         http::RequestBody::Form(form)
+    } else if let Some(ref verbatim) = request.verbatim {
+        http::RequestBody::Raw(&verbatim.bytes)
     } else if let Some(ref body) = request.body {
         http::RequestBody::Json(body)
     } else {
@@ -5122,6 +5204,130 @@ steps:
         );
     }
 
+    /// Prepare the first step of `yaml` with `who = Jane`, `ct = text/csv`
+    /// in env and the capture `n = 5`, resolving files against `dir`.
+    fn prepare_first_step(yaml: &str, dir: &Path) -> PreparedRequest {
+        let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
+        prepare_request(
+            &tf.steps[0],
+            &HashMap::from([
+                ("who".to_string(), "Jane".to_string()),
+                ("ct".to_string(), "text/csv".to_string()),
+            ]),
+            &HashMap::from([("n".to_string(), serde_json::json!(5))]),
+            &HashSet::new(),
+            &tf,
+            None,
+            dir,
+        )
+    }
+
+    #[test]
+    fn a_string_body_under_a_text_type_is_its_interpolated_text() {
+        let request = prepare_first_step(
+            r#"
+name: text
+steps:
+  - name: send
+    request:
+      method: POST
+      url: "https://api.example.com/notes"
+      headers:
+        Content-Type: text/plain
+      body: "{{ capture.n }}"
+"#,
+            Path::new("."),
+        );
+        // The whole-string template stays text instead of becoming the number 5.
+        assert_eq!(request.body, Some(serde_json::json!("5")));
+        let verbatim = request.verbatim.expect("text body is sent as it is");
+        assert_eq!(verbatim.bytes, b"5");
+        assert_eq!(verbatim.file, None);
+    }
+
+    #[test]
+    fn the_content_type_may_come_from_defaults_or_a_template() {
+        for headers in [
+            "defaults:\n  headers:\n    Content-Type: application/xml\n",
+            "defaults:\n  headers:\n    Content-Type: \"{{ env.ct }}\"\n",
+        ] {
+            let yaml = format!(
+                "name: d\n{headers}steps:\n  - name: s\n    request:\n      method: POST\n      url: http://x/\n      body: \"<a>{{{{ env.who }}}}</a>\"\n"
+            );
+            let request = prepare_first_step(&yaml, Path::new("."));
+            assert_eq!(
+                request.verbatim.map(|v| v.bytes),
+                Some(b"<a>Jane</a>".to_vec()),
+                "{headers}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_body_under_a_json_type_or_none_and_a_non_string_body_stay_json() {
+        for (headers, body) in [
+            ("", "\"hello\""),
+            (
+                "      headers:\n        Content-Type: application/problem+json\n",
+                "\"hello\"",
+            ),
+            (
+                "      headers:\n        Content-Type: text/plain\n",
+                "{ a: 1 }",
+            ),
+        ] {
+            let yaml = format!(
+                "name: j\nsteps:\n  - name: s\n    request:\n      method: POST\n      url: http://x/\n{headers}      body: {body}\n"
+            );
+            let request = prepare_first_step(&yaml, Path::new("."));
+            assert!(request.verbatim.is_none(), "{headers}{body}");
+            assert!(request.body.is_some());
+        }
+    }
+
+    #[test]
+    fn a_body_file_under_a_non_json_type_is_read_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = b"\x00\xff{{ capture.n }}";
+        std::fs::write(dir.path().join("blob.bin"), bytes).unwrap();
+        let request = prepare_first_step(
+            r#"
+name: file
+steps:
+  - name: upload
+    request:
+      method: PUT
+      url: "https://api.example.com/blob"
+      headers:
+        Content-Type: application/octet-stream
+      body_file: blob.bin
+"#,
+            dir.path(),
+        );
+        assert!(request.body_error.is_none());
+        assert_eq!(request.body, None);
+        assert!(unresolved_request_refs(&request).is_empty());
+        let verbatim = request.verbatim.expect("file is sent as it is");
+        // Never interpolated: the template text is part of the bytes.
+        assert_eq!(verbatim.bytes, bytes);
+        assert_eq!(verbatim.file, Some(dir.path().join("blob.bin")));
+    }
+
+    #[test]
+    fn a_missing_verbatim_body_file_sets_body_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = prepare_first_step(
+            "name: f\nsteps:\n  - name: s\n    request:\n      method: PUT\n      url: http://x/\n      headers:\n        Content-Type: image/png\n      body_file: nope.png\n",
+            dir.path(),
+        );
+        assert!(request.verbatim.is_none());
+        let err = request.body_error.expect("missing file is an error");
+        assert!(
+            err.to_string().contains("Failed to read body_file"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn prepare_request_body_file_missing_sets_body_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -6085,6 +6291,57 @@ steps:
         assert!(out.contains("\"password\": \"***\""), "{out}");
         assert!(!out.contains("s3cret"), "{out}");
         assert!(out.contains("(set at run time: capture.name)\n"), "{out}");
+    }
+
+    #[test]
+    fn render_dry_run_request_shows_text_and_file_bodies_as_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.bin"), [1u8, 2, 3]).unwrap();
+        let tf: crate::model::TestFile = serde_yaml::from_str(
+            r#"
+name: dry
+steps:
+  - name: xml
+    request:
+      method: POST
+      url: "http://api/x"
+      headers: { Content-Type: application/xml }
+      body: "<a>\n  <b/>\n</a>"
+  - name: file
+    request:
+      method: PUT
+      url: "http://api/x"
+      headers: { Content-Type: application/octet-stream }
+      body_file: a.bin
+"#,
+        )
+        .unwrap();
+        let render = |index: usize| {
+            let step = &tf.steps[index];
+            let request = prepare_request(
+                step,
+                &HashMap::new(),
+                &HashMap::new(),
+                &HashSet::new(),
+                &tf,
+                None,
+                dir.path(),
+            );
+            let info = build_request_info(step, &request, dir.path());
+            render_dry_run_request(step, &request, &info, &RedactionConfig::default(), &[], &[])
+        };
+        let xml = render(0);
+        assert!(
+            xml.contains("    body:\n      <a>\n        <b/>\n      </a>\n"),
+            "{xml}"
+        );
+        let file = render(1);
+        let expected = format!(
+            "    body_file: {} (3 bytes, sent as is)\n",
+            dir.path().join("a.bin").display()
+        );
+        assert!(file.contains(&expected), "{file}");
+        assert!(!file.contains("body:"), "{file}");
     }
 
     fn dry_run_test_file() -> crate::model::TestFile {

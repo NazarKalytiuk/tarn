@@ -175,6 +175,7 @@
             </div>
 
             <p><strong>JSON body from a file</strong> (<code class="ic">body_file</code>): keep larger or shared payloads in their own <code class="ic">.json</code> file. The path resolves relative to the test file, the content is parsed as JSON, and it is interpolated just like an inline <code class="ic">body</code>. Mutually exclusive with <code class="ic">body</code>.</p>
+            <p><strong>Text and binary bodies:</strong> under a non-JSON <code class="ic">Content-Type</code> header (<code class="ic">application/xml</code>, <code class="ic">text/plain</code>, <code class="ic">image/png</code>, &hellip;) a string <code class="ic">body</code> is sent as its text, templates resolved, and a <code class="ic">body_file</code> as its bytes, never interpolated. Without a Content-Type, or with a JSON one, both are JSON.</p>
             <div class="code-block">
               <div class="code-block__header">
                 <span class="code-block__dot code-block__dot--red"></span>
