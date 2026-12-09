@@ -14,10 +14,9 @@
 //     alongside `redhat.vscode-yaml` (its only extension dependency).
 //
 // Caveats:
-//   - `cargo install tarn-cli` is slow the first time (compiles from source).
-//     If you publish prebuilt binaries, replace the `postCreateCommand` with a
-//     `curl … | sh` one-liner that downloads the release asset for
-//     `linux-x86_64` or `linux-aarch64` into `/usr/local/bin/tarn`.
+//   - `cargo install tarn` is slow the first time (compiles from source).
+//     For a prebuilt release instead, use
+//     `curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | TARN_INSTALL_DIR=/usr/local/cargo/bin sh`.
 //   - If your project pins a specific Tarn version, pass `--version X.Y.Z` to
 //     `cargo install` so rebuilds of the container stay deterministic.
 {
@@ -35,7 +34,7 @@
   // Install Tarn once, after the container is built. Runs as the `vscode`
   // user so `cargo install` writes into `/usr/local/cargo/bin` which is
   // already on PATH.
-  "postCreateCommand": "cargo install tarn-cli --locked",
+  "postCreateCommand": "cargo install tarn --locked",
 
   "customizations": {
     "vscode": {
