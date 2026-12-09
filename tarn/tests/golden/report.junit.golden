@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<testsuites tests="4" failures="1" time="0.321">
-  <testsuite name="Reporter Golden" tests="4" failures="1" time="0.321">
+<testsuites tests="4" failures="1" skipped="0" time="0.321">
+  <testsuite name="Reporter Golden" tests="4" failures="1" skipped="0" time="0.321">
     <testcase classname="setup" name="Authenticate" time="0.012" />
     <testcase classname="smoke" name="Create item" time="0.034" />
     <testcase classname="smoke" name="Fetch item" time="0.056">

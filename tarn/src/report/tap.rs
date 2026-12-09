@@ -1,5 +1,5 @@
 use crate::assert::types::RunResult;
-use crate::report::redaction::sanitize_assertion;
+use crate::report::redaction::{sanitize_assertion, sanitize_string};
 
 /// Render test results in TAP (Test Anything Protocol) v13 format.
 pub fn render(result: &RunResult) -> String {
@@ -46,7 +46,18 @@ fn render_step(
     step: &crate::assert::types::StepResult,
     file: &crate::assert::types::FileResult,
 ) {
-    if step.passed {
+    if let Some(reason) = step.skip_reason() {
+        // TAP's SKIP directive belongs on an `ok` line; harnesses count
+        // it as skipped, not passed or failed.
+        let reason = sanitize_string(reason, &file.redaction.replacement, &file.redacted_values);
+        output.push_str(&format!(
+            "ok {} - {} > {} # SKIP {}\n",
+            num,
+            group,
+            step.name,
+            reason.replace('\n', " ")
+        ));
+    } else if step.passed {
         output.push_str(&format!(
             "ok {} - {} > {} ({}ms)\n",
             num, group, step.name, step.duration_ms
@@ -285,5 +296,73 @@ mod tests {
         let output = render(&result);
         assert!(!output.contains("secret-token"));
         assert!(output.contains("[hidden]"));
+    }
+
+    /// One failing step, then a cascade skip, an `if:` skip and a
+    /// `command:` step skipped by policy.
+    fn with_skips() -> RunResult {
+        let mut result = make_result(false);
+        result.file_results[0].redacted_values = vec!["tok-123".into()];
+        let steps = &mut result.file_results[0].test_results[0].step_results;
+        steps.push(StepResult {
+            name: "Use token".into(),
+            passed: false,
+            assertion_results: vec![AssertionResult::fail(
+                "capture",
+                "token",
+                "missing",
+                "Skipped: capture `token` (tok-123) failed earlier",
+            )],
+            error_category: Some(FailureCategory::SkippedDueToFailedCapture),
+            ..Default::default()
+        });
+        steps.push(StepResult {
+            name: "Only on staging".into(),
+            passed: true,
+            assertion_results: vec![AssertionResult::pass(
+                "condition",
+                "skip",
+                "if: env.stage is falsy",
+            )],
+            error_category: Some(FailureCategory::SkippedByCondition),
+            ..Default::default()
+        });
+        steps.push(StepResult {
+            name: "Seed db".into(),
+            passed: true,
+            assertion_results: vec![AssertionResult::pass(
+                "command",
+                "allow_exec",
+                "skipped: needs --allow-exec",
+            )],
+            error_category: Some(FailureCategory::SkippedByPolicy),
+            ..Default::default()
+        });
+        result
+    }
+
+    #[test]
+    fn tap_marks_skipped_steps_with_the_skip_directive() {
+        let output = render(&with_skips());
+        assert!(
+            output.contains("not ok 1 - my_test > Check status"),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "ok 2 - my_test > Use token # SKIP Skipped: capture `token` (***) failed earlier\n"
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains("ok 3 - my_test > Only on staging # SKIP if: env.stage is falsy\n"),
+            "{output}"
+        );
+        assert!(
+            output.contains("ok 4 - my_test > Seed db # SKIP skipped: needs --allow-exec\n"),
+            "{output}"
+        );
+        assert_eq!(output.matches("not ok").count(), 1, "{output}");
+        assert!(!output.contains("tok-123"), "{output}");
     }
 }

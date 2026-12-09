@@ -62,6 +62,7 @@
 - Reports no longer name files `/repo/./tests/x.tarn.yaml` when tarn runs without a path.
 - A run ends with two lines on stderr (`run id:` and `run artifacts:`) instead of four: the archive's `report.json` and the `.tarn/last-run.json` copy are no longer announced on their own (twice as "json report saved"). A path you pass with `--report-json` or `--format json=PATH` is still announced.
 - Human output shows the first 300 characters of a failed step's response body (redacted), so the server's error message is visible without `--format llm` or `-v`. A flat `steps:` file no longer prints its name twice.
+- JUnit and TAP report skipped steps as skipped: `<skipped message="…"/>` with a `skipped` count on `<testsuites>` / `<testsuite>`, and `ok N - … # SKIP reason`. This covers `if:` / `unless:` skips, `command:` steps without `--allow-exec`, and steps skipped after an earlier failure in their test, which were counted as more failures.
 - **`tarn run -h` fits on a screen.** Flags are grouped (Selection, Environment, Output, Execution, Transport and TLS, Artifacts) and `-h` shows one short line per flag; `--help` keeps the details. Internal ticket numbers are gone from the help and from the MCP tool descriptions.
 
 ## 0.14.1 — Resolve templates in `multipart` fields (NAZ-470)

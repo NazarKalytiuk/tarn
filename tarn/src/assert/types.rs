@@ -260,6 +260,29 @@ impl StepResult {
         }
     }
 
+    /// Why the step was not run, if it was skipped: its `if:` /
+    /// `unless:` chose to, it is a `command:` step without
+    /// `--allow-exec`, or an earlier failure in its test (a failed
+    /// capture, `fail_fast_within_test`) made it moot.
+    pub fn skip_reason(&self) -> Option<&str> {
+        match self.error_category? {
+            FailureCategory::SkippedByCondition | FailureCategory::SkippedByPolicy => Some(
+                self.assertion_results
+                    .first()
+                    .map_or("skipped", |a| a.actual.as_str()),
+            ),
+            FailureCategory::SkippedDueToFailedCapture | FailureCategory::SkippedDueToFailFast => {
+                Some(
+                    self.assertion_results
+                        .iter()
+                        .find(|a| !a.passed)
+                        .map_or("skipped", |a| a.message.as_str()),
+                )
+            }
+            _ => None,
+        }
+    }
+
     pub fn total_assertions(&self) -> usize {
         self.assertion_results.len()
     }
@@ -431,6 +454,14 @@ impl FileResult {
 
     pub fn failed_steps(&self) -> usize {
         self.total_steps() - self.passed_steps()
+    }
+
+    /// Every step in run order: setup, each test's steps, teardown.
+    pub fn all_steps(&self) -> impl Iterator<Item = &StepResult> {
+        self.setup_results
+            .iter()
+            .chain(self.test_results.iter().flat_map(|t| &t.step_results))
+            .chain(&self.teardown_results)
     }
 }
 

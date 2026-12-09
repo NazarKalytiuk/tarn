@@ -1,5 +1,20 @@
 use crate::assert::types::{FileResult, RunResult, StepResult};
-use crate::report::redaction::sanitize_assertion;
+use crate::report::redaction::{sanitize_assertion, sanitize_string};
+
+/// Steps that failed, and steps that were skipped (see
+/// [`StepResult::skip_reason`]): a step after a failed capture is
+/// skipped, not a second failure.
+fn counts<'a>(steps: impl Iterator<Item = &'a StepResult>) -> (usize, usize) {
+    steps.fold((0, 0), |(failures, skipped), step| {
+        if step.skip_reason().is_some() {
+            (failures, skipped + 1)
+        } else if step.passed {
+            (failures, skipped)
+        } else {
+            (failures + 1, skipped)
+        }
+    })
+}
 
 /// Render test results as JUnit XML.
 pub fn render(result: &RunResult) -> String {
@@ -7,12 +22,12 @@ pub fn render(result: &RunResult) -> String {
     xml.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
 
     let total = result.total_steps();
-    let failures = result.failed_steps();
+    let (failures, skipped) = counts(result.file_results.iter().flat_map(FileResult::all_steps));
     let time_secs = result.duration_ms as f64 / 1000.0;
 
     xml.push_str(&format!(
-        "<testsuites tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
-        total, failures, time_secs
+        "<testsuites tests=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{:.3}\">\n",
+        total, failures, skipped, time_secs
     ));
 
     for file in &result.file_results {
@@ -25,14 +40,15 @@ pub fn render(result: &RunResult) -> String {
 
 fn render_file(xml: &mut String, file: &FileResult) {
     let total = file.total_steps();
-    let failures = file.failed_steps();
+    let (failures, skipped) = counts(file.all_steps());
     let time_secs = file.duration_ms as f64 / 1000.0;
 
     xml.push_str(&format!(
-        "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" time=\"{:.3}\">\n",
+        "  <testsuite name=\"{}\" tests=\"{}\" failures=\"{}\" skipped=\"{}\" time=\"{:.3}\">\n",
         escape_xml(&file.name),
         total,
         failures,
+        skipped,
         time_secs
     ));
 
@@ -59,7 +75,16 @@ fn render_file(xml: &mut String, file: &FileResult) {
 fn render_test_case(xml: &mut String, classname: &str, step: &StepResult, file: &FileResult) {
     let time_secs = step.duration_ms as f64 / 1000.0;
 
-    if step.passed {
+    if let Some(reason) = step.skip_reason() {
+        let reason = sanitize_string(reason, &file.redaction.replacement, &file.redacted_values);
+        xml.push_str(&format!(
+            "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\">\n      <skipped message=\"{}\" />\n    </testcase>\n",
+            escape_xml(classname),
+            escape_xml(&step.name),
+            time_secs,
+            escape_xml(&reason)
+        ));
+    } else if step.passed {
         xml.push_str(&format!(
             "    <testcase classname=\"{}\" name=\"{}\" time=\"{:.3}\" />\n",
             escape_xml(classname),
@@ -311,5 +336,83 @@ mod tests {
         let output = render(&result);
         assert!(!output.contains("secret-token"));
         assert!(output.contains("[hidden]"));
+    }
+
+    /// One failing step, then a cascade skip, an `if:` skip and a
+    /// `command:` step skipped by policy.
+    fn with_skips() -> RunResult {
+        let mut result = make_result(false);
+        result.file_results[0].redacted_values = vec!["tok-123".into()];
+        let steps = &mut result.file_results[0].test_results[0].step_results;
+        steps.push(StepResult {
+            name: "Use token".into(),
+            passed: false,
+            assertion_results: vec![AssertionResult::fail(
+                "capture",
+                "token",
+                "missing",
+                "Skipped: capture `token` (tok-123) failed earlier",
+            )],
+            error_category: Some(FailureCategory::SkippedDueToFailedCapture),
+            ..Default::default()
+        });
+        steps.push(StepResult {
+            name: "Only on staging".into(),
+            passed: true,
+            assertion_results: vec![AssertionResult::pass(
+                "condition",
+                "skip",
+                "if: env.stage is falsy",
+            )],
+            error_category: Some(FailureCategory::SkippedByCondition),
+            ..Default::default()
+        });
+        steps.push(StepResult {
+            name: "Seed db".into(),
+            passed: true,
+            assertion_results: vec![AssertionResult::pass(
+                "command",
+                "allow_exec",
+                "skipped: needs --allow-exec",
+            )],
+            error_category: Some(FailureCategory::SkippedByPolicy),
+            ..Default::default()
+        });
+        result
+    }
+
+    #[test]
+    fn junit_reports_skipped_steps_as_skipped_not_failed() {
+        let output = render(&with_skips());
+        assert!(
+            output.contains("<testsuites tests=\"4\" failures=\"1\" skipped=\"3\""),
+            "{output}"
+        );
+        assert!(
+            output.contains(
+                "<testsuite name=\"Test Suite\" tests=\"4\" failures=\"1\" skipped=\"3\""
+            ),
+            "{output}"
+        );
+        assert_eq!(output.matches("<failure ").count(), 1, "{output}");
+        assert!(output.contains(
+            "name=\"Use token\" time=\"0.000\">\n      <skipped message=\"Skipped: capture `token` (***) failed earlier\" />"
+        ), "{output}");
+        assert!(
+            output.contains("<skipped message=\"if: env.stage is falsy\" />"),
+            "{output}"
+        );
+        assert!(
+            output.contains("<skipped message=\"skipped: needs --allow-exec\" />"),
+            "{output}"
+        );
+        assert!(!output.contains("tok-123"), "{output}");
+    }
+
+    #[test]
+    fn junit_counts_no_skips_when_there_are_none() {
+        let output = render(&make_result(false));
+        assert!(output.contains("failures=\"1\" skipped=\"0\""), "{output}");
+        assert!(!output.contains("<skipped"), "{output}");
     }
 }
