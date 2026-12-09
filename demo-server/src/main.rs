@@ -634,9 +634,13 @@ pub fn create_app() -> Router {
 async fn main() {
     let port = std::env::var("PORT").unwrap_or_else(|_| "3000".into());
     let addr = format!("0.0.0.0:{}", port);
-    println!("Demo server listening on {}", addr);
-
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
+    // The bound address, not the requested one: with PORT=0 the OS picks
+    // the port, and whoever started the server reads it from this line.
+    println!(
+        "Demo server listening on {}",
+        listener.local_addr().unwrap()
+    );
     axum::serve(listener, create_app()).await.unwrap();
 }
 

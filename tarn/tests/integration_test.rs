@@ -6,10 +6,10 @@ use pretty_assertions::assert_eq;
 use serde_json::json;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::process::{Child, Command as StdCommand};
+use std::process::{Child, ChildStdout, Command as StdCommand, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -21,32 +21,25 @@ use tarn::assert::types::{
 use tarn::model::RedactionConfig;
 use tempfile::TempDir;
 
-/// Find a free port on localhost.
-///
-/// Racy: the returned port is not held open, so a parallel test (or the
-/// kernel's ephemeral pool) may grab it before the caller rebinds. Only use
-/// this when the caller hands the port to a subprocess or external server that
-/// cannot accept a pre-bound `TcpListener`. In-process listeners should use
-/// `bind_ephemeral_listener` instead.
-fn free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 /// Bind a localhost listener on an OS-chosen port without a drop gap.
 ///
-/// Returns the bound listener and its port. Use this whenever the caller will
-/// drive the listener in-process — it closes the TOCTOU race `free_port` has
-/// against parallel tests and ephemeral outbound sockets.
+/// Returns the bound listener and its port. A port found free and released
+/// before the server binds it can be taken in between by a parallel test or
+/// an outbound socket, so in-process servers bind through this instead.
 fn bind_ephemeral_listener() -> (TcpListener, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     (listener, port)
 }
 
-/// Start the demo server on a given port and return the child process.
-/// Waits until the server is ready to handle HTTP requests (not just TCP).
-fn start_demo_server(port: u16) -> Child {
+/// Start the demo server on a port the OS picks.
+///
+/// The server binds port 0 itself and prints the address it bound, so no
+/// other process can take the port between choosing and binding it. Returns
+/// the child, its stdout (kept open, since the server writes to it) and the
+/// port. The socket is listening once the address is printed, so requests
+/// sent from then on wait in its backlog until the server accepts them.
+fn start_demo_server() -> (Child, BufReader<ChildStdout>, u16) {
     static BUILD_DEMO_SERVER: OnceLock<()> = OnceLock::new();
     BUILD_DEMO_SERVER.get_or_init(|| {
         let status = StdCommand::new("cargo")
@@ -64,41 +57,44 @@ fn start_demo_server(port: u16) -> Child {
         .join(format!("demo-server{}", std::env::consts::EXE_SUFFIX));
 
     let mut child = StdCommand::new(&demo_bin)
-        .env("PORT", port.to_string())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .env("PORT", "0")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .expect("Failed to start demo-server");
 
-    // Wait for server to be fully ready by hitting /health
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(200))
-        .build()
-        .unwrap();
-    let health_url = format!("http://127.0.0.1:{}/health", port);
-    for _ in 0..50 {
-        if let Ok(resp) = client.get(&health_url).send() {
-            if resp.status().is_success() {
-                return child;
-            }
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let mut banner = String::new();
+    let read = stdout.read_line(&mut banner);
+    let port = banner
+        .trim()
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse::<u16>().ok());
+    match (read, port) {
+        (Ok(_), Some(port)) => (child, stdout, port),
+        (read, _) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("demo-server did not report its address: {read:?}, {banner:?}");
         }
-        std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    panic!("Demo server failed to start on port {}", port);
 }
 
 struct DemoServer {
     child: Child,
+    _stdout: BufReader<ChildStdout>,
     port: u16,
 }
 
 impl DemoServer {
     fn start() -> Self {
-        let port = free_port();
-        let child = start_demo_server(port);
-        Self { child, port }
+        let (child, stdout, port) = start_demo_server();
+        Self {
+            child,
+            _stdout: stdout,
+            port,
+        }
     }
 
     fn base_url(&self) -> String {
@@ -137,7 +133,7 @@ impl SelfSignedHttpsServer {
         fs::write(&cert_path, cert.cert.pem()).unwrap();
         fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
 
-        let port = free_port();
+        let (listener, port) = bind_ephemeral_listener();
         let handle = axum_server::Handle::new();
         let handle_clone = handle.clone();
         let cert_path_for_thread = cert_path.clone();
@@ -152,7 +148,7 @@ impl SelfSignedHttpsServer {
                 let app = Router::new()
                     .route("/health", get(|| async { Json(json!({ "status": "ok" })) }));
 
-                axum_server::bind_rustls(([127, 0, 0, 1], port).into(), config)
+                axum_server::from_tcp_rustls(listener, config)
                     .handle(handle_clone)
                     .serve(app.into_make_service())
                     .await
