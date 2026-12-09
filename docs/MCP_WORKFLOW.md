@@ -60,7 +60,7 @@ When `cwd` is not set, a missing `tarn.config.yaml` is still tolerated (the serv
 2. Call `tarn_validate` after generating or editing `.tarn.yaml`.
 3. Call `tarn_run` and inspect the structured report.
 4. Branch first on `failure_category` and `error_code`.
-5. Use `tarn_fix_plan` when you want prioritized next actions from the latest report.
+5. Use `tarn_fix_plan` (`run_id: "last"`, or the `report` `tarn_run` returned) when you want prioritized next actions from the latest run.
 6. Edit the test or the application code.
 7. Rerun until `summary.status` is `PASSED`.
 

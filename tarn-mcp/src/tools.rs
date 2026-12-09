@@ -1125,8 +1125,16 @@ pub fn tarn_inspect(params: &Value) -> Result<Value, ToolError> {
 
 /// Backing handler for the MCP `tarn_fix_plan` tool.
 pub fn tarn_fix_plan(params: &Value) -> Result<Value, ToolError> {
-    let report = if let Some(report) = params.get("report") {
-        report.clone()
+    let report = if let Some(run_id) = params.get("run_id").and_then(Value::as_str) {
+        run_report(params, run_id)?
+    } else if let Some(report) = params.get("report") {
+        // Any `tarn_run` report: the full one carries `files`; the agent,
+        // summary and failures reports name their run, whose full report
+        // is on disk.
+        match report.get("run_id").and_then(Value::as_str) {
+            Some(run_id) if report.get("files").is_none() => run_report(params, run_id)?,
+            _ => report.clone(),
+        }
     } else {
         // Reuse `tarn_run` so cwd/env/vars resolve through the same
         // path — the full verbose report is what the fix planner
@@ -1149,7 +1157,8 @@ pub fn tarn_fix_plan(params: &Value) -> Result<Value, ToolError> {
     {
         return Err(ToolError::new(
             ERR_INVALID_REPORT,
-            "Invalid Tarn report: missing `files` array",
+            "Invalid Tarn report: missing `files` array. Pass a report from `tarn_run`, \
+             or `run_id` (e.g. \"last\") to plan from a run on disk.",
         ));
     }
 
@@ -1176,6 +1185,16 @@ pub fn tarn_fix_plan(params: &Value) -> Result<Value, ToolError> {
         "next_action": next_action,
         "items": items_json,
     }))
+}
+
+/// The full report (`report.json`) of run `run_id` (or an alias such as
+/// `last`) in the workspace `params` names.
+fn run_report(params: &Value, run_id: &str) -> Result<Value, ToolError> {
+    let workspace_root = resolve_workspace_root(params)?;
+    let run_id = resolve_run_id_param(&workspace_root, &json!({ "run_id": run_id }))?;
+    read_json_artifact(
+        &report::run_dir::run_directory(&workspace_root, &run_id).join("report.json"),
+    )
 }
 
 // Collect a `Vec<String>` from an optional JSON array-of-strings field.

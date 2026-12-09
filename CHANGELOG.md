@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- MCP `tarn_fix_plan` rejected the report `tarn_run` returns by default (`report_mode: agent`, which has no `files`). It now plans from that report's run on disk, and takes `run_id` (`"last"`, `"prev"` or an id) to plan from any run without re-running it.
 - `tarn scaffold --from-openapi` wrote path parameters as `{{ test.id }}`, which nothing resolves, so the file could not run although its TODO said to pass `--var id=...`. They are now `{{ env.id }}`.
 - A step's captures were taken in a random order, so with two failing captures the one reported could change between runs. They are now taken in the order written.
 - `tarn run -v` printed each request's URL unmasked; it now masks secret values (redacted env vars and captures, API keys) as reports do.

@@ -167,9 +167,9 @@
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
               <pre><span class="prompt">#</span> Get structured remediation
-tarn_fix_plan(report: failedReport)</pre>
+tarn_fix_plan(run_id: "last")</pre>
             </div>
-            <p>Returns prioritized next actions per failed step.</p>
+            <p>Returns prioritized next actions per failed step, for a run on disk (<code class="ic">run_id</code>) or the <code class="ic">report</code> a <code class="ic">tarn_run</code> returned.</p>
 
             <h3>JSON output modes</h3>
             <p>Verbose mode (default): full assertion details, all passes and failures</p>

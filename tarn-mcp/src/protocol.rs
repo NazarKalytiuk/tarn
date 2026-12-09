@@ -275,13 +275,17 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "tarn_fix_plan",
-                "description": "Analyze a Tarn JSON report and return a prioritized fix plan with next actions, evidence, and remediation hints. Accepts either a `report` object from `tarn_run` or the same inputs as `tarn_run` to execute first.",
+                "description": "Analyze a Tarn JSON report and return a prioritized fix plan with next actions, evidence, and remediation hints. Plans from `run_id` (a run on disk, e.g. \"last\"), from a `report` returned by `tarn_run` (any `report_mode`), or, with neither, runs the tests first with the same inputs as `tarn_run`.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
+                        "run_id": {
+                            "type": "string",
+                            "description": "Plan from this run's report on disk: a run id or an alias (`last`, `prev`). Wins over `report`."
+                        },
                         "report": {
                             "type": "object",
-                            "description": "Structured JSON report from tarn_run"
+                            "description": "The `report` of a tarn_run response, in any report_mode; one without `files` is read from its run on disk"
                         },
                         "path": {
                             "type": "string",
