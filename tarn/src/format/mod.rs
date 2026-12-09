@@ -268,6 +268,26 @@ mod tests {
     }
 
     #[test]
+    fn format_document_keeps_crlf_line_endings() {
+        let crlf = CANONICAL.replace('\n', "\r\n");
+        assert_eq!(format_document(&crlf).unwrap(), crlf);
+
+        // The first line break decides; the output is all CRLF.
+        let mixed = "name: Canonical\r\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: http://localhost:3000/ping\n    assert:\n      status: 200\n";
+        assert_eq!(format_document(mixed).unwrap(), crlf);
+
+        // A literal block keeps its lines, written with CRLF.
+        let block = "name: Block\r\n\r\nsteps:\r\n  - name: ping\r\n    request:\r\n      method: POST\r\n      url: http://localhost:3000/ping\r\n      body: |\r\n        line one\r\n        line two\r\n";
+        let formatted = format_document(block).unwrap();
+        assert_eq!(formatted, block);
+        let reparsed: serde_yaml::Value = serde_yaml::from_str(&formatted).unwrap();
+        assert_eq!(
+            reparsed["steps"][0]["request"]["body"],
+            serde_yaml::Value::from("line one\nline two\n")
+        );
+    }
+
+    #[test]
     fn format_document_normalizes_field_order_and_whitespace() {
         // `request` appears before `name`, `assert` operators out of
         // canonical order — the formatter must rewrite all of that.
