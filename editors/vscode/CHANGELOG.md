@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `tarn.experimentalLspClient: true` failed in the installed extension with "Cannot find package 'vscode-languageclient'": the bundle left the language client out for `node_modules` to provide, but the VSIX ships none. It is now bundled, and the build fails if the bundle imports anything but `vscode` and Node built-ins. Development runs and the integration tests load the extension from the source folder, where `node_modules` exists, so neither noticed.
 - Requires VS Code 1.91 or later (was 1.90): `vscode-languageclient` 12 needs it.
 - Dependencies: `vscode-languageclient` 9 → 12, `mocha` 12, `vitest` 4, `ovsx` 1.
 
