@@ -129,6 +129,11 @@ pub struct TarnConfig {
     /// the RNG portion.
     #[serde(default)]
     pub faker: Option<FakerConfig>,
+
+    /// How many runs to keep under `.tarn/runs/`; older ones are
+    /// deleted after each run. 0 keeps every run.
+    #[serde(default = "default_runs_retention")]
+    pub runs_retention: usize,
 }
 
 /// Faker configuration from `tarn.config.yaml`.
@@ -152,6 +157,10 @@ fn default_timeout() -> u64 {
     10000
 }
 
+fn default_runs_retention() -> usize {
+    crate::report::run_dir::DEFAULT_RUNS_RETENTION
+}
+
 impl Default for TarnConfig {
     fn default() -> Self {
         Self {
@@ -173,6 +182,7 @@ impl Default for TarnConfig {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: default_runs_retention(),
         }
     }
 }
@@ -417,6 +427,7 @@ mod tests {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: 20,
         };
 
         let transport = config.http_transport();
@@ -452,6 +463,7 @@ mod tests {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: 20,
         }
         .normalized();
 

@@ -1658,6 +1658,7 @@ timeout: 10000
 retries: 0
 parallel: false
 parallel_opt_in: false  # set to `true` once tests have been audited for cross-file state sharing; silences the --parallel warning
+runs_retention: 20      # runs kept under .tarn/runs/ (0 keeps all)
 defaults:
   connect_timeout: 1000
   follow_redirects: true
@@ -1678,6 +1679,7 @@ Behavior:
 - `environments` makes named `--env` profiles first-class and powers `tarn env`
 - `parallel: true` makes parallel file execution the default for `tarn run`
 - `parallel_opt_in: true` acknowledges the isolation tradeoff (see [Parallel Execution](#parallel-execution)) and silences the `--parallel` warning; pair it with `serial_only:` and `group:` markers on files that share mutable state
+- `runs_retention` caps the run archives under `.tarn/runs/` (default 20): after each run, from the CLI or MCP, the oldest beyond the cap are deleted. `0` keeps every run.
 
 ### File-level defaults
 

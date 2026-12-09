@@ -20,19 +20,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Build a stable run identifier from the run's start timestamp and a
-/// short random suffix. Format: `YYYYmmdd-HHMMSS-xxxxxx` where
-/// `xxxxxx` is 6 lowercase hex characters.
+/// short random suffix. Format: `YYYYmmdd-HHMMSS-ffffff-xxxxxx`:
+/// microseconds, then 6 lowercase hex characters.
 ///
 /// The timestamp prefix keeps directory listings chronologically
-/// sortable; the random suffix prevents collisions when two runs
-/// start inside the same second (e.g. watch mode firing repeatedly).
+/// sortable, down to the microsecond, so `last`, `prev` and retention
+/// pick the right runs even when several start in the same second
+/// (watch mode, scripts). The random suffix keeps two runs started in
+/// the same microsecond apart.
 pub fn generate_run_id(started_at: DateTime<Utc>) -> String {
     let mut rng = rand::rng();
     let mut bytes = [0u8; 3];
     rng.fill_bytes(&mut bytes);
     format!(
         "{}-{:02x}{:02x}{:02x}",
-        started_at.format("%Y%m%d-%H%M%S"),
+        started_at.format("%Y%m%d-%H%M%S-%6f"),
         bytes[0],
         bytes[1],
         bytes[2]
@@ -46,6 +48,10 @@ pub fn run_directory(workspace_root: &Path, run_id: &str) -> PathBuf {
 
 /// Create `<workspace_root>/.tarn/runs/<run_id>/` (and parents) and
 /// return its absolute path.
+/// Runs kept under `.tarn/runs/` when `tarn.config.yaml` does not set
+/// `runs_retention`.
+pub const DEFAULT_RUNS_RETENTION: usize = 20;
+
 pub fn ensure_run_directory(workspace_root: &Path, run_id: &str) -> io::Result<PathBuf> {
     let dir = run_directory(workspace_root, run_id);
     std::fs::create_dir_all(&dir)?;
@@ -91,7 +97,7 @@ pub fn resolve_run_id(workspace_root: &Path, alias: &str) -> io::Result<String> 
 
 /// Return the N-th most recent `run_id` under `.tarn/runs/` (0 = latest).
 /// Names are sorted lexicographically descending; since `run_id` carries
-/// a `YYYYmmdd-HHMMSS-xxxxxx` prefix, lexical order equals chronological
+/// a `YYYYmmdd-HHMMSS-ffffff` prefix, lexical order equals chronological
 /// order.
 fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<String> {
     let runs_dir = workspace_root.join(".tarn").join("runs");
@@ -101,12 +107,7 @@ fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<Strin
             format!("no run archives at {}", runs_dir.display()),
         ));
     }
-    let mut names: Vec<String> = std::fs::read_dir(&runs_dir)?
-        .filter_map(|entry| entry.ok())
-        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .collect();
-    names.sort();
+    let mut names = run_ids(workspace_root)?;
     names.reverse();
     names.into_iter().nth(offset).ok_or_else(|| {
         io::Error::new(
@@ -119,6 +120,38 @@ fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<Strin
             ),
         )
     })
+}
+
+/// Every run id under `.tarn/runs/`, oldest first (the timestamp
+/// prefix makes lexical order chronological). Empty when there is no
+/// archive yet.
+fn run_ids(workspace_root: &Path) -> io::Result<Vec<String>> {
+    let runs_dir = workspace_root.join(".tarn").join("runs");
+    if !runs_dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&runs_dir)?
+        .filter_map(|entry| entry.ok())
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Delete the oldest runs under `.tarn/runs/` so that at most `keep`
+/// remain; `keep == 0` keeps them all. Returns the deleted run ids.
+pub fn prune_runs(workspace_root: &Path, keep: usize) -> io::Result<Vec<String>> {
+    let ids = run_ids(workspace_root)?;
+    if keep == 0 || ids.len() <= keep {
+        return Ok(Vec::new());
+    }
+    let excess = ids.len() - keep;
+    let doomed: Vec<String> = ids.into_iter().take(excess).collect();
+    for id in &doomed {
+        std::fs::remove_dir_all(run_directory(workspace_root, id))?;
+    }
+    Ok(doomed)
 }
 
 /// Copy a freshly-written run artifact (e.g. `report.json`) to a
@@ -148,9 +181,20 @@ mod tests {
     fn generate_run_id_has_timestamp_and_suffix() {
         let started = Utc::now();
         let id = generate_run_id(started);
-        // Format: YYYYmmdd-HHMMSS-xxxxxx -> 8+1+6+1+6 = 22 chars
-        assert_eq!(id.len(), 22, "unexpected run_id format: {}", id);
-        assert!(id.starts_with(&started.format("%Y%m%d-%H%M%S").to_string()));
+        // Format: YYYYmmdd-HHMMSS-ffffff-xxxxxx -> 8+1+6+1+6+1+6 = 29 chars
+        assert_eq!(id.len(), 29, "unexpected run_id format: {}", id);
+        assert!(id.starts_with(&started.format("%Y%m%d-%H%M%S-%6f").to_string()));
+    }
+
+    #[test]
+    fn run_ids_sort_by_start_time_within_a_second() {
+        let second = Utc::now();
+        let mut ids: Vec<String> = (0..50)
+            .map(|ms| generate_run_id(second + chrono::Duration::milliseconds(ms)))
+            .collect();
+        let started_order = ids.clone();
+        ids.sort();
+        assert_eq!(ids, started_order);
     }
 
     #[test]
@@ -204,6 +248,37 @@ mod tests {
         assert_eq!(resolved, "20260102-000000-bbbbbb");
         assert_eq!(resolve_run_id(tmp.path(), "latest").unwrap(), resolved);
         assert_eq!(resolve_run_id(tmp.path(), "@latest").unwrap(), resolved);
+    }
+
+    #[test]
+    fn prune_runs_keeps_the_newest() {
+        let tmp = TempDir::new().unwrap();
+        let ids = [
+            "20260101-000000-aaaaaa",
+            "20260102-000000-bbbbbb",
+            "20260103-000000-cccccc",
+            "20260104-000000-dddddd",
+        ];
+        for id in ids {
+            ensure_run_directory(tmp.path(), id).unwrap();
+        }
+        // Stray files are not runs.
+        std::fs::write(tmp.path().join(".tarn/runs/notes.txt"), "x").unwrap();
+
+        let removed = prune_runs(tmp.path(), 2).unwrap();
+        assert_eq!(removed, ids[..2]);
+        assert_eq!(run_ids(tmp.path()).unwrap(), ids[2..]);
+        assert!(tmp.path().join(".tarn/runs/notes.txt").exists());
+
+        assert!(prune_runs(tmp.path(), 2).unwrap().is_empty());
+        assert!(prune_runs(tmp.path(), 0).unwrap().is_empty(), "0 keeps all");
+        assert_eq!(run_ids(tmp.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn prune_runs_without_an_archive_is_a_no_op() {
+        let tmp = TempDir::new().unwrap();
+        assert!(prune_runs(tmp.path(), 1).unwrap().is_empty());
     }
 
     #[test]

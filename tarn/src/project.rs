@@ -408,6 +408,7 @@ mod tests {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: 20,
         })
         .apply_defaults(&mut test_file);
 
@@ -476,6 +477,7 @@ mod tests {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: 20,
         })
         .apply_defaults(&mut test_file);
 
@@ -514,6 +516,7 @@ mod tests {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: 20,
         };
 
         let transport = project(config).http_transport(&HttpTransportConfig {
@@ -555,6 +558,7 @@ mod tests {
             parallel_opt_in: None,
             allow_exec: false,
             faker: None,
+            runs_retention: 20,
         };
 
         let transport = project(config).http_transport(&HttpTransportConfig::default());

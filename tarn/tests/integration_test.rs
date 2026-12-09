@@ -9817,3 +9817,36 @@ fn inspect_takes_run_like_the_other_commands_and_finds_files_by_path() {
     let both = inspect(&["inspect", "--run", "last", "a", "b"]);
     assert_eq!(both.status.code(), Some(2));
 }
+
+#[test]
+fn old_runs_are_pruned_to_runs_retention() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("tarn.config.yaml"), "runs_retention: 2\n").unwrap();
+    write_test_file(&dir, "health.tarn.yaml", &health_file(&server.base_url()));
+
+    let mut run_ids = Vec::new();
+    for _ in 0..3 {
+        let out = tarn()
+            .args(["run", "--format", "json"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        run_ids.push(run_id_from_stderr(&String::from_utf8_lossy(&out.stderr)));
+    }
+
+    let mut kept: Vec<String> = std::fs::read_dir(dir.path().join(".tarn/runs"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(kept, run_ids[1..], "the oldest run goes");
+    // The aliases still resolve over what is left.
+    let prev = tarn()
+        .args(["inspect", "prev", "--format", "json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(prev.status.code(), Some(0));
+}

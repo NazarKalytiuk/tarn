@@ -324,7 +324,7 @@ pub fn tools_list() -> Value {
                         },
                         "run_id": {
                             "type": "string",
-                            "description": "Run identifier or alias (`last`, `prev`, `@latest`, or a literal `YYYYmmdd-HHMMSS-xxxxxx` id). Defaults to `last`."
+                            "description": "Run identifier or alias (`last`, `prev`, `@latest`, or a literal run id such as `20260101-120000-000000-a1b2c3`). Defaults to `last`."
                         }
                     }
                 }
