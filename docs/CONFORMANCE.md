@@ -10,9 +10,11 @@ Goals:
 
 ## What it covers
 
-- parsing of canonical examples under `examples/`
-- formatting round-trip for representative fixtures
-- init/demo-server authored flows that represent the supported DSL surface
+Every `.tarn.yaml` under `examples/` and every `tarn init` template in `tarn/init-scaffolds/`, each in one of three modes:
+
+- `canonical`: the file parses, and `tarn fmt` leaves it byte-for-byte unchanged
+- `parse`: the file parses (files with comments, which `tarn fmt` does not rewrite)
+- `format`: formatting the file produces YAML that parses again
 
 ## How to run it
 

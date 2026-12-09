@@ -11986,3 +11986,244 @@ steps:
     // The same secret under another capture name is masked too.
     assert_eq!(captures["kept"], "[hidden]", "{captures}");
 }
+
+fn repo_root() -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+/// Every step of a JSON report as (file, step name, status, failure
+/// category), setup and teardown included.
+fn report_steps(report: &serde_json::Value) -> Vec<(String, String, String, Option<String>)> {
+    let mut steps = Vec::new();
+    for file in report["files"].as_array().unwrap() {
+        let file_name = std::path::Path::new(file["file"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let mut groups: Vec<&serde_json::Value> = vec![&file["setup"], &file["teardown"]];
+        for test in file["tests"].as_array().unwrap() {
+            groups.push(&test["steps"]);
+            groups.push(&test["teardown"]);
+        }
+        for step in groups.into_iter().filter_map(|g| g.as_array()).flatten() {
+            steps.push((
+                file_name.clone(),
+                step["name"].as_str().unwrap().to_string(),
+                step["status"].as_str().unwrap().to_string(),
+                step["failure_category"].as_str().map(str::to_string),
+            ));
+        }
+    }
+    steps
+}
+
+/// The examples written for the demo server pass against it, the way CI
+/// runs them, so the features shown only there (GraphQL, Lua, includes,
+/// conditions, retries, auth helpers, redaction, shell steps) run end to
+/// end in `cargo test` too.
+#[test]
+fn every_demo_server_example_passes() {
+    let server = DemoServer::start();
+    let root = repo_root();
+    let work = TempDir::new().unwrap();
+    let mut targets = vec![root.join("examples/demo-server").display().to_string()];
+    let mut top_level: Vec<String> = fs::read_dir(root.join("examples"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().ends_with(".tarn.yaml"))
+        .map(|path| path.display().to_string())
+        .collect();
+    top_level.sort();
+    targets.extend(top_level);
+
+    let output = tarn()
+        .current_dir(work.path())
+        .arg("run")
+        .args(&targets)
+        .args(["--allow-exec", "--no-last-run-json", "--no-fixtures"])
+        .args(["--format", "json"])
+        .args(["--var", &format!("base_url={}", server.base_url())])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let steps = report_steps(&report);
+
+    for feature in [
+        "includes-and-conditions.tarn.yaml",
+        "retries.tarn.yaml",
+        "graphql.tarn.yaml",
+        "lua-script.tarn.yaml",
+        "auth-and-redaction.tarn.yaml",
+        "command-steps.tarn.yaml",
+        "minimal.tarn.yaml",
+        "assertions.tarn.yaml",
+    ] {
+        assert!(
+            steps.iter().any(|(file, ..)| file == feature),
+            "{feature} did not run: {steps:?}"
+        );
+    }
+    let step = |name: &str| {
+        steps
+            .iter()
+            .find(|(_, step, ..)| step == name)
+            .unwrap_or_else(|| panic!("no step {name:?} in {steps:?}"))
+    };
+    // `if:` on a capture the lookup left unset skips the step...
+    assert_eq!(
+        step("Skipped, since nothing was found").3.as_deref(),
+        Some("skipped_by_condition")
+    );
+    // ...and `unless:` on it runs the other one.
+    assert_eq!(
+        step("Create the user only when the lookup found none").3,
+        None
+    );
+    // `--allow-exec` runs the shell step instead of skipping it by policy.
+    assert_eq!(step("Make a slug in the shell").3, None);
+    // The redacted token never reaches the report.
+    let token_capture = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| {
+            file["file"]
+                .as_str()
+                .unwrap()
+                .ends_with("auth-and-redaction.tarn.yaml")
+        })
+        .map(|file| file["tests"][0]["captures"]["token"].clone())
+        .unwrap();
+    assert_eq!(token_capture, "[redacted]");
+}
+
+/// `retries: 2` makes exactly three attempts: a second test asking the
+/// same `/flaky` key afterwards is its fourth call.
+#[test]
+fn retries_make_one_attempt_plus_the_retries() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "retries.tarn.yaml",
+        &format!(
+            r#"
+name: Retry count
+setup:
+  - name: Get a key no other test shares
+    request:
+      method: POST
+      url: "{base}/auth/login"
+      body: {{ email: "a@example.com", password: "x" }}
+    capture:
+      key: "$.token"
+tests:
+  exhausted:
+    steps:
+      - name: Fails after its retries
+        request:
+          method: GET
+          url: "{base}/flaky?key={{{{ capture.key }}}}&fail=5"
+        retries: 2
+        retry_delay: 10ms
+        assert:
+          status: 200
+  counted:
+    steps:
+      - name: Fourth call
+        request:
+          method: GET
+          url: "{base}/flaky?key={{{{ capture.key }}}}&fail=5"
+        assert:
+          status: 503
+          body:
+            "$.call": 4
+"#,
+            base = server.base_url()
+        ),
+    );
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let tests = &report["files"][0]["tests"];
+    assert_eq!(tests[0]["name"], "exhausted");
+    assert_eq!(tests[0]["status"], "FAILED");
+    assert_eq!(tests[1]["name"], "counted");
+    assert_eq!(tests[1]["status"], "PASSED", "{}", tests[1]);
+}
+
+/// `--cookie-jar` saves the cookies one run received and sends them in
+/// the next; without it the second run has none.
+#[test]
+fn cookie_jar_file_carries_cookies_between_runs() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let set = write_test_file(
+        &dir,
+        "set.tarn.yaml",
+        &format!(
+            "name: Set\nsteps:\n  - name: Issue cookies\n    request:\n      method: GET\n      url: \"{}/cookies/set\"\n    assert:\n      status: 200\n",
+            server.base_url()
+        ),
+    );
+    let check = write_test_file(
+        &dir,
+        "check.tarn.yaml",
+        &format!(
+            "name: Check\nsteps:\n  - name: Session cookie sent\n    request:\n      method: GET\n      url: \"{}/cookies/check\"\n    assert:\n      body:\n        \"$.session\": abc123\n",
+            server.base_url()
+        ),
+    );
+    let jar = dir.path().join("jar.json");
+    let jar = jar.to_str().unwrap();
+
+    tarn()
+        .args(["run", &set, "--cookie-jar", jar, "--no-last-run-json"])
+        .assert()
+        .success();
+    let saved = fs::read_to_string(jar).unwrap();
+    assert!(saved.contains("abc123"), "{saved}");
+
+    tarn()
+        .args(["run", &check, "--cookie-jar", jar, "--no-last-run-json"])
+        .assert()
+        .success();
+    tarn()
+        .args(["run", &check, "--no-last-run-json"])
+        .assert()
+        .code(1);
+}
+
+/// A project `tarn init` writes already passes `tarn fmt --check`, so a
+/// formatting check added to its CI does not fail on Tarn's own files.
+#[test]
+fn init_writes_files_tarn_fmt_leaves_unchanged() {
+    for args in [&[][..], &["--demo"][..]] {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(init_in(&dir, args).status.code(), Some(0));
+        let out = tarn()
+            .args(["fmt", "--check", "."])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "init {args:?}: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

@@ -9,7 +9,7 @@ steps:
       method: POST
       url: "{{ env.base_url }}/exports"
       body:
-        report: "daily-summary"
+        report: daily-summary
     capture:
       job_id: "$.id"
     assert:
@@ -19,15 +19,15 @@ steps:
     request:
       method: GET
       url: "{{ env.base_url }}/exports/{{ capture.job_id }}"
-    poll:
-      interval: "2s"
-      max_attempts: 15
-      until:
-        status: 200
-        body:
-          "$.state": "ready"
     capture:
       download_url:
         jsonpath: "$.download_url"
     assert:
       status: 200
+    poll:
+      until:
+        status: 200
+        body:
+          "$.state": ready
+      interval: 2s
+      max_attempts: 15
