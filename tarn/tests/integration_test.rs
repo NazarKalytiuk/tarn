@@ -4416,17 +4416,25 @@ steps:
     assert_eq!(parsed["summary"]["status"], "FAILED");
     assert_eq!(parsed["summary"]["steps"]["failed"], 1);
 
-    // The terminal output should tell the user where the artifact went.
-    // Normalize Windows backslashes so the substring check is platform-agnostic
-    // — `pointer.display()` emits native separators (`C:\…\.tarn\last-run.json`
-    // on Windows), but the announcement contract is "tells the user where it is".
+    // The terminal names the run and where its artifacts are, once:
+    // no line per file the run always writes.
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let normalized_stderr = stderr.replace('\\', "/");
+    assert!(stderr.contains("run id: "), "{stderr}");
+    assert!(stderr.contains("run artifacts: "), "{stderr}");
+    assert!(!stderr.contains("report saved to"), "{stderr}");
+
+    // A path the user chose is announced.
+    let output = tarn()
+        .args(["run", &test_file, "--report-json", "custom.json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        normalized_stderr.contains("json report saved to")
-            && normalized_stderr.contains(".tarn/last-run.json"),
-        "expected last-run.json path to be announced on stderr; got: {stderr}"
+        stderr.contains("json report saved to custom.json"),
+        "{stderr}"
     );
+    assert!(dir.path().join("custom.json").is_file());
 }
 
 #[test]

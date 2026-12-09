@@ -53,6 +53,7 @@
 
 - **Flags behave the same across commands.** New global `-C <DIR>` runs any command as if started in `DIR`. `-j N` turns on `--parallel` (it was silently ignored without it) and `-j 0` is rejected. `tarn env` takes `--format json` like the other commands (`--json` still works). `tarn inspect` takes `--run <id>` like `report`, `failures` and `pack-context`, defaults to the latest run, and finds a file by any spelling of its path (`h.tarn.yaml`, `./h.tarn.yaml` or the absolute path). `tarn import-hurl` no longer overwrites an existing file without `--force`. `--format html` without a path prints the HTML when stdout is piped instead of opening a browser. Contradictory flags are errors instead of one being ignored: `--select` with `--test-filter` / `--step-filter`, and `--report-json` with `--no-last-run-json`.
 - Reports no longer name files `/repo/./tests/x.tarn.yaml` when tarn runs without a path.
+- A run ends with two lines on stderr (`run id:` and `run artifacts:`) instead of four: the archive's `report.json` and the `.tarn/last-run.json` copy are no longer announced on their own (twice as "json report saved"). A path you pass with `--report-json` or `--format json=PATH` is still announced.
 - **`tarn run -h` fits on a screen.** Flags are grouped (Selection, Environment, Output, Execution, Transport and TLS, Artifacts) and `-h` shows one short line per flag; `--help` keeps the details. Internal ticket numbers are gone from the help and from the MCP tool descriptions.
 
 ## 0.14.1 — Resolve templates in `multipart` fields (NAZ-470)
