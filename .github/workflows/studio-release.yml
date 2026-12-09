@@ -205,7 +205,7 @@ jobs:
           # release naming + checksums. Skip the action's own upload.
           tagName: ""
           releaseId: ""
-          includeUpdaterJson: false
+          uploadUpdaterJson: false
 
       - name: Collect artifacts
         shell: bash
