@@ -59,7 +59,7 @@ use std::path::Path;
 
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionResponse, Documentation, InsertTextFormat,
-    MarkupContent, MarkupKind, Position, Url,
+    MarkupContent, MarkupKind, Position, Uri,
 };
 use tarn::env::{self, EnvEntry, EnvSource};
 use tarn::parser;
@@ -858,7 +858,7 @@ fn mapping_key_for_nested(line: &str) -> Option<String> {
 /// for the rest of the session).
 pub fn text_document_completion(
     store: &DocumentStore,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<CompletionResponse> {
     if !is_tarn_file_uri(uri) {
@@ -952,8 +952,8 @@ fn nested_path_depth(source: &str, position: Position) -> usize {
 /// a live edit session — we fall back to an empty inline env and let
 /// the file-based layers contribute what they can. This mirrors how
 /// the hover provider degrades gracefully under parse error.
-fn build_env_context(source: &str, uri: &Url) -> BTreeMap<String, EnvEntry> {
-    let path = uri_to_path(uri);
+fn build_env_context(source: &str, uri: &Uri) -> BTreeMap<String, EnvEntry> {
+    let path = crate::uri::to_path_lossy(uri);
     let inline_env = parser::parse_str(source, &path)
         .map(|tf| tf.env)
         .unwrap_or_else(|_| inline_env_from_raw_yaml(source).unwrap_or_default());
@@ -999,18 +999,13 @@ fn inline_env_from_raw_yaml(source: &str) -> Option<std::collections::HashMap<St
 }
 
 /// Build the captures-in-scope list for the cursor position.
-fn build_captures_context(source: &str, uri: &Url, position: Position) -> Vec<VisibleCapture> {
-    let path = uri_to_path(uri);
+fn build_captures_context(source: &str, uri: &Uri, position: Position) -> Vec<VisibleCapture> {
+    let path = crate::uri::to_path_lossy(uri);
     let Ok(test_file) = parser::parse_str(source, &path) else {
         return Vec::new();
     };
     let cursor_line_one_based = (position.line as usize) + 1;
     collect_visible_captures(&test_file, cursor_line_one_based)
-}
-
-fn uri_to_path(uri: &Url) -> std::path::PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()))
 }
 
 // ---------------------------------------------------------------------
@@ -1431,7 +1426,7 @@ mod tests {
     #[test]
     fn text_document_completion_env_scope_returns_inline_env_keys() {
         let mut store = DocumentStore::new();
-        let uri = Url::parse("file:///tmp/cmp-direct.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cmp-direct.tarn.yaml".parse::<Uri>().unwrap();
         let src = "name: direct\nenv:\n  base_url: http://x\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: \"{{ env. }}\"\n";
         store.open(uri.clone(), src.to_owned());
         // Cursor right after the `.` on line 7.
@@ -1627,7 +1622,9 @@ mod tests {
     #[test]
     fn text_document_completion_inside_request_returns_request_fields() {
         let mut store = DocumentStore::new();
-        let uri = Url::parse("file:///tmp/cmp-nested-request.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cmp-nested-request.tarn.yaml"
+            .parse::<Uri>()
+            .unwrap();
         let src = "name: x\nsteps:\n  - name: s\n    request:\n      \n";
         store.open(uri.clone(), src.to_owned());
         let response = text_document_completion(&store, &uri, Position::new(4, 6))

@@ -20,7 +20,7 @@ use lsp_types::{
     ClientCapabilities, CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
     Diagnostic, DidOpenTextDocumentParams, InitializeParams, InitializedParams,
     PartialResultParams, Position, PublishDiagnosticsParams, Range, TextDocumentIdentifier,
-    TextDocumentItem, Url, WorkDoneProgressParams,
+    TextDocumentItem, Uri, WorkDoneProgressParams,
 };
 
 const FIXTURE_NO_ENV: &str = "name: fixture\nsteps:\n  - name: s1\n    request:\n      method: GET\n      url: http://example.com/items\n";
@@ -35,7 +35,7 @@ fn code_action_extracts_env_var_with_workspace_edit_and_refactor_kind() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-extract.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-extract.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_NO_ENV);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -93,7 +93,7 @@ fn code_action_on_non_eligible_node_returns_empty_array() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-no-op.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-no-op.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_NO_ENV);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -116,7 +116,7 @@ fn code_action_collision_suffix_flows_through_server_round_trip() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-collide.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-collide.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_COLLISION);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -156,7 +156,9 @@ fn code_action_capture_field_happy_path_returns_refactor_action() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-capture-field.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-capture-field.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_CAPTURE_FIELD);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -192,7 +194,9 @@ fn code_action_capture_field_declines_outside_jsonpath_position() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-capture-noop.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-capture-noop.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_CAPTURE_FIELD);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -243,7 +247,7 @@ fn code_action_scaffold_assert_reads_sidecar_and_emits_assert_body() {
     });
     handshake(&client_conn);
 
-    let uri = Url::from_file_path(&yaml_path).expect("file url");
+    let uri = tarn_lsp::uri::from_file_path(&yaml_path).expect("file url");
     send_did_open(&client_conn, &uri, yaml);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -302,7 +306,7 @@ fn code_action_dispatcher_returns_both_extract_and_scaffold_for_request_url() {
     });
     handshake(&client_conn);
 
-    let uri = Url::from_file_path(&yaml_path).expect("file url");
+    let uri = tarn_lsp::uri::from_file_path(&yaml_path).expect("file url");
     send_did_open(&client_conn, &uri, yaml);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -355,7 +359,9 @@ fn code_action_quick_fix_happy_path_returns_quickfix_for_unknown_field() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-quickfix-happy.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-quickfix-happy.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_TYPO_STEP);
     let diagnostics = collect_publish_diagnostics_for(&client_conn, &uri);
     assert!(
@@ -407,7 +413,9 @@ fn code_action_quick_fix_returns_no_action_when_diagnostic_has_no_fix_plan() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-quickfix-nofix.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-quickfix-nofix.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_NO_FIX);
     let diagnostics = collect_publish_diagnostics_for(&client_conn, &uri);
     assert!(
@@ -441,7 +449,9 @@ fn code_action_quick_fix_nested_context_path_points_at_correct_line() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/ca-quickfix-nested.tarn.yaml").unwrap();
+    let uri = "file:///tmp/ca-quickfix-nested.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, FIXTURE_NESTED_TYPO);
     let diagnostics = collect_publish_diagnostics_for(&client_conn, &uri);
     assert!(
@@ -481,7 +491,7 @@ fn code_action_quick_fix_nested_context_path_points_at_correct_line() {
 
 fn request_code_action(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     range: Range,
 ) -> Vec<CodeActionOrCommand> {
     let req_id: RequestId = 9303.into();
@@ -531,16 +541,19 @@ fn request_code_action(
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let _ = collect_publish_diagnostics_for(client_conn, expected);
 }
 
-fn collect_publish_diagnostics_for(client_conn: &Connection, expected: &Url) -> Vec<Diagnostic> {
+fn collect_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) -> Vec<Diagnostic> {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -558,7 +571,7 @@ fn collect_publish_diagnostics_for(client_conn: &Connection, expected: &Url) -> 
 
 fn request_code_action_with_diagnostics(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     range: Range,
     diagnostics: Vec<Diagnostic>,
 ) -> Vec<CodeActionOrCommand> {
@@ -649,7 +662,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

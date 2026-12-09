@@ -13,10 +13,10 @@
 //! represented explicitly rather than elided so the client can tell
 //! "not recorded" apart from "no data".
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use lsp_server::{ErrorCode, ResponseError};
-use lsp_types::{ExecuteCommandParams, Url};
+use lsp_types::ExecuteCommandParams;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -98,7 +98,7 @@ pub fn workspace_explain_failure(
     params: ExecuteCommandParams,
 ) -> Result<Value, ResponseError> {
     let args = parse_args(&params.arguments)?;
-    let file = parse_file_arg(&args.file)?;
+    let file = crate::uri::file_arg_to_path(&args.file);
     let root = crate::fixtures::workspace_root(state, &file);
 
     let source = std::fs::read_to_string(&file).map_err(|err| {
@@ -165,15 +165,6 @@ fn parse_args(args: &[Value]) -> Result<ExplainArgs, ResponseError> {
     })?;
     serde_json::from_value::<ExplainArgs>(first.clone())
         .map_err(|e| invalid_params(format!("{EXPLAIN_FAILURE_COMMAND}: invalid argument: {e}")))
-}
-
-fn parse_file_arg(file: &str) -> Result<PathBuf, ResponseError> {
-    if let Ok(url) = Url::parse(file) {
-        if let Ok(p) = url.to_file_path() {
-            return Ok(p);
-        }
-    }
-    Ok(PathBuf::from(file))
 }
 
 fn resolve_target(

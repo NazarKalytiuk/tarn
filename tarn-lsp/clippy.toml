@@ -1,0 +1,5 @@
+# lsp_types::Uri wraps a fluent_uri::Uri, which caches parse offsets in a
+# Cell, so clippy::mutable_key_type flags every HashMap<Uri, _>, including
+# the one lsp_types::WorkspaceEdit requires. Uri implements Hash and Eq on
+# as_str() alone, which the cache never changes, so a key's hash is stable.
+ignore-interior-mutability = ["lsp_types::Uri"]

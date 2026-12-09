@@ -33,9 +33,7 @@
 //! trivially unit-testable — the integration tests still drive the full
 //! LSP round-trip, they just don't need to carry every range assertion.
 
-use std::path::Path;
-
-use lsp_types::{DocumentSymbol, DocumentSymbolResponse, Position, Range, SymbolKind, Url};
+use lsp_types::{DocumentSymbol, DocumentSymbolResponse, Position, Range, SymbolKind, Uri};
 use tarn::outline::{outline_document, Outline, OutlineSpan, StepOutline, TestOutline};
 
 use crate::server::{is_tarn_file_uri, DocumentStore};
@@ -52,7 +50,7 @@ use crate::server::{is_tarn_file_uri, DocumentStore};
 /// style (`text_document_hover`, `text_document_completion`). Clippy's
 /// `non_snake_case` lint fires on the ticket-style `textDocument_*` name,
 /// so we match the file's neighbours rather than its spec.
-pub fn text_document_document_symbol(store: &DocumentStore, uri: &Url) -> DocumentSymbolResponse {
+pub fn text_document_document_symbol(store: &DocumentStore, uri: &Uri) -> DocumentSymbolResponse {
     if !is_tarn_file_uri(uri) {
         return DocumentSymbolResponse::Nested(Vec::new());
     }
@@ -63,11 +61,11 @@ pub fn text_document_document_symbol(store: &DocumentStore, uri: &Url) -> Docume
 /// Build the symbol tree for `uri`. Split out from
 /// [`text_document_document_symbol`] so tests can assert directly against
 /// the `Vec<DocumentSymbol>` without unwrapping the enum.
-fn build_symbols(store: &DocumentStore, uri: &Url) -> Vec<DocumentSymbol> {
+fn build_symbols(store: &DocumentStore, uri: &Uri) -> Vec<DocumentSymbol> {
     let Some(source) = store.get(uri) else {
         return Vec::new();
     };
-    let path = uri_to_path(uri);
+    let path = crate::uri::to_path_lossy(uri);
     match outline_document(&path, source) {
         Some(outline) => outline_to_document_symbols(&outline, uri),
         None => Vec::new(),
@@ -86,7 +84,7 @@ fn build_symbols(store: &DocumentStore, uri: &Url) -> Vec<DocumentSymbol> {
 /// Empty inputs (no tests, no steps, no name) still emit an empty vector
 /// — callers should not rely on this function ever returning a dummy
 /// "pending" symbol.
-pub fn outline_to_document_symbols(outline: &Outline, uri: &Url) -> Vec<DocumentSymbol> {
+pub fn outline_to_document_symbols(outline: &Outline, uri: &Uri) -> Vec<DocumentSymbol> {
     // Collect every child first — we decide afterwards whether to wrap
     // them in a file-root node or return them bare.
     let mut children = Vec::new();
@@ -248,9 +246,8 @@ fn position_before(a: Position, b: Position) -> bool {
 /// Extract the basename (without the `.tarn.yaml` extension) from a file
 /// URI, used as the file-root symbol name when the document has no
 /// `name:` key. Returns `None` for URIs without a path segment.
-fn basename_from_uri(uri: &Url) -> Option<String> {
-    let path = uri.path();
-    let trimmed = path.trim_end_matches('/');
+fn basename_from_uri(uri: &Uri) -> Option<String> {
+    let trimmed = uri.path().as_str().trim_end_matches('/');
     let basename = trimmed.rsplit('/').next()?;
     if basename.is_empty() {
         return None;
@@ -258,21 +255,13 @@ fn basename_from_uri(uri: &Url) -> Option<String> {
     Some(tarn::runner::strip_test_file_suffix(basename).to_owned())
 }
 
-/// Convert an LSP `Url` to a `PathBuf` for the outline extractor. Mirrors
-/// [`crate::diagnostics::uri_to_path`] so both features anchor on the same
-/// display path.
-fn uri_to_path(uri: &Url) -> std::path::PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| Path::new(uri.path()).to_path_buf())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use tarn::outline::{Outline, OutlineSpan, StepOutline, TestOutline};
 
-    fn uri() -> Url {
-        Url::parse("file:///tmp/fixture.tarn.yaml").unwrap()
+    fn uri() -> Uri {
+        "file:///tmp/fixture.tarn.yaml".parse::<Uri>().unwrap()
     }
 
     fn span(start_line: usize, end_line: usize) -> OutlineSpan {
@@ -478,9 +467,13 @@ mod tests {
 
     #[test]
     fn basename_from_uri_strips_tarn_yaml_suffix() {
-        let u = Url::parse("file:///projects/suite/login.tarn.yaml").unwrap();
+        let u = "file:///projects/suite/login.tarn.yaml"
+            .parse::<Uri>()
+            .unwrap();
         assert_eq!(basename_from_uri(&u).as_deref(), Some("login"));
-        let u2 = Url::parse("file:///projects/suite/login.tarn.yml").unwrap();
+        let u2 = "file:///projects/suite/login.tarn.yml"
+            .parse::<Uri>()
+            .unwrap();
         assert_eq!(basename_from_uri(&u2).as_deref(), Some("login"));
     }
 }

@@ -21,7 +21,7 @@
 use std::path::{Path, PathBuf};
 
 use lsp_server::{ErrorCode, ResponseError};
-use lsp_types::{ExecuteCommandParams, Url};
+use lsp_types::ExecuteCommandParams;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -93,7 +93,7 @@ pub fn workspace_get_fixture(
     params: ExecuteCommandParams,
 ) -> Result<Value, ResponseError> {
     let args = parse_args::<GetFixtureArgs>(&params.arguments, GET_FIXTURE_COMMAND)?;
-    let file = parse_file_arg(&args.file)?;
+    let file = crate::uri::file_arg_to_path(&args.file);
     let root = workspace_root(state, &file);
     let step_index = resolve_step_index(&file, &args.test, &args.step).ok_or_else(|| {
         invalid_params(format!(
@@ -150,7 +150,7 @@ pub fn workspace_clear_fixtures(
         })?;
 
     let file_path = if let Some(f) = args.file.as_ref() {
-        let p = parse_file_arg(f)?;
+        let p = crate::uri::file_arg_to_path(f);
         scope = format!("file:{}", p.display());
         Some(p)
     } else {
@@ -187,8 +187,7 @@ pub fn workspace_root(state: &ServerState, file: &Path) -> PathBuf {
 }
 
 fn workspace_root_from_state(state: &ServerState) -> Option<PathBuf> {
-    let url = state.workspace_index.root()?;
-    url.to_file_path().ok()
+    crate::uri::to_file_path(state.workspace_index.root()?)
 }
 
 fn parse_args<T: for<'de> Deserialize<'de>>(
@@ -200,15 +199,6 @@ fn parse_args<T: for<'de> Deserialize<'de>>(
         .ok_or_else(|| invalid_params(format!("{command} requires one argument object")))?;
     serde_json::from_value::<T>(first.clone())
         .map_err(|e| invalid_params(format!("{command}: invalid argument shape: {e}")))
-}
-
-fn parse_file_arg(file: &str) -> Result<PathBuf, ResponseError> {
-    if let Ok(url) = Url::parse(file) {
-        if let Ok(p) = url.to_file_path() {
-            return Ok(p);
-        }
-    }
-    Ok(PathBuf::from(file))
 }
 
 fn resolve_step_index(file: &Path, test: &str, step: &StepSelector) -> Option<usize> {

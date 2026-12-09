@@ -58,7 +58,7 @@
 //! synthetic [`CodeActionContext`].
 
 use lsp_types::{
-    CodeAction, CodeActionKind, Diagnostic, NumberOrString, Position, Range, TextEdit, Url,
+    CodeAction, CodeActionKind, Diagnostic, NumberOrString, Position, Range, TextEdit, Uri,
     WorkspaceEdit,
 };
 use std::collections::HashMap;
@@ -80,7 +80,7 @@ pub const QUICK_FIX_TITLE_PREFIX: &str = "Apply fix: ";
 /// through the shared fix-plan library, and collects the resulting
 /// actions into a vector preserving input order.
 pub fn quick_fix_code_actions(
-    uri: &Url,
+    uri: &Uri,
     source: &str,
     _range: Range,
     ctx: &CodeActionContext<'_>,
@@ -172,7 +172,7 @@ fn diagnostic_to_validation_message(d: &Diagnostic) -> Option<ValidationMessage>
 /// pair. All positions come out of the library's 1-based [`Location`]
 /// shape and get converted to 0-based LSP `Position`s exactly once
 /// here.
-fn build_code_action(uri: &Url, diagnostic: &Diagnostic, plan: &FixPlan) -> CodeAction {
+fn build_code_action(uri: &Uri, diagnostic: &Diagnostic, plan: &FixPlan) -> CodeAction {
     let mut text_edits: Vec<TextEdit> = plan.edits.iter().map(fix_edit_to_text_edit).collect();
     // Sort reverse document order so clients applying edits in
     // sequence do not invalidate earlier offsets.
@@ -184,7 +184,7 @@ fn build_code_action(uri: &Url, diagnostic: &Diagnostic, plan: &FixPlan) -> Code
             .then(b.range.start.character.cmp(&a.range.start.character))
     });
 
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+    let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     changes.insert(uri.clone(), text_edits);
     let workspace_edit = WorkspaceEdit {
         changes: Some(changes),
@@ -228,8 +228,8 @@ mod tests {
 
     // -- helpers ----------------------------------------------------
 
-    fn fixture_uri() -> Url {
-        Url::parse("file:///tmp/qf.tarn.yaml").unwrap()
+    fn fixture_uri() -> Uri {
+        "file:///tmp/qf.tarn.yaml".parse::<Uri>().unwrap()
     }
 
     fn diag(
@@ -256,7 +256,7 @@ mod tests {
     }
 
     fn make_ctx<'a>(
-        uri: &'a Url,
+        uri: &'a Uri,
         source: &'a str,
         env: &'a BTreeMap<String, EnvEntry>,
         lsp_ctx: &'a LspCodeActionContext,

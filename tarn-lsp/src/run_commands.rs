@@ -73,7 +73,7 @@ impl OpenBuffers {
             documents
                 .iter()
                 .filter_map(|(uri, text)| {
-                    let path = uri.to_file_path().ok()?;
+                    let path = crate::uri::to_file_path(uri)?;
                     Some((canonical(&path), text.to_owned()))
                 })
                 .collect(),
@@ -356,7 +356,7 @@ pub fn execute_run_file(
     buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
-    let file_path = parse_file_arg(&args.file)?;
+    let file_path = crate::uri::file_arg_to_path(&args.file);
     let run = run_file_internal(&file_path, buffers, None, args.env.as_deref(), sink)?;
     finalize(sink, run)
 }
@@ -367,7 +367,7 @@ pub fn execute_run_test(
     buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
-    let file_path = parse_file_arg(&args.file)?;
+    let file_path = crate::uri::file_arg_to_path(&args.file);
     let selector = runner::build_filter_selector(Some(&args.test), None)
         .map_err(|e| invalid_params(format!("tarn.runTest: {e}")))?;
     let run = run_file_internal(
@@ -386,7 +386,7 @@ pub fn execute_run_step(
     buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
-    let file_path = parse_file_arg(&args.file)?;
+    let file_path = crate::uri::file_arg_to_path(&args.file);
     let step_string = step_value_to_string(&args.step)?;
     let selector = runner::build_filter_selector(Some(&args.test), Some(&step_string))
         .map_err(|e| invalid_params(format!("tarn.runStep: {e}")))?;
@@ -580,17 +580,6 @@ fn step_value_to_string(value: &Value) -> Result<String, ResponseError> {
     }
 }
 
-/// Parse the `file` field. Accepts plain filesystem paths and `file://`
-/// URIs so clients that only hand out URIs do not need to convert.
-pub fn parse_file_arg(raw: &str) -> Result<PathBuf, ResponseError> {
-    if let Ok(url) = lsp_types::Url::parse(raw) {
-        if let Ok(p) = url.to_file_path() {
-            return Ok(p);
-        }
-    }
-    Ok(PathBuf::from(raw))
-}
-
 /// Walk up from the current working directory looking for
 /// `.tarn/last-run.json`. Used when the client does not pass an explicit
 /// path.
@@ -769,23 +758,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn parse_file_arg_accepts_plain_path() {
-        let p = parse_file_arg("/tmp/foo.tarn.yaml").unwrap();
-        assert_eq!(p, PathBuf::from("/tmp/foo.tarn.yaml"));
-    }
-
-    #[test]
-    fn parse_file_arg_accepts_file_url() {
-        // Build the URL from a platform-valid absolute path so this works
-        // on Windows (where `file:///tmp/foo.tarn.yaml` is not a valid
-        // file URL — `Url::to_file_path` requires a drive letter).
-        let path = std::env::temp_dir().join("foo.tarn.yaml");
-        let url = lsp_types::Url::from_file_path(&path).expect("path is absolute");
-        let p = parse_file_arg(url.as_str()).unwrap();
-        assert_eq!(p, path);
-    }
-
-    #[test]
     fn step_value_to_string_handles_int_and_string() {
         assert_eq!(step_value_to_string(&json!(2)).unwrap(), "2");
         assert_eq!(step_value_to_string(&json!("my step")).unwrap(), "my step");
@@ -874,21 +846,18 @@ mod tests {
         std::fs::write(&path, "on disk").unwrap();
         let mut documents = DocumentStore::new();
         documents.open(
-            lsp_types::Url::from_file_path(&path).unwrap(),
+            crate::uri::from_file_path(&path).unwrap(),
             "in the buffer".into(),
         );
         documents.open(
-            lsp_types::Url::parse("untitled:Untitled-1").unwrap(),
+            "untitled:Untitled-1".parse::<lsp_types::Uri>().unwrap(),
             "scratch".into(),
         );
         let job = prepare(RUN_FILE_COMMAND, &[json!({ "file": path })], &documents)
             .unwrap()
             .unwrap();
         // Edits after the request do not change the run.
-        documents.change(
-            lsp_types::Url::from_file_path(&path).unwrap(),
-            "later".into(),
-        );
+        documents.change(crate::uri::from_file_path(&path).unwrap(), "later".into());
         assert_eq!(job.buffers.get(&path), Some("in the buffer"));
         assert_eq!(job.buffers.0.len(), 1, "only file:// documents");
         // The same file through `..` finds the buffer.

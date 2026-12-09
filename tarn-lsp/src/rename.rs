@@ -77,7 +77,7 @@ use std::path::{Path, PathBuf};
 use lsp_server::{ErrorCode, ResponseError};
 use lsp_types::{
     Position, PrepareRenameResponse, Range, RenameParams, TextDocumentPositionParams, TextEdit,
-    Url, WorkspaceEdit,
+    Uri, WorkspaceEdit,
 };
 use tarn::env::{self, inline_env_locations_from_source, EnvSource};
 use tarn::outline::{find_capture_declarations, CaptureScope};
@@ -174,7 +174,7 @@ pub use crate::identifier::is_valid_identifier;
 /// detection). The renderer uses `source` to compute precise
 /// [`Range`]s and `human_label` for any collision error message.
 pub struct EnvSourceDoc<'a> {
-    pub uri: Url,
+    pub uri: Uri,
     pub source: &'a str,
     pub kind: EnvDeclarationKind,
     /// Label used inside [`RenameError::Collision::source`] when the
@@ -197,7 +197,7 @@ pub enum EnvDeclarationKind {
 /// [`crate::server::ServerState`] before calling the renderer.
 pub struct RenameContext<'a> {
     /// URL of the file the cursor is in.
-    pub current_uri: Url,
+    pub current_uri: Uri,
     /// Raw source of the current file.
     pub current_source: &'a str,
     /// Owned capture scope for the cursor position (mirrors the
@@ -298,7 +298,7 @@ fn rename_capture(
     //    inherit the same scope semantics references and definition
     //    already use. A capture whose declaration line matches the
     //    one we are about to rename is *us* — filter those out.
-    let display_path = uri_display_path(&ctx.current_uri);
+    let display_path = crate::uri::display_path(&ctx.current_uri);
     let visible_names =
         visible_capture_names_in_scope(ctx.current_source, &display_path, &ctx.current_test_scope);
     if visible_names.contains(new_name) {
@@ -370,7 +370,7 @@ fn rename_capture(
         }
     }
 
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+    let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     if !edits.is_empty() {
         sort_edits_reverse(&mut edits);
         changes.insert(ctx.current_uri.clone(), edits);
@@ -390,7 +390,7 @@ fn rename_env(
     new_name: &str,
     ctx: &RenameContext<'_>,
 ) -> Result<WorkspaceEdit, RenameError> {
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+    let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
 
     // 1. Collision check per env source file that declares the old
     //    name. Walk each file's declared key set and bail out the
@@ -424,7 +424,7 @@ fn rename_env(
     // 3. Rewrite use sites in every workspace file, including the
     //    current buffer. We deduplicate against `current_uri` so a
     //    workspace entry for the current file doesn't double-count.
-    let mut seen_sources: HashSet<Url> = HashSet::new();
+    let mut seen_sources: HashSet<Uri> = HashSet::new();
     push_env_use_site_edits(
         &ctx.current_uri,
         ctx.current_source,
@@ -457,7 +457,7 @@ fn rename_env(
 /// top-level key. The range covers the bare identifier so callers can
 /// emit a precise [`TextEdit`].
 fn collect_env_key_ranges(env_source: &EnvSourceDoc<'_>) -> HashMap<String, Range> {
-    let display_path = uri_display_path(&env_source.uri);
+    let display_path = crate::uri::display_path(&env_source.uri);
     let locations_1based = match env_source.kind {
         EnvDeclarationKind::EnvFile => {
             env::scan_top_level_key_locations(env_source.source, &display_path)
@@ -689,11 +689,11 @@ fn identifier_range_from_tarn_location(
 /// Walk `source` for every `{{ env.old }}` interpolation and append a
 /// [`TextEdit`] rewriting it to `{{ env.new }}` into `changes[uri]`.
 fn push_env_use_site_edits(
-    uri: &Url,
+    uri: &Uri,
     source: &str,
     old_name: &str,
     new_name: &str,
-    changes: &mut HashMap<Url, Vec<TextEdit>>,
+    changes: &mut HashMap<Uri, Vec<TextEdit>>,
 ) {
     for span in scan_all_interpolations(source) {
         if let InterpolationToken::Env(found) = &span.token {
@@ -760,17 +760,6 @@ fn identifier_subrange_in_span(
     ))
 }
 
-fn uri_display_path(uri: &Url) -> String {
-    uri.to_file_path()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| uri.path().to_owned())
-}
-
-fn uri_to_path(uri: &Url) -> PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| PathBuf::from(uri.path()))
-}
-
 // ---------------------------------------------------------------------
 // connection-facing wrappers
 // ---------------------------------------------------------------------
@@ -823,7 +812,7 @@ pub fn text_document_rename(
 /// nothing renamable is there.
 pub fn rename_edit(
     state: &mut ServerState,
-    uri: &Url,
+    uri: &Uri,
     source: String,
     position: Position,
     new_name: String,
@@ -836,7 +825,7 @@ pub fn rename_edit(
     // Build the env resolution + inline env location data the same
     // way references does — the renderer can't do this itself because
     // it never touches the filesystem.
-    let path = uri_to_path(&uri);
+    let path = crate::uri::to_path_lossy(&uri);
     let parse_result = parser::parse_str(&source, &path);
     let (inline_env, scope, test_file_for_ctx) = match &parse_result {
         Ok(tf) => {
@@ -879,7 +868,7 @@ pub fn rename_edit(
     // so the renderer can borrow from them uniformly.
     let env_source_texts = collect_env_source_texts(&env_btree, &path, &source);
 
-    let workspace_entries: Vec<(Url, String)> = state
+    let workspace_entries: Vec<(Uri, String)> = state
         .workspace_index
         .iter()
         .map(|(url, cached)| (url.clone(), cached.source.clone()))
@@ -919,7 +908,7 @@ pub fn rename_edit(
 /// Owned env source text — the wrappers build these once and then
 /// hand borrowed views to the pure renderer.
 struct EnvSourceText {
-    uri: Url,
+    uri: Uri,
     source: String,
     kind: EnvDeclarationKind,
     human_label: String,
@@ -935,13 +924,13 @@ fn collect_env_source_texts(
     current_source: &str,
 ) -> Vec<EnvSourceText> {
     let mut out: Vec<EnvSourceText> = Vec::new();
-    let mut seen_urls: HashSet<Url> = HashSet::new();
+    let mut seen_urls: HashSet<Uri> = HashSet::new();
 
     // 1. Always include the current buffer as an inline env block
     //    candidate — even when no resolved entry points at it the
     //    user may still have an inline `env:` block they want to
     //    rename.
-    if let Ok(current_url) = Url::from_file_path(current_path) {
+    if let Some(current_url) = crate::uri::from_file_path(current_path) {
         out.push(EnvSourceText {
             uri: current_url.clone(),
             source: current_source.to_owned(),
@@ -971,7 +960,7 @@ fn collect_env_source_texts(
             _ => continue,
         };
         let path_buf = PathBuf::from(&path_str);
-        let Ok(url) = Url::from_file_path(&path_buf) else {
+        let Some(url) = crate::uri::from_file_path(&path_buf) else {
             continue;
         };
         if seen_urls.contains(&url) {
@@ -1034,7 +1023,7 @@ mod tests {
     use super::*;
     use crate::references::CaptureScopeOwned;
 
-    fn ctx_with(uri: Url, source: &str, scope: CaptureScopeOwned) -> RenameContext<'_> {
+    fn ctx_with(uri: Uri, source: &str, scope: CaptureScopeOwned) -> RenameContext<'_> {
         RenameContext {
             current_uri: uri,
             current_source: source,
@@ -1134,7 +1123,7 @@ mod tests {
 
     #[test]
     fn rename_capture_happy_path_updates_declaration_and_every_use_site() {
-        let uri = Url::parse("file:///tmp/cap.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap.tarn.yaml".parse::<Uri>().unwrap();
         let source = capture_fixture();
         let ctx = ctx_with(uri.clone(), source, CaptureScopeOwned::Test("main".into()));
         let span = span_at(source, "capture.token");
@@ -1155,7 +1144,7 @@ mod tests {
         // over a fake interpolation span). We fabricate the renderer
         // call with a synthetic token so the test stays focused on
         // the pure rename logic rather than scanner edge cases.
-        let uri = Url::parse("file:///tmp/cap-decl.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap-decl.tarn.yaml".parse::<Uri>().unwrap();
         let source = capture_fixture();
         let ctx = ctx_with(uri.clone(), source, CaptureScopeOwned::Test("main".into()));
         // Synthesise a span pointing at the first use site so the
@@ -1172,7 +1161,7 @@ mod tests {
     #[test]
     fn rename_capture_with_zero_uses_still_emits_declaration_edit() {
         let source = "name: cap\ntests:\n  main:\n    steps:\n      - name: login\n        request:\n          method: POST\n          url: \"http://x/auth\"\n        capture:\n          token: $.id\n";
-        let uri = Url::parse("file:///tmp/cap-no-use.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap-no-use.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = ctx_with(uri.clone(), source, CaptureScopeOwned::Test("main".into()));
         // Synthesise a span by hand — the source has no use site of
         // the capture. Pretend the user right-clicked the declaration
@@ -1193,7 +1182,7 @@ mod tests {
     #[test]
     fn rename_capture_collision_in_same_test_is_rejected() {
         let source = "name: cap\ntests:\n  main:\n    steps:\n      - name: login\n        request:\n          method: POST\n          url: \"http://x/auth\"\n        capture:\n          token: $.id\n          session: $.session\n";
-        let uri = Url::parse("file:///tmp/cap-clash.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap-clash.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = ctx_with(uri, source, CaptureScopeOwned::Test("main".into()));
         let span = InterpolationTokenSpan {
             token: InterpolationToken::Capture("token".into()),
@@ -1214,7 +1203,7 @@ mod tests {
     #[test]
     fn rename_capture_to_same_name_is_a_noop() {
         let source = capture_fixture();
-        let uri = Url::parse("file:///tmp/cap-noop.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap-noop.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = ctx_with(uri, source, CaptureScopeOwned::Test("main".into()));
         let span = span_at(source, "capture.token");
         let edit = rename_workspace_edit(&span, "token", &ctx).expect("no-op rename");
@@ -1226,7 +1215,7 @@ mod tests {
     #[test]
     fn rename_capture_with_invalid_identifier_is_rejected() {
         let source = capture_fixture();
-        let uri = Url::parse("file:///tmp/cap-bad.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap-bad.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = ctx_with(uri, source, CaptureScopeOwned::Test("main".into()));
         let span = span_at(source, "capture.token");
         let err = rename_workspace_edit(&span, "2bad", &ctx).unwrap_err();
@@ -1239,8 +1228,8 @@ mod tests {
     fn rename_env_across_two_files_updates_every_use_site_and_declaration() {
         let source_a = "name: a\nenv:\n  base_url: http://localhost:3000\nsteps:\n  - name: list\n    request: { method: GET, url: \"{{ env.base_url }}/items\" }\n";
         let source_b = "name: b\nsteps:\n  - name: ping\n    request: { method: GET, url: \"{{ env.base_url }}/ping\" }\n  - name: pong\n    request: { method: GET, url: \"{{ env.base_url }}/pong\" }\n";
-        let uri_a = Url::parse("file:///tmp/a.tarn.yaml").unwrap();
-        let uri_b = Url::parse("file:///tmp/b.tarn.yaml").unwrap();
+        let uri_a = "file:///tmp/a.tarn.yaml".parse::<Uri>().unwrap();
+        let uri_b = "file:///tmp/b.tarn.yaml".parse::<Uri>().unwrap();
 
         let env_sources = vec![EnvSourceDoc {
             uri: uri_a.clone(),
@@ -1290,8 +1279,8 @@ mod tests {
     fn rename_env_with_two_declaration_sites_edits_both() {
         let source_file = "name: a\nenv:\n  base_url: http://localhost:3000\nsteps: []\n";
         let env_file = "base_url: http://override/\nother: value\n";
-        let uri_test = Url::parse("file:///tmp/a.tarn.yaml").unwrap();
-        let uri_env = Url::parse("file:///tmp/tarn.env.yaml").unwrap();
+        let uri_test = "file:///tmp/a.tarn.yaml".parse::<Uri>().unwrap();
+        let uri_env = "file:///tmp/tarn.env.yaml".parse::<Uri>().unwrap();
 
         let env_sources = vec![
             EnvSourceDoc {
@@ -1339,8 +1328,8 @@ mod tests {
         // Both `api_key` and `api_secret` live in the same env file.
         // Renaming `api_key` to `api_secret` should collide.
         let env_file = "api_key: xxx\napi_secret: yyy\n";
-        let uri_env = Url::parse("file:///tmp/tarn.env.yaml").unwrap();
-        let uri_test = Url::parse("file:///tmp/t.tarn.yaml").unwrap();
+        let uri_env = "file:///tmp/tarn.env.yaml".parse::<Uri>().unwrap();
+        let uri_test = "file:///tmp/t.tarn.yaml".parse::<Uri>().unwrap();
         let source = "url: \"{{ env.api_key }}\"\n";
 
         let env_sources = vec![EnvSourceDoc {
@@ -1376,9 +1365,9 @@ mod tests {
         // only. Renaming succeeds.
         let file_a = "old_name: one\nunrelated: two\n";
         let file_b = "new_name: one\n";
-        let uri_a = Url::parse("file:///tmp/tarn.env.yaml").unwrap();
-        let uri_b = Url::parse("file:///tmp/tarn.env.local.yaml").unwrap();
-        let uri_test = Url::parse("file:///tmp/t.tarn.yaml").unwrap();
+        let uri_a = "file:///tmp/tarn.env.yaml".parse::<Uri>().unwrap();
+        let uri_b = "file:///tmp/tarn.env.local.yaml".parse::<Uri>().unwrap();
+        let uri_test = "file:///tmp/t.tarn.yaml".parse::<Uri>().unwrap();
         let env_sources = vec![
             EnvSourceDoc {
                 uri: uri_a.clone(),
@@ -1413,7 +1402,7 @@ mod tests {
     fn rename_env_with_invalid_identifier_is_rejected() {
         let source = "url: \"{{ env.base_url }}\"\n";
         let ctx = ctx_with(
-            Url::parse("file:///tmp/x.tarn.yaml").unwrap(),
+            "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap(),
             source,
             CaptureScopeOwned::Any,
         );
@@ -1426,7 +1415,7 @@ mod tests {
     fn rename_on_builtin_token_returns_not_renamable() {
         let source = "id: \"{{ $uuid }}\"\n";
         let ctx = ctx_with(
-            Url::parse("file:///tmp/x.tarn.yaml").unwrap(),
+            "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap(),
             source,
             CaptureScopeOwned::Any,
         );

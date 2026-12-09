@@ -23,7 +23,7 @@ use lsp_types::request::{DocumentSymbolRequest, Initialize, Request as _, Shutdo
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, DocumentSymbolParams, DocumentSymbolResponse,
     InitializeParams, InitializedParams, PartialResultParams, PublishDiagnosticsParams, SymbolKind,
-    TextDocumentIdentifier, TextDocumentItem, Url, WorkDoneProgressParams,
+    TextDocumentIdentifier, TextDocumentItem, Uri, WorkDoneProgressParams,
 };
 
 /// Fixture spanning every surface the renderer has to handle: file-level
@@ -73,7 +73,7 @@ fn document_symbol_returns_full_hierarchy_for_valid_document() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/sym-full.tarn.yaml").unwrap();
+    let uri = "file:///tmp/sym-full.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -126,7 +126,7 @@ fn document_symbol_still_returns_outline_for_schema_invalid_document() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/sym-broken.tarn.yaml").unwrap();
+    let uri = "file:///tmp/sym-broken.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, BROKEN_FIXTURE);
 
     // Drain diagnostics first so we know the validator ran. We do not
@@ -184,7 +184,7 @@ fn document_symbol_for_unknown_uri_returns_empty_response() {
     // or hanging. An empty JSON array serialises to
     // `DocumentSymbolResponse::Flat(vec![])` because `Flat` is the first
     // untagged variant that matches `[]`; we accept either.
-    let uri = Url::parse("file:///tmp/sym-unknown.tarn.yaml").unwrap();
+    let uri = "file:///tmp/sym-unknown.tarn.yaml".parse::<Uri>().unwrap();
     let symbols = request_document_symbol(&client_conn, &uri);
     assert!(
         response_is_empty(&symbols),
@@ -202,7 +202,7 @@ fn document_symbol_for_empty_document_returns_empty_response() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/sym-empty.tarn.yaml").unwrap();
+    let uri = "file:///tmp/sym-empty.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, "");
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -226,7 +226,7 @@ fn response_is_empty(response: &DocumentSymbolResponse) -> bool {
 // helpers (mirror the ones in completion_test.rs / diagnostics_test.rs)
 // ---------------------------------------------------------------------
 
-fn request_document_symbol(client_conn: &Connection, uri: &Url) -> DocumentSymbolResponse {
+fn request_document_symbol(client_conn: &Connection, uri: &Uri) -> DocumentSymbolResponse {
     let req_id: RequestId = 9101.into();
     let params = DocumentSymbolParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -263,12 +263,15 @@ fn request_document_symbol(client_conn: &Connection, uri: &Url) -> DocumentSymbo
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -284,12 +287,15 @@ fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
     }
 }
 
-fn recv_diagnostics_for(client_conn: &Connection, expected: &Url) -> PublishDiagnosticsParams {
+fn recv_diagnostics_for(client_conn: &Connection, expected: &Uri) -> PublishDiagnosticsParams {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -346,7 +352,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

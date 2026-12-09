@@ -43,7 +43,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use lsp_types::{GotoDefinitionResponse, Location as LspLocation, Position, Range, Url};
+use lsp_types::{GotoDefinitionResponse, Location as LspLocation, Position, Range, Uri};
 use tarn::env::{self, EnvEntry, EnvSource};
 use tarn::model::Location as TarnLocation;
 use tarn::outline::{find_capture_declarations, CaptureScope};
@@ -157,8 +157,8 @@ pub fn definition_for_token(
 ///      case is the only one `resolve_env_with_sources` cannot fill in
 ///      itself, because the inline block arrives as a pre-parsed
 ///      `HashMap<String, String>` without any line metadata.
-pub fn build_definition_context(source: &str, uri: &Url, position: Position) -> DefinitionContext {
-    let path = uri_to_path(uri);
+pub fn build_definition_context(source: &str, uri: &Uri, position: Position) -> DefinitionContext {
+    let path = crate::uri::to_path_lossy(uri);
     let parse_result = parser::parse_str(source, &path);
     let (inline_env, captures) = match &parse_result {
         Ok(test_file) => {
@@ -409,7 +409,7 @@ fn source_is_file_backed(source: &EnvSource) -> bool {
 /// conversion is trivial enough that the duplication is a
 /// maintenance-zero cost today.
 fn tarn_location_to_lsp(loc: &TarnLocation) -> Option<LspLocation> {
-    let uri = location_file_to_url(&loc.file)?;
+    let uri = crate::uri::from_report_path(&loc.file)?;
     let line = loc.line.saturating_sub(1) as u32;
     let column = loc.column.saturating_sub(1) as u32;
     // Point range — LSP clients expand the highlight to the enclosing
@@ -422,31 +422,6 @@ fn tarn_location_to_lsp(loc: &TarnLocation) -> Option<LspLocation> {
     })
 }
 
-/// Build a `file://` URL for a tarn [`TarnLocation::file`].
-///
-/// The field is a display path — potentially relative, potentially
-/// with trailing platform-native separators. We normalise it to an
-/// absolute path so [`Url::from_file_path`] accepts it, and fall back
-/// to `file://` prefixing when that fails so malformed paths still
-/// round-trip through the serializer.
-fn location_file_to_url(path: &str) -> Option<Url> {
-    let path_buf = PathBuf::from(path);
-    let absolute = if path_buf.is_absolute() {
-        path_buf
-    } else {
-        std::env::current_dir()
-            .ok()
-            .map(|cwd| cwd.join(&path_buf))
-            .unwrap_or(path_buf)
-    };
-    Url::from_file_path(&absolute).ok()
-}
-
-fn uri_to_path(uri: &Url) -> PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| PathBuf::from(uri.path()))
-}
-
 /// The `textDocument/definition` request entry point.
 ///
 /// Returns `None` when the URI has no open buffer, when the cursor
@@ -456,7 +431,7 @@ fn uri_to_path(uri: &Url) -> PathBuf {
 /// the spec demands for builtins, missing keys, etc.
 pub fn text_document_definition(
     store: &DocumentStore,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
     if !is_tarn_file_uri(uri) {
@@ -471,7 +446,7 @@ pub fn text_document_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::Url;
+    use lsp_types::Uri;
     use std::collections::BTreeMap;
     use tarn::env::{EnvEntry, EnvSource};
 
@@ -729,7 +704,7 @@ tests:
           headers:
             Authorization: \"Bearer {{ capture.token }}\"
 ";
-        let uri = Url::parse("file:///tmp/def-sample.tarn.yaml").unwrap();
+        let uri = "file:///tmp/def-sample.tarn.yaml".parse::<Uri>().unwrap();
         // Cursor anywhere in the second step so `token` is visible.
         let ctx = build_definition_context(yaml, &uri, Position::new(13, 20));
         let entries = ctx.captures.get("token").expect("token location");
@@ -773,7 +748,7 @@ teardown:
 
     #[test]
     fn a_test_teardown_step_sees_its_test_captures() {
-        let uri = Url::parse("file:///tmp/def-teardown.tarn.yaml").unwrap();
+        let uri = "file:///tmp/def-teardown.tarn.yaml".parse::<Uri>().unwrap();
         let line = line_of(TEARDOWN_YAML, "capture.user_id", 0);
         let ctx = build_definition_context(TEARDOWN_YAML, &uri, Position::new(line, 40));
         let entries = ctx.captures.get("user_id").expect("user_id is visible");
@@ -783,7 +758,7 @@ teardown:
 
     #[test]
     fn the_file_teardown_does_not_see_a_test_capture() {
-        let uri = Url::parse("file:///tmp/def-teardown.tarn.yaml").unwrap();
+        let uri = "file:///tmp/def-teardown.tarn.yaml".parse::<Uri>().unwrap();
         let line = line_of(TEARDOWN_YAML, "capture.user_id", 1);
         let ctx = build_definition_context(TEARDOWN_YAML, &uri, Position::new(line, 40));
         assert!(

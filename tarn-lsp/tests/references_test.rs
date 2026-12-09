@@ -21,7 +21,7 @@ use lsp_types::request::{Initialize, References, Request as _, Shutdown};
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, InitializeParams, InitializedParams, Location,
     PartialResultParams, Position, PublishDiagnosticsParams, ReferenceContext, ReferenceParams,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Url,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
     WorkDoneProgressParams, WorkspaceFolder,
 };
 use tempfile::TempDir;
@@ -64,7 +64,7 @@ fn references_walks_cross_file_workspace_for_env_key() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let alpha_uri = Url::from_file_path(&alpha_path).unwrap();
+    let alpha_uri = tarn_lsp::uri::from_file_path(&alpha_path).unwrap();
     send_did_open(&client_conn, &alpha_uri, FIXTURE_A);
     drain_publish_diagnostics_for(&client_conn, &alpha_uri);
 
@@ -96,7 +96,7 @@ fn references_with_include_declaration_adds_inline_env_key() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let alpha_uri = Url::from_file_path(&alpha_path).unwrap();
+    let alpha_uri = tarn_lsp::uri::from_file_path(&alpha_path).unwrap();
     send_did_open(&client_conn, &alpha_uri, FIXTURE_A);
     drain_publish_diagnostics_for(&client_conn, &alpha_uri);
 
@@ -150,7 +150,7 @@ tests:
     });
     handshake_with_root(&client_conn, &dir);
 
-    let cap_uri = Url::from_file_path(&cap_path).unwrap();
+    let cap_uri = tarn_lsp::uri::from_file_path(&cap_path).unwrap();
     send_did_open(&client_conn, &cap_uri, CAPTURE_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &cap_uri);
 
@@ -180,7 +180,7 @@ steps:
     });
     handshake_with_root(&client_conn, &dir);
 
-    let uri = Url::from_file_path(&path).unwrap();
+    let uri = tarn_lsp::uri::from_file_path(&path).unwrap();
     send_did_open(&client_conn, &uri, BUILTIN_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -207,7 +207,7 @@ fn write(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
 
 fn request_references(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
     include_declaration: bool,
 ) -> Vec<Location> {
@@ -253,12 +253,15 @@ fn request_references(
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -276,7 +279,7 @@ fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
 
 fn handshake_with_root(client_conn: &Connection, root: &TempDir) {
     let init_id: RequestId = 1.into();
-    let root_uri = Url::from_directory_path(root.path()).unwrap();
+    let root_uri = tarn_lsp::uri::from_directory_path(root.path()).unwrap();
     #[allow(deprecated)]
     let init_params = InitializeParams {
         capabilities: ClientCapabilities::default(),
@@ -322,7 +325,7 @@ fn handshake_with_root(client_conn: &Connection, root: &TempDir) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

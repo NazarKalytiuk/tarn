@@ -19,7 +19,7 @@ use lsp_types::{
     ClientCapabilities, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, InitializeParams, InitializedParams,
     NumberOrString, PublishDiagnosticsParams, TextDocumentContentChangeEvent,
-    TextDocumentIdentifier, TextDocumentItem, Url, VersionedTextDocumentIdentifier,
+    TextDocumentIdentifier, TextDocumentItem, Uri, VersionedTextDocumentIdentifier,
 };
 
 /// Valid minimal document — must not produce any diagnostics.
@@ -41,7 +41,9 @@ fn did_open_publishes_diagnostics_for_broken_document() {
 
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/broken-unknown.tarn.yaml").unwrap();
+    let uri = "file:///tmp/broken-unknown.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, BROKEN_UNKNOWN_FIELD);
 
     let params = recv_diagnostics_for(&client_conn, &uri);
@@ -75,7 +77,7 @@ fn did_open_valid_document_publishes_empty_diagnostics() {
 
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/valid.tarn.yaml").unwrap();
+    let uri = "file:///tmp/valid.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, VALID_DOC);
 
     // Valid documents must still publish — clients rely on the empty array
@@ -99,7 +101,7 @@ fn did_open_yaml_syntax_error_carries_location_and_source() {
 
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/yaml-syntax.tarn.yaml").unwrap();
+    let uri = "file:///tmp/yaml-syntax.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, BROKEN_YAML);
 
     let params = recv_diagnostics_for(&client_conn, &uri);
@@ -132,7 +134,7 @@ fn did_save_triggers_a_fresh_publish() {
 
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/save.tarn.yaml").unwrap();
+    let uri = "file:///tmp/save.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, BROKEN_UNKNOWN_FIELD);
     let first = recv_diagnostics_for(&client_conn, &uri);
     assert_eq!(first.diagnostics.len(), 1);
@@ -164,7 +166,7 @@ fn did_close_publishes_empty_diagnostics_for_closed_uri() {
 
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/close.tarn.yaml").unwrap();
+    let uri = "file:///tmp/close.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, BROKEN_UNKNOWN_FIELD);
     let first = recv_diagnostics_for(&client_conn, &uri);
     assert_eq!(first.diagnostics.len(), 1, "expected broken doc to publish");
@@ -205,7 +207,7 @@ fn rapid_did_change_debounces_to_single_publish() {
 
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/debounce.tarn.yaml").unwrap();
+    let uri = "file:///tmp/debounce.tarn.yaml".parse::<Uri>().unwrap();
 
     // Open with a valid doc → single empty publish.
     send_did_open(&client_conn, &uri, VALID_DOC);
@@ -260,7 +262,7 @@ fn rapid_did_change_debounces_to_single_publish() {
                 if extra.uri == uri {
                     panic!(
                         "debounce leaked: got a second publishDiagnostics for {}",
-                        uri
+                        uri.as_str()
                     );
                 }
             }
@@ -321,7 +323,7 @@ fn handshake(client_conn: &Connection) {
 }
 
 /// Send a full `didOpen` for the given URI + source text.
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),
@@ -342,12 +344,15 @@ fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
 /// Block until we receive a `publishDiagnostics` notification for the
 /// expected URI. Any other messages (responses, unrelated notifications)
 /// are discarded. Times out after 2 seconds with a clear panic message.
-fn recv_diagnostics_for(client_conn: &Connection, expected: &Url) -> PublishDiagnosticsParams {
+fn recv_diagnostics_for(client_conn: &Connection, expected: &Uri) -> PublishDiagnosticsParams {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {}", expected);
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         let msg = client_conn
             .receiver

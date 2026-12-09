@@ -29,7 +29,7 @@
 //! Env references *do* walk the workspace. The walk is bounded by the
 //! [`crate::workspace::WORKSPACE_FILE_LIMIT`] safety net so a stray
 //! transitive `node_modules` cannot pin a single request. The renderer
-//! signature accepts a slice of `(Url, &Outline, &str)` triples to keep it
+//! signature accepts a slice of `(Uri, &Outline, &str)` triples to keep it
 //! decoupled from the filesystem walker — tests can pass a synthetic slice
 //! that includes 0, 1, or N files without spinning up a `WorkspaceIndex`.
 //!
@@ -42,7 +42,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use lsp_types::{Location as LspLocation, Position, Range, ReferenceParams, Url};
+use lsp_types::{Location as LspLocation, Position, Range, ReferenceParams, Uri};
 use tarn::env::{self, EnvEntry, EnvSource};
 use tarn::model::Location as TarnLocation;
 use tarn::outline::{find_capture_declarations, CaptureScope, Outline};
@@ -65,7 +65,7 @@ use crate::token::{resolve_interpolation_token, scan_all_interpolations, Interpo
 /// from the filesystem walker.
 pub struct ReferencesContext<'a> {
     /// URL of the file the cursor is in.
-    pub current_uri: Url,
+    pub current_uri: Uri,
     /// Raw text of the current file.
     pub current_source: &'a str,
     /// Outline (best-effort) of the current file. Used by capture
@@ -84,7 +84,7 @@ pub struct ReferencesContext<'a> {
 
 /// One workspace file the renderer can consult.
 pub struct WorkspaceFile<'a> {
-    pub uri: Url,
+    pub uri: Uri,
     pub source: &'a str,
     /// Best-effort outline. Today the renderer doesn't actually need the
     /// outline for env walks (token scanning is enough) but the field is
@@ -195,7 +195,7 @@ fn collect_env_references(
 
 /// Scan a single file's source text for every `{{ env.<key> }}`
 /// interpolation and append matches to `out`.
-fn push_env_uses(uri: &Url, source: &str, key: &str, out: &mut Vec<LspLocation>) {
+fn push_env_uses(uri: &Uri, source: &str, key: &str, out: &mut Vec<LspLocation>) {
     for span in scan_all_interpolations(source) {
         if let InterpolationToken::Env(found) = &span.token {
             if found == key {
@@ -237,7 +237,7 @@ fn collect_capture_references(
     // 2. Optionally include the declaration site(s) in the cursor's
     // scope (plus setup, which is always visible).
     if include_declaration {
-        let display_path = uri_display_path(&ctx.current_uri);
+        let display_path = crate::uri::display_path(&ctx.current_uri);
         let mut declarations: Vec<TarnLocation> = Vec::new();
         let setup_locs = find_capture_declarations(
             ctx.current_source,
@@ -297,7 +297,7 @@ fn source_is_file_backed(source: &EnvSource) -> bool {
 /// Same body as `definition::tarn_location_to_lsp` — duplicated rather
 /// than re-exported to keep the modules independently testable.
 fn tarn_location_to_lsp(loc: &TarnLocation) -> Option<LspLocation> {
-    let uri = location_file_to_url(&loc.file)?;
+    let uri = crate::uri::from_report_path(&loc.file)?;
     let line = loc.line.saturating_sub(1) as u32;
     let column = loc.column.saturating_sub(1) as u32;
     let start = Position::new(line, column);
@@ -306,30 +306,6 @@ fn tarn_location_to_lsp(loc: &TarnLocation) -> Option<LspLocation> {
         uri,
         range: Range::new(start, end),
     })
-}
-
-fn location_file_to_url(path: &str) -> Option<Url> {
-    let path_buf = PathBuf::from(path);
-    let absolute = if path_buf.is_absolute() {
-        path_buf
-    } else {
-        std::env::current_dir()
-            .ok()
-            .map(|cwd| cwd.join(&path_buf))
-            .unwrap_or(path_buf)
-    };
-    Url::from_file_path(&absolute).ok()
-}
-
-fn uri_display_path(uri: &Url) -> String {
-    uri.to_file_path()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| uri.path().to_owned())
-}
-
-fn uri_to_path(uri: &Url) -> PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| PathBuf::from(uri.path()))
 }
 
 /// `textDocument/references` request entry point.
@@ -361,7 +337,7 @@ pub fn text_document_references(
     // because the references renderer needs an owned `HashMap` plus the
     // owned scope, but the steps are identical. Future cleanup ticket
     // could lift this into a shared helper.
-    let path = uri_to_path(&uri);
+    let path = crate::uri::to_path_lossy(&uri);
     let parse_result = parser::parse_str(&source, &path);
     let (inline_env, scope) = match &parse_result {
         Ok(test_file) => {
@@ -502,7 +478,7 @@ mod tests {
     }
 
     fn make_ctx<'a>(
-        current_uri: Url,
+        current_uri: Uri,
         current_source: &'a str,
         env: HashMap<String, EnvEntry>,
         workspace: Vec<WorkspaceFile<'a>>,
@@ -523,7 +499,7 @@ mod tests {
     #[test]
     fn capture_with_multiple_uses_in_same_test_returns_every_use_site() {
         let source = "name: c\ntests:\n  main:\n    steps:\n      - name: login\n        request:\n          method: POST\n          url: \"http://x/auth\"\n        capture:\n          token: $.id\n      - name: a\n        request:\n          method: GET\n          url: \"http://x/{{ capture.token }}\"\n      - name: b\n        request:\n          method: GET\n          url: \"http://x/items?key={{ capture.token }}\"\n";
-        let uri = Url::parse("file:///tmp/cap.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri.clone(),
             source,
@@ -541,7 +517,7 @@ mod tests {
         // Capture is declared but never referenced. include_declaration=true
         // should still return the declaration site.
         let source = "name: c\ntests:\n  main:\n    steps:\n      - name: login\n        request:\n          method: POST\n          url: \"http://x/auth\"\n        capture:\n          token: $.id\n";
-        let uri = Url::parse("file:///tmp/cap-decl.tarn.yaml").unwrap();
+        let uri = "file:///tmp/cap-decl.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri.clone(),
             source,
@@ -564,7 +540,7 @@ mod tests {
     #[test]
     fn capture_not_declared_returns_empty() {
         let source = "name: empty\nsteps: []\n";
-        let uri = Url::parse("file:///tmp/none.tarn.yaml").unwrap();
+        let uri = "file:///tmp/none.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri,
             source,
@@ -578,7 +554,7 @@ mod tests {
 
     #[test]
     fn capture_with_empty_name_returns_empty() {
-        let uri = Url::parse("file:///tmp/x.tarn.yaml").unwrap();
+        let uri = "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri,
             "name: x\n",
@@ -595,7 +571,7 @@ mod tests {
     #[test]
     fn env_used_in_current_file_only_returns_local_uses() {
         let source = "name: e\nenv:\n  base_url: http://localhost\nsteps:\n  - name: a\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/x\"\n";
-        let uri = Url::parse("file:///tmp/env-local.tarn.yaml").unwrap();
+        let uri = "file:///tmp/env-local.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri.clone(),
             source,
@@ -613,8 +589,8 @@ mod tests {
         let source_a =
             "name: a\nsteps:\n  - name: x\n    request: { method: GET, url: \"{{ env.k }}/a\" }\n";
         let source_b = "name: b\nsteps:\n  - name: y\n    request: { method: GET, url: \"{{ env.k }}/b\" }\n  - name: z\n    request: { method: GET, url: \"{{ env.k }}/z\" }\n";
-        let uri_a = Url::parse("file:///tmp/a.tarn.yaml").unwrap();
-        let uri_b = Url::parse("file:///tmp/b.tarn.yaml").unwrap();
+        let uri_a = "file:///tmp/a.tarn.yaml".parse::<Uri>().unwrap();
+        let uri_b = "file:///tmp/b.tarn.yaml".parse::<Uri>().unwrap();
         let workspace = vec![WorkspaceFile {
             uri: uri_b.clone(),
             source: source_b,
@@ -638,7 +614,7 @@ mod tests {
     #[test]
     fn env_with_include_declaration_returns_env_source_location() {
         let source = "name: e\nenv:\n  base_url: http://localhost\nsteps: []\n";
-        let uri = Url::parse("file:///tmp/env-decl.tarn.yaml").unwrap();
+        let uri = "file:///tmp/env-decl.tarn.yaml".parse::<Uri>().unwrap();
         let mut env = HashMap::new();
         env.insert(
             "base_url".to_owned(),
@@ -660,7 +636,7 @@ mod tests {
         // Same source as the previous test, but the buffer also includes
         // a use site so we have something concrete to check.
         let source = "name: e\nenv:\n  base_url: http://localhost\nsteps:\n  - name: a\n    request: { method: GET, url: \"{{ env.base_url }}\" }\n";
-        let uri = Url::parse("file:///tmp/env-uses.tarn.yaml").unwrap();
+        let uri = "file:///tmp/env-uses.tarn.yaml".parse::<Uri>().unwrap();
         let mut env = HashMap::new();
         env.insert(
             "base_url".to_owned(),
@@ -684,7 +660,7 @@ mod tests {
         // still surfaces the in-source use site so the client can show
         // them — references is not the same as definition.
         let source = "url: \"{{ env.foo }}\"\n";
-        let uri = Url::parse("file:///tmp/env-missing.tarn.yaml").unwrap();
+        let uri = "file:///tmp/env-missing.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri,
             source,
@@ -698,7 +674,7 @@ mod tests {
 
     #[test]
     fn env_with_empty_key_returns_empty() {
-        let uri = Url::parse("file:///tmp/x.tarn.yaml").unwrap();
+        let uri = "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri,
             "name: x\n",
@@ -715,7 +691,7 @@ mod tests {
         // CLI vars have no declaration_range, so include_declaration=true
         // should still produce just the use site (if any).
         let source = "url: \"{{ env.token }}\"\n";
-        let uri = Url::parse("file:///tmp/env-cli.tarn.yaml").unwrap();
+        let uri = "file:///tmp/env-cli.tarn.yaml".parse::<Uri>().unwrap();
         let mut env = HashMap::new();
         env.insert(
             "token".to_owned(),
@@ -730,7 +706,7 @@ mod tests {
 
     #[test]
     fn builtin_token_returns_empty() {
-        let uri = Url::parse("file:///tmp/x.tarn.yaml").unwrap();
+        let uri = "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri,
             "url: \"{{ $uuid }}\"\n",
@@ -744,7 +720,7 @@ mod tests {
 
     #[test]
     fn schema_key_token_returns_empty() {
-        let uri = Url::parse("file:///tmp/x.tarn.yaml").unwrap();
+        let uri = "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap();
         let ctx = make_ctx(
             uri,
             "name: x\n",
@@ -766,7 +742,7 @@ mod tests {
         // must skip that entry when iterating so the use sites in the
         // current file are not counted twice.
         let source = "url: \"{{ env.k }}\"\n";
-        let uri = Url::parse("file:///tmp/dup.tarn.yaml").unwrap();
+        let uri = "file:///tmp/dup.tarn.yaml".parse::<Uri>().unwrap();
         let workspace = vec![WorkspaceFile {
             uri: uri.clone(),
             source,
@@ -788,9 +764,9 @@ mod tests {
         let source_a = "url: \"{{ env.k }}/a\"\n";
         let source_b = "url: \"{{ env.k }}/b\"\n";
         let source_c = "url: \"{{ env.k }}/c\"\n";
-        let uri_a = Url::parse("file:///tmp/a.tarn.yaml").unwrap();
-        let uri_b = Url::parse("file:///tmp/b.tarn.yaml").unwrap();
-        let uri_c = Url::parse("file:///tmp/c.tarn.yaml").unwrap();
+        let uri_a = "file:///tmp/a.tarn.yaml".parse::<Uri>().unwrap();
+        let uri_b = "file:///tmp/b.tarn.yaml".parse::<Uri>().unwrap();
+        let uri_c = "file:///tmp/c.tarn.yaml".parse::<Uri>().unwrap();
         let workspace = vec![
             WorkspaceFile {
                 uri: uri_b.clone(),

@@ -29,7 +29,7 @@ use lsp_types::request::{Formatting, Initialize, Request as _, Shutdown};
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, DocumentFormattingParams, FormattingOptions,
     InitializeParams, InitializeResult, InitializedParams, OneOf, PublishDiagnosticsParams,
-    TextDocumentIdentifier, TextDocumentItem, TextEdit, Url, WorkDoneProgressParams,
+    TextDocumentIdentifier, TextDocumentItem, TextEdit, Uri, WorkDoneProgressParams,
 };
 
 /// A deliberately-reordered `.tarn.yaml` document: top-level `steps:`
@@ -56,7 +56,9 @@ fn formatting_on_non_canonical_document_returns_single_whole_document_edit() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/fmt-non-canonical.tarn.yaml").unwrap();
+    let uri = "file:///tmp/fmt-non-canonical.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, NON_CANONICAL);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -93,7 +95,9 @@ fn formatting_on_already_canonical_document_returns_empty_edit_list() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/fmt-canonical.tarn.yaml").unwrap();
+    let uri = "file:///tmp/fmt-canonical.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, CANONICAL);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -114,7 +118,7 @@ fn formatting_on_broken_document_returns_empty_edit_list() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/fmt-broken.tarn.yaml").unwrap();
+    let uri = "file:///tmp/fmt-broken.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, BROKEN);
     // Drain whatever diagnostics the server publishes for this buffer
     // — we do not care whether the validator flags it, only that the
@@ -211,7 +215,7 @@ fn initialize_response_advertises_document_formatting_provider() {
 // helpers (mirror the ones in symbols_test.rs / code_lens_test.rs)
 // ---------------------------------------------------------------------
 
-fn request_formatting(client_conn: &Connection, uri: &Url) -> Vec<TextEdit> {
+fn request_formatting(client_conn: &Connection, uri: &Uri) -> Vec<TextEdit> {
     let req_id: RequestId = 7301.into();
     let params = DocumentFormattingParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -259,12 +263,15 @@ fn request_formatting(client_conn: &Connection, uri: &Url) -> Vec<TextEdit> {
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -284,7 +291,7 @@ fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
 /// server never publishes for `expected` within the deadline. Used for
 /// the broken-YAML scenario, where we want to consume any diagnostic
 /// that fires but also want the test to pass if none does.
-fn drain_any_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_any_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_millis(500);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -347,7 +354,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

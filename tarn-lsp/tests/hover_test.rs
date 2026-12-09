@@ -18,7 +18,7 @@ use lsp_types::request::{HoverRequest, Initialize, Request as _, Shutdown};
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, Hover, HoverContents, HoverParams,
     InitializeParams, InitializedParams, MarkupKind, Position, TextDocumentIdentifier,
-    TextDocumentItem, TextDocumentPositionParams, Url, WorkDoneProgressParams,
+    TextDocumentItem, TextDocumentPositionParams, Uri, WorkDoneProgressParams,
 };
 
 /// Fixture document with one of each hover token kind we care about.
@@ -71,7 +71,7 @@ fn hover_over_env_token_returns_markdown_with_value_and_source() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/hover-env.tarn.yaml").unwrap();
+    let uri = "file:///tmp/hover-env.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -98,7 +98,9 @@ fn hover_over_capture_token_returns_step_and_source() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/hover-capture.tarn.yaml").unwrap();
+    let uri = "file:///tmp/hover-capture.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -123,7 +125,9 @@ fn hover_over_builtin_function_returns_signature_and_doc() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/hover-builtin.tarn.yaml").unwrap();
+    let uri = "file:///tmp/hover-builtin.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     // A minimal fixture using a builtin. We don't need the main
     // FIXTURE here because builtin hovers don't consult the document
     // at all — but we still have to open a valid file or the hover
@@ -162,7 +166,7 @@ fn hover_over_top_level_schema_key_returns_description() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/hover-schema.tarn.yaml").unwrap();
+    let uri = "file:///tmp/hover-schema.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -191,7 +195,7 @@ fn hover_over_plain_text_returns_null() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/hover-none.tarn.yaml").unwrap();
+    let uri = "file:///tmp/hover-none.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -228,7 +232,7 @@ fn find_substring_column(source: &str, line: usize, needle: &str) -> usize {
     })
 }
 
-fn request_hover(client_conn: &Connection, uri: &Url, position: Position) -> Option<Hover> {
+fn request_hover(client_conn: &Connection, uri: &Uri, position: Position) -> Option<Hover> {
     let req_id: RequestId = 7001.into();
     let params = HoverParams {
         text_document_position_params: TextDocumentPositionParams {
@@ -275,12 +279,15 @@ fn request_hover(client_conn: &Connection, uri: &Url, position: Position) -> Opt
 
 /// Drain the `publishDiagnostics` notification that `didOpen` triggers,
 /// so subsequent `recv` calls don't pick it up by accident.
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -337,7 +344,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),
