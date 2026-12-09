@@ -250,9 +250,12 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         assert_eq!(absolute_path(Path::new(".")), cwd);
         assert_eq!(absolute_path(Path::new("./a/./b")), cwd.join("a").join("b"));
+        // An absolute path keeps its root (`/`, or `D:\` on Windows, where
+        // `/x` alone is relative to the current drive) and its `..`.
+        let root = cwd.ancestors().last().unwrap();
         assert_eq!(
-            absolute_path(Path::new("/x/./y/../z")),
-            PathBuf::from("/x/y/../z")
+            absolute_path(&root.join("x/./y/../z")),
+            root.join("x").join("y").join("..").join("z")
         );
     }
 
