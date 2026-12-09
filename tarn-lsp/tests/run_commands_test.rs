@@ -243,3 +243,138 @@ fn diff_last_passing_returns_no_baseline_when_fixture_absent() {
         .unwrap()
         .contains("no passing run"));
 }
+
+/// A local API that answers 200 only to requests carrying `X-Team: api`
+/// and 401 to the rest, until dropped.
+struct TeamApi {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TeamApi {
+    fn start() -> Self {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                let mut buf = [0u8; 2048];
+                let read = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..read]).to_lowercase();
+                let status = if request.contains("x-team: api") {
+                    "200 OK"
+                } else {
+                    "401 Unauthorized"
+                };
+                let _ = stream.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        Self {
+            port,
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for TeamApi {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Every `latest-passed.json` under `dir`.
+fn latest_passed_fixtures(dir: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for path in entries.flatten().map(|e| e.path()) {
+        if path.is_dir() {
+            found.extend(latest_passed_fixtures(&path));
+        } else if path.file_name().is_some_and(|n| n == "latest-passed.json") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn run_file_applies_project_defaults_and_redaction_and_records_fixtures() {
+    let api = TeamApi::start();
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("tarn.config.yaml"),
+        "defaults:\n  headers:\n    X-Team: api\nredaction:\n  headers: [x-team]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.path().join("tests")).unwrap();
+    let path = dir.path().join("tests/team.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: team
+tests:
+  allowed:
+    steps:
+      - name: with the project header
+        request:
+          method: GET
+          url: "http://127.0.0.1:{port}/team"
+        assert:
+          status: 200
+  created:
+    steps:
+      - name: expects 201
+        request:
+          method: GET
+          url: "http://127.0.0.1:{port}/team"
+        assert:
+          status: 201
+"#,
+            port = api.port
+        ),
+    )
+    .unwrap();
+
+    let envelope = execute_run_file(
+        &RunFileArgs {
+            file: path.display().to_string(),
+            env: None,
+        },
+        &CapturingSink::new(),
+    )
+    .expect("run_file ok");
+
+    let tests = &envelope.data["files"][0]["tests"];
+    assert_eq!(tests[0]["status"], "PASSED", "{}", envelope.data);
+    let failed_step = &tests[1]["steps"][0];
+    assert_eq!(failed_step["response_status"], 200, "{failed_step}");
+    assert_eq!(failed_step["request"]["headers"]["X-Team"], "***");
+
+    let fixtures = latest_passed_fixtures(&dir.path().join(".tarn/fixtures"));
+    assert_eq!(
+        fixtures.len(),
+        1,
+        "one passing step, one fixture: {fixtures:?}"
+    );
+}

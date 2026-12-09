@@ -46,9 +46,8 @@ pub struct FixtureWriteConfig {
     /// Master switch. The CLI flips this off via `--no-fixtures`.
     pub enabled: bool,
     /// Absolute path to the workspace root the fixtures are written
-    /// under. The runner resolves this via `load_project_context`
-    /// before invoking `run_file_*`; LSP clients resolve it from the
-    /// workspace folder URI.
+    /// under: the root of the project the run belongs to
+    /// ([`crate::project::Project`]).
     pub workspace_root: PathBuf,
     /// How many rolling-history fixtures to keep per step, on top of
     /// `latest-passed.json`. The CLI overrides this via

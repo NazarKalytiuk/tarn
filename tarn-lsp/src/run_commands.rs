@@ -42,10 +42,10 @@ use lsp_server::{ErrorCode, Notification, ResponseError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tarn::assert::types::{FileResult, RunResult, StepResult, TestResult};
-use tarn::config;
-use tarn::env;
-use tarn::model::{HttpTransportConfig, TestFile};
+use tarn::model::TestFile;
 use tarn::parser;
+use tarn::project::Project;
+use tarn::report::fixture_writer::FixtureWriteConfig;
 use tarn::report::progress::{ProgressReporter, ReportContext};
 use tarn::runner::{self, RunOptions};
 
@@ -419,41 +419,27 @@ fn run_file_internal(
     let mut test_file: TestFile = parser::parse_file(file_path)
         .map_err(|e| invalid_params(format!("failed to parse `{}`: {}", file_path.display(), e)))?;
 
-    let file_dir = file_path.parent().unwrap_or(Path::new("."));
-    // NAZ-466: discover the workspace root the same way the CLI does,
-    // walking up from the test file to find `tarn.config.yaml` /
-    // `tarn.env.yaml`. The previous behavior used the file's immediate
-    // parent as `project_root`, so a project config sitting at the repo
-    // root was invisible — env resolution worked by accident (the LSP
-    // does not require env files), but TLS settings (`insecure`,
-    // `cacert`) were silently dropped.
-    let project_root =
-        config::find_project_root(file_dir).unwrap_or_else(|| file_dir.to_path_buf());
-    let project_config = config::load_config(&project_root)
+    // The same preparation as `tarn run`: the project is found by
+    // walking up from the file to `tarn.config.yaml` / `tarn.env.yaml`,
+    // and its defaults, redaction, environment and run settings apply.
+    // Fixtures are recorded under the project root, which is where
+    // hover, `diffLastPassing` and `--from-recorded` read them.
+    let project = Project::discover(file_path.parent().unwrap_or(Path::new(".")))
         .map_err(|e| invalid_params(format!("failed to load tarn.config.yaml: {e}")))?;
-
-    let resolved_env = env::resolve_env_with_profiles(
-        &test_file.env,
-        env_name,
-        &[],
-        &project_root,
-        &project_config.env_file,
-        &project_config.environments,
-    )
-    .map_err(|e| invalid_params(format!("env resolution failed: {e}")))?;
-
-    if test_file.redaction.is_none() {
-        test_file.redaction = None;
-    }
+    project.apply_defaults(&mut test_file);
+    let resolved_env = project
+        .resolve_env(&test_file.env, env_name, &[])
+        .map_err(|e| invalid_params(format!("env resolution failed: {e}")))?;
 
     let reporter = ProgressSinkReporter::new(sink);
-    let opts = RunOptions {
-        http: HttpTransportConfig::merge(
-            &project_config.http_transport(),
-            &HttpTransportConfig::default(),
-        ),
+    let opts = project.run_options(&RunOptions {
+        fixtures: FixtureWriteConfig {
+            enabled: true,
+            workspace_root: project.root_dir.clone(),
+            ..FixtureWriteConfig::default()
+        },
         ..RunOptions::default()
-    };
+    });
     let selectors_vec = selectors.unwrap_or_default();
     let mut cookie_jars = std::collections::HashMap::new();
 

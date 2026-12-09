@@ -5,15 +5,14 @@ use std::process;
 
 use tarn::assert::types::RunResult;
 use tarn::bench;
-use tarn::config::{self, TarnConfig};
+use tarn::config;
 use tarn::cookie;
 use tarn::env;
 use tarn::error::TarnError;
 use tarn::format;
 use tarn::model::{HttpTransportConfig, HttpVersionPreference, TestFile};
+use tarn::project::Project;
 
-#[cfg(test)]
-use tarn::model::Defaults;
 use tarn::parser;
 use tarn::report::json::JsonOutputMode;
 use tarn::report::progress::{HumanProgress, NdjsonProgress, ProgressMode, ProgressReporter};
@@ -945,8 +944,7 @@ fn run_command(
     let agent = args.agent;
     let allow_exec_cli = flags.allow_exec;
     // The project (config, env files) is found from the first input.
-    let project = match load_project_context(paths.first().map(Path::new).unwrap_or(Path::new(".")))
-    {
+    let project = match Project::discover(paths.first().map(Path::new).unwrap_or(Path::new("."))) {
         Ok(project) => project,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -1070,10 +1068,7 @@ fn run_command(
         return e.exit_code();
     }
     // Same for the HTTP transport (missing cacert/cert/key, bad proxy).
-    if let Err(e) = tarn::http::HttpClient::new(&resolve_http_transport_config(
-        &project.config,
-        &cli_http_transport,
-    )) {
+    if let Err(e) = tarn::http::HttpClient::new(&project.http_transport(&cli_http_transport)) {
         eprintln!("Error: {}", e);
         return e.exit_code();
     }
@@ -1139,7 +1134,9 @@ fn run_command(
         dry_run,
         http: cli_http_transport,
         cookie_jar_per_test,
-        fail_fast_within_test: project.config.fail_fast_within_test,
+        // `tarn.config.yaml` can turn this on; each file's project
+        // applies it (`Project::run_options`).
+        fail_fast_within_test: false,
         verbose_responses,
         max_body_bytes: max_body,
         fixtures: fixture_config,
@@ -3084,17 +3081,15 @@ fn prepare_file_run(
     ),
     TarnError,
 > {
-    let path = Path::new(file_path);
-    let mut test_file = parsed.clone();
-    let project = load_project_context(path.parent().unwrap_or(Path::new(".")))?;
-    apply_project_defaults(&mut test_file, &project.config);
-    apply_cli_extra_redact_headers(&mut test_file, extra_redact_headers);
-    let file_run_opts = runner::RunOptions {
-        http: resolve_http_transport_config(&project.config, &run_opts.http),
-        ..run_opts.clone()
-    };
-    let resolved_env = resolve_env_for_file(&test_file, path, env_name, cli_vars)?;
-    Ok((test_file, resolved_env, file_run_opts))
+    let mut prepared = tarn::project::prepare_file(
+        Path::new(file_path),
+        parsed.clone(),
+        env_name,
+        cli_vars,
+        run_opts,
+    )?;
+    apply_cli_extra_redact_headers(&mut prepared.test_file, extra_redact_headers);
+    Ok((prepared.test_file, prepared.env, prepared.opts))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3547,19 +3542,17 @@ fn bench_command(args: &BenchArgs) -> i32 {
             return e.exit_code();
         }
     };
-    let project = match load_project_context(file_path.parent().unwrap_or(Path::new("."))) {
+    let project = match Project::discover(file_path.parent().unwrap_or(Path::new("."))) {
         Ok(project) => project,
         Err(e) => {
             eprintln!("Error: {}", e);
             return e.exit_code();
         }
     };
-    apply_project_defaults(&mut test_file, &project.config);
-    let http_transport =
-        resolve_http_transport_config(&project.config, &args.transport.to_config());
+    project.apply_defaults(&mut test_file);
 
     let resolved_env =
-        match resolve_env_for_file(&test_file, file_path, args.env_name.as_deref(), &cli_vars) {
+        match project.resolve_env(&test_file.env, args.env_name.as_deref(), &cli_vars) {
             Ok(e) => e,
             Err(e) => {
                 eprintln!("Error: {}", e);
@@ -3578,11 +3571,11 @@ fn bench_command(args: &BenchArgs) -> i32 {
             max_p99_ms: args.fail_above_p99_ms,
         },
     };
-    let run_opts = runner::RunOptions {
-        http: http_transport,
+    let run_opts = project.run_options(&runner::RunOptions {
+        http: args.transport.to_config(),
         allow_exec: project.config.allow_exec,
         ..runner::RunOptions::default()
-    };
+    });
     let target = bench::BenchTarget {
         test: args.test.clone(),
         step: args.step.clone(),
@@ -3675,7 +3668,7 @@ fn resolve_files_with_report(
     if !paths.is_empty() {
         return runner::discover_inputs(paths, &opts);
     }
-    let project = load_project_context(Path::new("."))?;
+    let project = Project::discover(Path::new("."))?;
     let tests_dir = project.root_dir.join(&project.config.test_dir);
     if tests_dir.is_dir() {
         runner::discover_test_files_with_report(&tests_dir, &opts)
@@ -3831,7 +3824,8 @@ fn validate_file(path: &Path, env: &EnvSelection) -> Vec<tarn::validation::Valid
     let Ok(test_file) = parser::parse_str(&source, path) else {
         return messages;
     };
-    match resolve_env_for_file(&test_file, path, env.name, &env.vars) {
+    let project = Project::discover(path.parent().unwrap_or(Path::new(".")));
+    match project.and_then(|project| project.resolve_env(&test_file.env, env.name, &env.vars)) {
         Ok(resolved) => messages.extend(tarn::validation::undefined_env_warnings(
             path, &source, &resolved,
         )),
@@ -4681,93 +4675,6 @@ fn default_hurl_output_path(path: &Path) -> PathBuf {
     parent.join(format!("{stem}.tarn.yaml"))
 }
 
-#[derive(Debug, Clone)]
-struct ProjectContext {
-    root_dir: PathBuf,
-    config: TarnConfig,
-}
-
-fn load_project_context(start_dir: &Path) -> Result<ProjectContext, TarnError> {
-    let start_dir = absolute_path(start_dir);
-    // Normalize to a directory: callers frequently pass a file path (e.g.
-    // `tarn run tests/health.tarn.yaml`) and downstream code treats
-    // `root_dir` as a directory for `.join("tests")`,
-    // `.join(".tarn/last-run.json")`, etc. Without this step those joins
-    // would produce `<file>/…` which is not a valid filesystem path.
-    let search_root = if start_dir.is_file() {
-        start_dir
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| start_dir.clone())
-    } else {
-        start_dir.clone()
-    };
-    let root_dir = config::find_project_root(&search_root).unwrap_or(search_root);
-    let config = config::load_config(&root_dir)?;
-    // Freeze the faker RNG seed for this process before any
-    // interpolation runs. `TARN_FAKER_SEED` wins over the config
-    // field; both are optional (see NAZ-398).
-    tarn::faker::init_seed_from_sources(config.faker.as_ref().and_then(|f| f.seed));
-    Ok(ProjectContext { root_dir, config })
-}
-
-fn resolve_env_for_file(
-    test_file: &TestFile,
-    file_path: &Path,
-    env_name: Option<&str>,
-    cli_vars: &[(String, String)],
-) -> Result<std::collections::HashMap<String, String>, TarnError> {
-    let start_dir = file_path.parent().unwrap_or(Path::new("."));
-    let project = load_project_context(start_dir)?;
-    env::resolve_env_with_profiles(
-        &test_file.env,
-        env_name,
-        cli_vars,
-        &project.root_dir,
-        &project.config.env_file,
-        &project.config.environments,
-    )
-}
-
-fn apply_project_defaults(test_file: &mut TestFile, config: &TarnConfig) {
-    let project_defaults = config.request_defaults();
-    let defaults = test_file
-        .defaults
-        .get_or_insert_with(|| project_defaults.clone());
-
-    for (key, value) in &project_defaults.headers {
-        defaults
-            .headers
-            .entry(key.clone())
-            .or_insert_with(|| value.clone());
-    }
-    if defaults.auth.is_none() {
-        defaults.auth = project_defaults.auth.clone();
-    }
-    if defaults.timeout.is_none() {
-        defaults.timeout = project_defaults.timeout;
-    }
-    if defaults.connect_timeout.is_none() {
-        defaults.connect_timeout = project_defaults.connect_timeout;
-    }
-    if defaults.follow_redirects.is_none() {
-        defaults.follow_redirects = project_defaults.follow_redirects;
-    }
-    if defaults.max_redirs.is_none() {
-        defaults.max_redirs = project_defaults.max_redirs;
-    }
-    if defaults.retries.is_none() {
-        defaults.retries = project_defaults.retries;
-    }
-    if defaults.delay.is_none() {
-        defaults.delay = project_defaults.delay.clone();
-    }
-
-    if test_file.redaction.is_none() {
-        test_file.redaction = config.redaction.clone();
-    }
-}
-
 /// Merge `--redact-header` CLI values into `test_file.redaction` after
 /// the project/file redaction config has already been resolved. Uses
 /// `RedactionConfig::merge_headers` so the CLI can only widen — never
@@ -4784,13 +4691,6 @@ fn apply_cli_extra_redact_headers(test_file: &mut TestFile, extra: &[String]) {
     redaction.merge_headers(extra.iter().map(String::as_str));
 }
 
-fn resolve_http_transport_config(
-    config: &TarnConfig,
-    cli_http_transport: &HttpTransportConfig,
-) -> HttpTransportConfig {
-    HttpTransportConfig::merge(&config.http_transport(), cli_http_transport)
-}
-
 fn cli_http_version(http1_1: bool, http2: bool) -> Option<HttpVersionPreference> {
     if http1_1 {
         Some(HttpVersionPreference::Http1_1)
@@ -4801,18 +4701,8 @@ fn cli_http_version(http1_1: bool, http2: bool) -> Option<HttpVersionPreference>
     }
 }
 
-fn absolute_path(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path)
-    }
-}
-
 fn env_command(json: bool) -> i32 {
-    let project = match load_project_context(Path::new(".")) {
+    let project = match Project::discover(Path::new(".")) {
         Ok(project) => project,
         Err(e) => {
             eprintln!("Error: {}", e);
@@ -5089,59 +4979,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_env_for_file_uses_project_root_config() {
-        let dir = tempfile::tempdir().unwrap();
-        let tests_dir = dir.path().join("suite");
-        std::fs::create_dir_all(&tests_dir).unwrap();
-        std::fs::write(
-            dir.path().join("tarn.config.yaml"),
-            "test_dir: suite\nenv_file: custom.env.yaml\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("custom.env.yaml"),
-            "base_url: http://from-root\n",
-        )
-        .unwrap();
-
-        let test_path = tests_dir.join("health.tarn.yaml");
-        std::fs::write(
-            &test_path,
-            "name: Health\nsteps:\n  - name: GET\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/health\"\n",
-        )
-        .unwrap();
-
-        let test_file = parser::parse_file(&test_path).unwrap();
-        let env = resolve_env_for_file(&test_file, &test_path, None, &[]).unwrap();
-
-        assert_eq!(env.get("base_url").unwrap(), "http://from-root");
-    }
-
-    #[test]
-    fn resolve_env_for_file_finds_default_env_root_without_config() {
-        let dir = tempfile::tempdir().unwrap();
-        let tests_dir = dir.path().join("tests");
-        std::fs::create_dir_all(&tests_dir).unwrap();
-        std::fs::write(
-            dir.path().join("tarn.env.yaml"),
-            "base_url: http://from-root\n",
-        )
-        .unwrap();
-
-        let test_path = tests_dir.join("health.tarn.yaml");
-        std::fs::write(
-            &test_path,
-            "name: Health\nsteps:\n  - name: GET\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/health\"\n",
-        )
-        .unwrap();
-
-        let test_file = parser::parse_file(&test_path).unwrap();
-        let env = resolve_env_for_file(&test_file, &test_path, None, &[]).unwrap();
-
-        assert_eq!(env.get("base_url").unwrap(), "http://from-root");
-    }
-
-    #[test]
     fn fmt_command_rewrites_unformatted_file() {
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("example.tarn.yaml");
@@ -5352,223 +5189,6 @@ steps:
 
         let html_output = std::fs::read_to_string(&html_path).unwrap();
         assert!(html_output.starts_with("<!DOCTYPE html>"));
-    }
-
-    #[test]
-    fn apply_project_defaults_fills_missing_timeout_and_retries() {
-        let mut test_file = TestFile {
-            version: None,
-            name: "test".into(),
-            description: None,
-            tags: vec![],
-            openapi_operation_ids: None,
-            env: Default::default(),
-            redaction: None,
-            defaults: Some(Defaults {
-                headers: Default::default(),
-                auth: None,
-                timeout: None,
-                connect_timeout: None,
-                follow_redirects: None,
-                max_redirs: None,
-                retries: None,
-                delay: None,
-            }),
-            setup: vec![],
-            teardown: vec![],
-            tests: Default::default(),
-            steps: vec![],
-            cookies: None,
-            serial_only: false,
-            group: None,
-        };
-
-        apply_project_defaults(
-            &mut test_file,
-            &TarnConfig {
-                test_dir: "tests".into(),
-                env_file: "tarn.env.yaml".into(),
-                timeout: 1234,
-                retries: 2,
-                parallel: true,
-                defaults: None,
-                redaction: None,
-                environments: Default::default(),
-                proxy: None,
-                no_proxy: None,
-                cacert: None,
-                cert: None,
-                key: None,
-                insecure: false,
-                fail_fast_within_test: false,
-                parallel_opt_in: None,
-                allow_exec: false,
-                faker: None,
-            },
-        );
-
-        let defaults = test_file.defaults.unwrap();
-        assert_eq!(defaults.timeout, Some(1234));
-        assert_eq!(defaults.retries, Some(2));
-    }
-
-    #[test]
-    fn apply_project_defaults_preserves_file_level_values() {
-        let mut test_file = TestFile {
-            version: None,
-            name: "test".into(),
-            description: None,
-            tags: vec![],
-            openapi_operation_ids: None,
-            env: Default::default(),
-            redaction: None,
-            defaults: Some(Defaults {
-                headers: Default::default(),
-                auth: None,
-                timeout: Some(5000),
-                connect_timeout: None,
-                follow_redirects: None,
-                max_redirs: None,
-                retries: Some(4),
-                delay: None,
-            }),
-            setup: vec![],
-            teardown: vec![],
-            tests: Default::default(),
-            steps: vec![],
-            cookies: None,
-            serial_only: false,
-            group: None,
-        };
-
-        apply_project_defaults(
-            &mut test_file,
-            &TarnConfig {
-                test_dir: "tests".into(),
-                env_file: "tarn.env.yaml".into(),
-                timeout: 1234,
-                retries: 2,
-                parallel: false,
-                defaults: Some(tarn::config::ProjectDefaults {
-                    headers: [("X-Project".into(), "1".into())].into(),
-                    connect_timeout: Some(250),
-                    follow_redirects: Some(false),
-                    max_redirs: Some(3),
-                    delay: Some("100ms".into()),
-                    ..Default::default()
-                }),
-                redaction: Some(tarn::model::RedactionConfig {
-                    headers: vec!["authorization".into()],
-                    replacement: "[hidden]".into(),
-                    env_vars: vec![],
-                    captures: vec![],
-                }),
-                environments: Default::default(),
-                proxy: None,
-                no_proxy: None,
-                cacert: None,
-                cert: None,
-                key: None,
-                insecure: false,
-                fail_fast_within_test: false,
-                parallel_opt_in: None,
-                allow_exec: false,
-                faker: None,
-            },
-        );
-
-        let defaults = test_file.defaults.unwrap();
-        assert_eq!(defaults.timeout, Some(5000));
-        assert_eq!(defaults.retries, Some(4));
-        assert_eq!(defaults.connect_timeout, Some(250));
-        assert_eq!(defaults.follow_redirects, Some(false));
-        assert_eq!(defaults.max_redirs, Some(3));
-        assert_eq!(defaults.delay.as_deref(), Some("100ms"));
-        assert_eq!(
-            defaults.headers.get("X-Project").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(test_file.redaction.unwrap().replacement, "[hidden]");
-    }
-
-    #[test]
-    fn resolve_http_transport_config_prefers_cli_values() {
-        let config = TarnConfig {
-            test_dir: "tests".into(),
-            env_file: "tarn.env.yaml".into(),
-            timeout: 10000,
-            retries: 0,
-            parallel: false,
-            defaults: None,
-            redaction: None,
-            environments: Default::default(),
-            proxy: Some("http://project-proxy:8080".into()),
-            no_proxy: Some("project.local".into()),
-            cacert: Some("project-ca.pem".into()),
-            cert: Some("project-cert.pem".into()),
-            key: Some("project-key.pem".into()),
-            insecure: false,
-            fail_fast_within_test: false,
-            parallel_opt_in: None,
-            allow_exec: false,
-            faker: None,
-        };
-
-        let transport = resolve_http_transport_config(
-            &config,
-            &HttpTransportConfig {
-                proxy: Some("http://cli-proxy:9090".into()),
-                no_proxy: Some("cli.local".into()),
-                cacert: Some("cli-ca.pem".into()),
-                cert: Some("cli-cert.pem".into()),
-                key: Some("cli-key.pem".into()),
-                insecure: true,
-                http_version: None,
-            },
-        );
-
-        assert_eq!(transport.proxy.as_deref(), Some("http://cli-proxy:9090"));
-        assert_eq!(transport.no_proxy.as_deref(), Some("cli.local"));
-        assert_eq!(transport.cacert.as_deref(), Some("cli-ca.pem"));
-        assert_eq!(transport.cert.as_deref(), Some("cli-cert.pem"));
-        assert_eq!(transport.key.as_deref(), Some("cli-key.pem"));
-        assert!(transport.insecure);
-    }
-
-    #[test]
-    fn resolve_http_transport_config_uses_project_defaults() {
-        let config = TarnConfig {
-            test_dir: "tests".into(),
-            env_file: "tarn.env.yaml".into(),
-            timeout: 10000,
-            retries: 0,
-            parallel: false,
-            defaults: None,
-            redaction: None,
-            environments: Default::default(),
-            proxy: Some("http://project-proxy:8080".into()),
-            no_proxy: Some("localhost".into()),
-            cacert: Some("project-ca.pem".into()),
-            cert: Some("project-cert.pem".into()),
-            key: Some("project-key.pem".into()),
-            insecure: true,
-            fail_fast_within_test: false,
-            parallel_opt_in: None,
-            allow_exec: false,
-            faker: None,
-        };
-
-        let transport = resolve_http_transport_config(&config, &HttpTransportConfig::default());
-
-        assert_eq!(
-            transport.proxy.as_deref(),
-            Some("http://project-proxy:8080")
-        );
-        assert_eq!(transport.no_proxy.as_deref(), Some("localhost"));
-        assert_eq!(transport.cacert.as_deref(), Some("project-ca.pem"));
-        assert_eq!(transport.cert.as_deref(), Some("project-cert.pem"));
-        assert_eq!(transport.key.as_deref(), Some("project-key.pem"));
-        assert!(transport.insecure);
     }
 
     #[test]

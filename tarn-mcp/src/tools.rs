@@ -2,11 +2,12 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tarn::assert::types::RunResult;
 use tarn::config;
-use tarn::env;
 use tarn::fix_plan::generate_fix_plan_from_report;
 use tarn::model::HttpTransportConfig;
 use tarn::parser;
+use tarn::project::Project;
 use tarn::report;
+use tarn::report::fixture_writer::FixtureWriteConfig;
 use tarn::report::summary::{FailuresDoc, SummaryDoc};
 use tarn::runner::{self, RunOptions};
 
@@ -284,51 +285,50 @@ struct RunOutputs {
     executed_files: Vec<String>,
 }
 
-/// Project-wide problems would fail every file identically: an unknown
-/// `env`, an unset `${VAR}` in a shared env file, or an unusable HTTP
-/// transport (missing `cacert`, bad proxy). Refuse the run before
-/// creating a run directory. Per-file problems (a file's own YAML or
-/// inline `env:`) are reported as that file's failure instead.
-fn check_project_preflight(
+/// The project of the run. Project-wide problems would fail every file
+/// identically: a broken `tarn.config.yaml`, an unknown `env`, an unset
+/// `${VAR}` in a shared env file, or an unusable HTTP transport (missing
+/// `cacert`, bad proxy). Refuse the run before creating a run directory.
+/// Per-file problems (a file's own YAML or inline `env:`) are reported as
+/// that file's failure instead.
+fn load_project_for_run(
     workspace_root: &Path,
     env_name: Option<&str>,
     cli_vars: &[(String, String)],
     opts: &RunOptions,
-) -> Result<(), ToolError> {
+) -> Result<Project, ToolError> {
     let data = json!({
         "workspace_root": workspace_root.display().to_string(),
         "env": env_name,
     });
-    let project_config = config::load_config(workspace_root)
-        .map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data.clone()))?;
-    env::resolve_env_with_profiles(
-        &std::collections::HashMap::new(),
-        env_name,
-        cli_vars,
-        workspace_root,
-        &project_config.env_file,
-        &project_config.environments,
-    )
-    .map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data.clone()))?;
-    let transport = HttpTransportConfig::merge(&project_config.http_transport(), &opts.http);
-    tarn::http::HttpClient::new(&transport)
-        .map(|_| ())
-        .map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data))
+    let preflight = || {
+        let project = Project::at(workspace_root.to_path_buf())?;
+        project.resolve_env(&std::collections::HashMap::new(), env_name, cli_vars)?;
+        tarn::http::HttpClient::new(&project.http_transport(&opts.http))?;
+        Ok::<_, tarn::error::TarnError>(project)
+    };
+    preflight().map_err(|e| ToolError::new(ERR_PARSE, e.to_string()).with_data(data))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Run `files` like `tarn run` and persist the run under
+/// `.tarn/runs/<id>/`: each file gets the project's defaults, redaction,
+/// environment and run settings, and fixtures are recorded for later
+/// `tarn_inspect`, hover and `--from-recorded`.
 fn execute_and_persist(
     cwd: &ResolvedCwd,
     files: &[String],
     env_name: Option<&str>,
     cli_vars: &[(String, String)],
-    tag_filter: &[String],
-    selectors: &[tarn::selector::Selector],
+    selection: runner::Selection<'_>,
     opts: &RunOptions,
     extra_args: &[String],
 ) -> Result<RunOutputs, ToolError> {
     let started_at = chrono::Utc::now();
     let start_instant = std::time::Instant::now();
+    let runner::Selection {
+        tags: tag_filter,
+        selectors,
+    } = selection;
 
     // Workspace anchor: explicit cwd is authoritative; otherwise walk
     // up from the resolved cwd to find the tarn project root, matching
@@ -339,7 +339,15 @@ fn execute_and_persist(
         config::find_project_root(&cwd.path).unwrap_or_else(|| cwd.path.clone())
     };
 
-    check_project_preflight(&workspace_root, env_name, cli_vars, opts)?;
+    let project = load_project_for_run(&workspace_root, env_name, cli_vars, opts)?;
+    let opts = RunOptions {
+        fixtures: FixtureWriteConfig {
+            enabled: true,
+            workspace_root: workspace_root.clone(),
+            ..opts.fixtures.clone()
+        },
+        ..project.run_options(opts)
+    };
 
     let run_id = report::run_dir::generate_run_id(started_at);
     let run_dir = report::run_dir::ensure_run_directory(&workspace_root, &run_id).map_err(|e| {
@@ -370,63 +378,36 @@ fn execute_and_persist(
 
     let mut file_results = Vec::new();
     for file_path in files {
-        let fp = Path::new(file_path);
-        // A file that cannot be parsed fails on its own; the other
-        // files still run (same rule as the CLI).
-        let test_file = match parser::parse_file(fp) {
-            Ok(test_file) => test_file,
-            Err(e) => {
-                file_results.push(runner::file_error_result(file_path, &e));
-                continue;
+        // A file that cannot be parsed, or whose own `env:` does not
+        // resolve, fails on its own; the other files still run (same
+        // rule as the CLI).
+        let result = parser::parse_file(Path::new(file_path)).and_then(|mut test_file| {
+            // Same rule as the CLI: a file the filters exclude entirely
+            // is neither run nor reported as a passed, empty file.
+            if (!tag_filter.is_empty() || !selectors.is_empty())
+                && runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) == 0
+            {
+                return Ok(None);
             }
-        };
-        // Same rule as the CLI: a file the filters exclude entirely is
-        // neither run nor reported as a passed, empty file.
-        if (!tag_filter.is_empty() || !selectors.is_empty())
-            && runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) == 0
-        {
-            continue;
+            project.apply_defaults(&mut test_file);
+            let env = project.resolve_env(&test_file.env, env_name, cli_vars)?;
+            let mut cookie_jars = std::collections::HashMap::new();
+            runner::run_file_with_cookie_jars(
+                &test_file,
+                file_path,
+                &env,
+                selection,
+                &opts,
+                &mut cookie_jars,
+                None,
+            )
+            .map(Some)
+        });
+        match result {
+            Ok(Some(result)) => file_results.push(result),
+            Ok(None) => {}
+            Err(e) => file_results.push(runner::file_error_result(file_path, &e)),
         }
-
-        let project_config = config::load_config(&workspace_root).map_err(|e| {
-            ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({
-                "workspace_root": workspace_root.display().to_string(),
-            }))
-        })?;
-        let resolved_env = match env::resolve_env_with_profiles(
-            &test_file.env,
-            env_name,
-            cli_vars,
-            &workspace_root,
-            &project_config.env_file,
-            &project_config.environments,
-        ) {
-            Ok(resolved) => resolved,
-            Err(e) => {
-                file_results.push(runner::file_error_result(file_path, &e));
-                continue;
-            }
-        };
-
-        // NAZ-466: merge `tarn.config.yaml` HTTP transport (insecure,
-        // cacert, cert/key, proxy, etc.) into the per-file RunOptions
-        // before invoking the runner. The MCP path previously called
-        // `runner::run_file` with `opts.http` left at default, which
-        // silently dropped TLS bypass and custom CA settings configured
-        // in the project file.
-        let file_opts = RunOptions {
-            http: HttpTransportConfig::merge(&project_config.http_transport(), &opts.http),
-            ..opts.clone()
-        };
-
-        // The runner's `run_file` already emits file/test/step events
-        // via its observer hook when one is provided; the agent path
-        // only needs the terminal run_completed envelope so tools/list
-        // consumers still get a clean stream for --agent-style tailing.
-        let result = runner::run_file(&test_file, file_path, &resolved_env, tag_filter, &file_opts)
-            .unwrap_or_else(|e| runner::file_error_result(file_path, &e));
-
-        file_results.push(result);
     }
 
     let run_result = RunResult {
@@ -621,9 +602,9 @@ fn build_run_opts_with(allow_exec: bool) -> RunOptions {
         fail_fast_within_test: false,
         verbose_responses: false,
         max_body_bytes: runner::DEFAULT_MAX_BODY_BYTES,
-        // Fixture writing is CLI-facing; the MCP path has no reliable
-        // workspace anchor for per-run fixtures, so keep it off.
-        fixtures: tarn::report::fixture_writer::FixtureWriteConfig::default(),
+        // Switched on under the run's workspace root by
+        // `execute_and_persist`, which knows it.
+        fixtures: FixtureWriteConfig::default(),
         // NAZ-464: shell `command:` steps remain inert by default in
         // the MCP path. Agents must pass `allow_exec: true` in their
         // tool params to opt in — the agent is the human's proxy
@@ -686,8 +667,10 @@ pub fn tarn_run(params: &Value) -> Result<Value, ToolError> {
         &files,
         env_name,
         &cli_vars,
-        &tag_filter,
-        &[],
+        runner::Selection {
+            tags: &tag_filter,
+            selectors: &[],
+        },
         &opts,
         &["tarn-mcp".to_string(), "run".to_string()],
     )?;
@@ -1002,13 +985,15 @@ pub fn tarn_rerun_failed(params: &Value) -> Result<Value, ToolError> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let opts = build_run_opts_with(allow_exec);
-    let outputs = execute_and_persist_with_selectors(
+    let outputs = execute_and_persist(
         &cwd,
         &files,
         env_name,
         &cli_vars,
-        &[],
-        &selectors,
+        runner::Selection {
+            tags: &[],
+            selectors: &selectors,
+        },
         &opts,
         &["tarn-mcp".to_string(), "rerun".to_string()],
     )?;
@@ -1051,211 +1036,6 @@ pub fn tarn_rerun_failed(params: &Value) -> Result<Value, ToolError> {
         );
     }
     Ok(response)
-}
-
-// Same contract as `execute_and_persist` but applies a selector list so
-// rerun narrows execution to specific `(file, test)` pairs via
-// `runner::run_file_with_cookie_jars`. Kept separate rather than
-// threading an optional slice through `execute_and_persist` because
-// the non-rerun path has no selectors at all.
-#[allow(clippy::too_many_arguments)]
-fn execute_and_persist_with_selectors(
-    cwd: &ResolvedCwd,
-    files: &[String],
-    env_name: Option<&str>,
-    cli_vars: &[(String, String)],
-    tag_filter: &[String],
-    selectors: &[tarn::selector::Selector],
-    opts: &RunOptions,
-    extra_args: &[String],
-) -> Result<RunOutputs, ToolError> {
-    let started_at = chrono::Utc::now();
-    let start_instant = std::time::Instant::now();
-
-    let workspace_root = if cwd.explicit {
-        cwd.path.clone()
-    } else {
-        config::find_project_root(&cwd.path).unwrap_or_else(|| cwd.path.clone())
-    };
-
-    check_project_preflight(&workspace_root, env_name, cli_vars, opts)?;
-
-    let run_id = report::run_dir::generate_run_id(started_at);
-    let run_dir = report::run_dir::ensure_run_directory(&workspace_root, &run_id).map_err(|e| {
-        ToolError::new(
-            ERR_RUN_FAILED,
-            format!(
-                "Failed to create run directory under {}/.tarn/runs: {}",
-                workspace_root.display(),
-                e
-            ),
-        )
-        .with_data(json!({ "workspace_root": workspace_root.display().to_string() }))
-    })?;
-
-    let events = match tarn::report::event_stream::EventStream::new(
-        run_dir.join("events.jsonl"),
-        run_id.clone(),
-    ) {
-        Ok(s) => Some(std::sync::Arc::new(s)),
-        Err(_) => None,
-    };
-    if let Some(ref ev) = events {
-        ev.emit_run_started(files, false, extra_args);
-    }
-
-    let mut file_results = Vec::new();
-    for file_path in files {
-        let fp = Path::new(file_path);
-        // A file that cannot be parsed fails on its own; the other
-        // files still run (same rule as the CLI).
-        let test_file = match parser::parse_file(fp) {
-            Ok(test_file) => test_file,
-            Err(e) => {
-                file_results.push(runner::file_error_result(file_path, &e));
-                continue;
-            }
-        };
-        if runner::planned_test_steps(file_path, &test_file, tag_filter, selectors) == 0 {
-            continue;
-        }
-        let project_config = config::load_config(&workspace_root).map_err(|e| {
-            ToolError::new(ERR_PARSE, e.to_string()).with_data(json!({
-                "workspace_root": workspace_root.display().to_string(),
-            }))
-        })?;
-        let resolved_env = match env::resolve_env_with_profiles(
-            &test_file.env,
-            env_name,
-            cli_vars,
-            &workspace_root,
-            &project_config.env_file,
-            &project_config.environments,
-        ) {
-            Ok(resolved) => resolved,
-            Err(e) => {
-                file_results.push(runner::file_error_result(file_path, &e));
-                continue;
-            }
-        };
-
-        // NAZ-466: same project-config TLS merge as `execute_and_persist`
-        // — without it the rerun path (`tarn_rerun_failed`) would skip
-        // `insecure`/`cacert` from `tarn.config.yaml` even when the
-        // original run honored them via the CLI.
-        let file_opts = RunOptions {
-            http: HttpTransportConfig::merge(&project_config.http_transport(), &opts.http),
-            ..opts.clone()
-        };
-
-        let mut cookie_jars: std::collections::HashMap<String, tarn::cookie::CookieJar> =
-            std::collections::HashMap::new();
-        let result = runner::run_file_with_cookie_jars(
-            &test_file,
-            file_path,
-            &resolved_env,
-            runner::Selection {
-                tags: tag_filter,
-                selectors,
-            },
-            &file_opts,
-            &mut cookie_jars,
-            None,
-        )
-        .unwrap_or_else(|e| runner::file_error_result(file_path, &e));
-        file_results.push(result);
-    }
-
-    let run_result = RunResult {
-        file_results,
-        duration_ms: start_instant.elapsed().as_millis() as u64,
-    };
-    let ended_at = chrono::Utc::now();
-    let exit_code = report::compute_exit_code(&run_result);
-
-    let report_json = report::json::render_with_rerun_source(
-        &run_result,
-        report::json::JsonOutputMode::Verbose,
-        report::RenderOptions::default(),
-        None,
-    );
-    if let Err(e) = std::fs::write(run_dir.join("report.json"), &report_json) {
-        return Err(ToolError::new(
-            ERR_RUN_FAILED,
-            format!("Failed to write report.json: {}", e),
-        ));
-    }
-    let state = report::state_writer::build_state_with_run_id(
-        &run_result,
-        started_at,
-        ended_at,
-        exit_code,
-        extra_args,
-        env_name.map(|s| s.to_string()),
-        cli_vars
-            .iter()
-            .find(|(k, _)| k == "base_url")
-            .map(|(_, v)| v.clone()),
-        Some(run_id.clone()),
-    );
-    let (summary_doc, failures_doc) = report::summary::build_summary_and_failures(
-        &run_result,
-        started_at,
-        ended_at,
-        exit_code,
-        Some(run_id.clone()),
-        None,
-    );
-    let _ = report::state_writer::write_state_to_dir(&run_dir, &state);
-    let _ = report::summary::write_summary_to_dir(&run_dir, &summary_doc);
-    let _ = report::summary::write_failures_to_dir(&run_dir, &failures_doc);
-    let tarn_dir = workspace_root.join(".tarn");
-    let _ = report::state_writer::write_state(&workspace_root, &state);
-    let _ = report::summary::write_summary_to_dir(&tarn_dir, &summary_doc);
-    let _ = report::summary::write_failures_to_dir(&tarn_dir, &failures_doc);
-    let _ = report::run_dir::copy_to_pointer(
-        &run_dir.join("report.json"),
-        &tarn_dir.join("last-run.json"),
-    );
-
-    if let Some(ref ev) = events {
-        let failed_files = run_result.file_results.iter().filter(|f| !f.passed).count();
-        let total_tests: usize = run_result
-            .file_results
-            .iter()
-            .map(|f| f.test_results.len())
-            .sum();
-        let failed_tests = run_result
-            .file_results
-            .iter()
-            .flat_map(|f| f.test_results.iter())
-            .filter(|t| !t.passed)
-            .count();
-        let outcome = tarn::report::event_stream::RunOutcome {
-            passed: run_result.passed(),
-            exit_code,
-            duration_ms: run_result.duration_ms,
-            files: run_result.total_files(),
-            tests: total_tests,
-            steps: run_result.total_steps(),
-            failed_files,
-            failed_tests,
-            failed_steps: run_result.failed_steps(),
-        };
-        ev.emit_run_completed(outcome);
-    }
-
-    Ok(RunOutputs {
-        run_id,
-        run_dir,
-        workspace_root,
-        run_result,
-        started_at,
-        ended_at,
-        exit_code,
-        selectors: selectors.to_vec(),
-        executed_files: files.to_vec(),
-    })
 }
 
 /// Read the persisted summary+failures for a run and render the concise
@@ -2038,29 +1818,18 @@ pub fn tarn_run_agent(params: &Value) -> Result<Value, ToolError> {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let opts = build_run_opts_with(allow_exec);
-    let outputs = if selectors.is_empty() {
-        execute_and_persist(
-            &cwd,
-            &files,
-            env_name,
-            &cli_vars,
-            &tag_filter,
-            &[],
-            &opts,
-            &["tarn-mcp".to_string(), "run-agent".to_string()],
-        )?
-    } else {
-        execute_and_persist_with_selectors(
-            &cwd,
-            &files,
-            env_name,
-            &cli_vars,
-            &tag_filter,
-            &selectors,
-            &opts,
-            &["tarn-mcp".to_string(), "run-agent".to_string()],
-        )?
-    };
+    let outputs = execute_and_persist(
+        &cwd,
+        &files,
+        env_name,
+        &cli_vars,
+        runner::Selection {
+            tags: &tag_filter,
+            selectors: &selectors,
+        },
+        &opts,
+        &["tarn-mcp".to_string(), "run-agent".to_string()],
+    )?;
 
     build_run_response(&outputs, ReportMode::Agent)
 }
