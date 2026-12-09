@@ -70,7 +70,7 @@ When you already know *which* step to open, go straight there — do not grep th
 tarn inspect last health.tarn.yaml::Health\ check::0 --format json
 ```
 
-`last` (or `latest`, or `@latest`) resolves to the most recent archive; `prev` resolves to the one before. The step-level view returns the same `failure_category` / `assertions` / `request` / `response` block shown below without having to parse the whole `report.json`.
+`last` (or `latest`, or `@latest`) resolves to the most recent finished run; `prev` resolves to the one before. A run still going, or one interrupted before it wrote its artifacts, is skipped (its id still works). The step-level view returns the same `failure_category` / `assertions` / `request` / `response` block shown below without having to parse the whole `report.json`.
 
 ## Failure JSON Excerpt
 

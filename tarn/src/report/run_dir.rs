@@ -62,10 +62,10 @@ pub fn ensure_run_directory(workspace_root: &Path, run_id: &str) -> io::Result<P
 /// that matches a directory under `<workspace_root>/.tarn/runs/`.
 ///
 /// Supported aliases:
-/// - `last` / `latest` / `@latest` → the most recent archive
-///   (lexically greatest `run_id`; the timestamp prefix keeps lexical
-///   and chronological order aligned).
-/// - `prev` → the archive immediately preceding the latest.
+/// - `last` / `latest` / `@latest` → the most recent finished run
+///   (lexically greatest `run_id` with [`FINISHED_MARKER`]; the
+///   timestamp prefix keeps lexical and chronological order aligned).
+/// - `prev` → the finished run immediately preceding that one.
 /// - Any other string → treated as a literal `run_id`; returned
 ///   verbatim only when the corresponding directory exists.
 ///
@@ -95,9 +95,21 @@ pub fn resolve_run_id(workspace_root: &Path, alias: &str) -> io::Result<String> 
     }
 }
 
-/// Return the N-th most recent `run_id` under `.tarn/runs/` (0 = latest).
-/// Names are sorted lexicographically descending; since `run_id` carries
-/// a `YYYYmmdd-HHMMSS-ffffff` prefix, lexical order equals chronological
+/// The artifact a run writes last, both from `tarn run` and from
+/// `tarn-mcp`: a run directory without it is a run still going, or one
+/// that stopped before it finished (an I/O error, an interrupt).
+pub const FINISHED_MARKER: &str = "failures.json";
+
+/// True once the run in `dir` has written all its artifacts.
+pub fn is_finished(dir: &Path) -> bool {
+    dir.join(FINISHED_MARKER).is_file()
+}
+
+/// Return the N-th most recent finished `run_id` under `.tarn/runs/`
+/// (0 = latest). A run that has not finished is skipped, so `last`
+/// never names a run whose artifacts are missing. Names are sorted
+/// lexicographically descending; since `run_id` carries a
+/// `YYYYmmdd-HHMMSS-ffffff` prefix, lexical order equals chronological
 /// order.
 fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<String> {
     let runs_dir = workspace_root.join(".tarn").join("runs");
@@ -107,16 +119,21 @@ fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<Strin
             format!("no run archives at {}", runs_dir.display()),
         ));
     }
-    let mut names = run_ids(workspace_root)?;
+    let mut names: Vec<String> = run_ids(workspace_root)?
+        .into_iter()
+        .filter(|id| is_finished(&runs_dir.join(id)))
+        .collect();
     names.reverse();
+    let available = names.len();
     names.into_iter().nth(offset).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::NotFound,
             format!(
-                "no run at offset {} under {} ({} runs available)",
+                "no finished run at offset {} under {} ({} finished run{} available)",
                 offset,
                 runs_dir.display(),
-                offset
+                available,
+                if available == 1 { "" } else { "s" }
             ),
         )
     })
@@ -238,11 +255,63 @@ mod tests {
         );
     }
 
+    /// A run directory holding every artifact, as a finished run has.
+    fn finished_run(root: &Path, id: &str) {
+        let dir = ensure_run_directory(root, id).unwrap();
+        std::fs::write(dir.join(FINISHED_MARKER), "{}").unwrap();
+    }
+
+    #[test]
+    fn last_and_prev_skip_runs_that_have_not_finished() {
+        let tmp = TempDir::new().unwrap();
+        finished_run(tmp.path(), "20260101-000000-aaaaaa");
+        ensure_run_directory(tmp.path(), "20260102-000000-bbbbbb").unwrap();
+        finished_run(tmp.path(), "20260103-000000-cccccc");
+        // The newest run is still going (or stopped half-way).
+        let newest = ensure_run_directory(tmp.path(), "20260104-000000-dddddd").unwrap();
+        std::fs::write(newest.join("report.json"), "{}").unwrap();
+
+        assert!(!is_finished(&newest));
+        assert_eq!(
+            resolve_run_id(tmp.path(), "last").unwrap(),
+            "20260103-000000-cccccc"
+        );
+        assert_eq!(
+            resolve_run_id(tmp.path(), "prev").unwrap(),
+            "20260101-000000-aaaaaa"
+        );
+        // An unfinished run is still reachable by its id.
+        assert_eq!(
+            resolve_run_id(tmp.path(), "20260104-000000-dddddd").unwrap(),
+            "20260104-000000-dddddd"
+        );
+    }
+
+    #[test]
+    fn last_without_a_finished_run_says_so() {
+        let tmp = TempDir::new().unwrap();
+        ensure_run_directory(tmp.path(), "20260101-000000-aaaaaa").unwrap();
+        let err = resolve_run_id(tmp.path(), "last").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            err.to_string()
+                .starts_with("no finished run at offset 0 under ")
+                && err.to_string().ends_with(" (0 finished runs available)"),
+            "{err}"
+        );
+        finished_run(tmp.path(), "20260102-000000-bbbbbb");
+        let err = resolve_run_id(tmp.path(), "prev").unwrap_err();
+        assert!(
+            err.to_string().ends_with(" (1 finished run available)"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn resolve_run_id_last_returns_lexically_greatest_archive() {
         let tmp = TempDir::new().unwrap();
         for id in ["20260101-000000-aaaaaa", "20260102-000000-bbbbbb"] {
-            ensure_run_directory(tmp.path(), id).unwrap();
+            finished_run(tmp.path(), id);
         }
         let resolved = resolve_run_id(tmp.path(), "last").unwrap();
         assert_eq!(resolved, "20260102-000000-bbbbbb");
@@ -289,7 +358,7 @@ mod tests {
             "20260102-000000-bbbbbb",
             "20260103-000000-cccccc",
         ] {
-            ensure_run_directory(tmp.path(), id).unwrap();
+            finished_run(tmp.path(), id);
         }
         assert_eq!(
             resolve_run_id(tmp.path(), "prev").unwrap(),
