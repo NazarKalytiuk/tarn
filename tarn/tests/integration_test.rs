@@ -9620,3 +9620,192 @@ fn short_help_is_grouped_brief_and_free_of_ticket_ids() {
     assert!(long.contains("serial_only: true"), "{long}");
     assert!(!run.contains("serial_only: true"), "{run}");
 }
+
+fn health_file(base_url: &str) -> String {
+    format!(
+        "name: health\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: \"{base_url}/health\"\n    assert:\n      status: 200\n"
+    )
+}
+
+#[test]
+fn dash_c_runs_in_another_directory() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(&dir, "health.tarn.yaml", &health_file(&server.base_url()));
+
+    let out = tarn()
+        .arg("-C")
+        .arg(dir.path())
+        .args(["run", "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let file = report["files"][0]["file"].as_str().unwrap();
+    assert!(
+        file.ends_with("health.tarn.yaml") && !file.contains("/./"),
+        "{file}"
+    );
+
+    let missing = tarn()
+        .args(["-C", "/definitely/not/here", "list"])
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("cannot change to directory"));
+}
+
+#[test]
+fn env_accepts_format_json_like_other_commands() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("tarn.config.yaml"),
+        "environments:\n  staging: {}\n",
+    )
+    .unwrap();
+    for args in [&["env", "--format", "json"][..], &["env", "--json"][..]] {
+        let out = tarn().args(args).current_dir(dir.path()).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(doc["environments"].to_string().contains("staging"), "{doc}");
+    }
+    let bad = tarn().args(["env", "--format", "xml"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
+
+#[test]
+fn import_hurl_refuses_to_overwrite_without_force() {
+    let dir = TempDir::new().unwrap();
+    let hurl = dir.path().join("api.hurl");
+    std::fs::write(&hurl, "GET http://localhost:3000/health\nHTTP 200\n").unwrap();
+    let target = dir.path().join("api.tarn.yaml");
+    std::fs::write(&target, "# hand-written, keep me\n").unwrap();
+
+    let refused = tarn().arg("import-hurl").arg(&hurl).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--force"));
+    assert_eq!(
+        std::fs::read_to_string(&target).unwrap(),
+        "# hand-written, keep me\n"
+    );
+
+    let forced = tarn()
+        .arg("import-hurl")
+        .arg(&hurl)
+        .arg("--force")
+        .output()
+        .unwrap();
+    assert_eq!(forced.status.code(), Some(0));
+    assert!(std::fs::read_to_string(&target)
+        .unwrap()
+        .contains("/health"));
+}
+
+#[test]
+fn jobs_implies_parallel_and_must_be_positive() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(&dir, "health.tarn.yaml", &health_file(&server.base_url()));
+
+    let out = tarn()
+        .args(["run", "-j", "2", "--format", "json", "--no-last-run-json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    // The parallel-isolation warning shows that -j switched parallel on.
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--parallel enabled"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let zero = tarn().args(["run", "-j", "0"]).output().unwrap();
+    assert_eq!(zero.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&zero.stderr).contains("must be at least 1"));
+}
+
+#[test]
+fn contradictory_run_flags_are_rejected() {
+    for args in [
+        &["run", "--select", "a.tarn.yaml", "--test-filter", "t"][..],
+        &["run", "--select", "a.tarn.yaml", "--step-filter", "0"][..],
+        &["run", "--report-json", "out.json", "--no-last-run-json"][..],
+    ] {
+        let out = tarn().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be used with"),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn html_without_a_path_goes_to_a_pipe() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(&dir, "health.tarn.yaml", &health_file(&server.base_url()));
+
+    let out = tarn()
+        .args(["run", "--format", "html", "--no-last-run-json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("<!DOCTYPE html>"));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("HTML report saved"));
+}
+
+#[test]
+fn inspect_takes_run_like_the_other_commands_and_finds_files_by_path() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(&dir, "health.tarn.yaml", &health_file(&server.base_url()));
+    // No paths: the report names the file by its absolute path.
+    let run = tarn()
+        .args(["run", "--format", "json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(run.status.code(), Some(0));
+
+    let inspect = |args: &[&str]| tarn().args(args).current_dir(dir.path()).output().unwrap();
+    for args in [
+        &[
+            "inspect",
+            "--run",
+            "last",
+            "health.tarn.yaml::health",
+            "--format",
+            "json",
+        ][..],
+        &[
+            "inspect",
+            "last",
+            "./health.tarn.yaml::health",
+            "--format",
+            "json",
+        ][..],
+    ] {
+        let out = inspect(args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let view: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(view["target"], "test", "{view}");
+    }
+    // No run at all means the latest one.
+    assert_eq!(inspect(&["inspect"]).status.code(), Some(0));
+    let both = inspect(&["inspect", "--run", "last", "a", "b"]);
+    assert_eq!(both.status.code(), Some(2));
+}

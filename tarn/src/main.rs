@@ -23,6 +23,10 @@ use tarn::selector::{self, Selector};
 #[derive(Parser)]
 #[command(name = "tarn", version, about = "CLI-first API testing tool")]
 struct Cli {
+    /// Run as if tarn was started in DIR
+    #[arg(short = 'C', value_name = "DIR", global = true)]
+    directory: Option<PathBuf>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -133,8 +137,12 @@ enum Commands {
 
     /// List project-defined named environments
     Env {
-        /// Output environment metadata as JSON
-        #[arg(long)]
+        /// Output format: human or json
+        #[arg(long, default_value = "human", value_parser = ["human", "json"])]
+        format: String,
+
+        /// The same as `--format json`
+        #[arg(long, hide = true)]
         json: bool,
     },
 
@@ -146,6 +154,10 @@ enum Commands {
         /// Output path for the generated .tarn.yaml file
         #[arg(short, long)]
         output: Option<String>,
+
+        /// Overwrite the output file if it exists
+        #[arg(long)]
+        force: bool,
     },
 
     /// Initialize a new Tarn project
@@ -243,11 +255,18 @@ enum Commands {
     /// return 1 when the inspected entity is failing (useful in CI
     /// smoke tests that want a non-zero code without grepping output).
     Inspect {
-        /// Run id (or alias: `last`, `latest`, `@latest`, `prev`).
-        run_id: String,
+        /// Run id, or `last`, `latest`, `@latest`, `prev` (the same as `--run`)
+        run_id: Option<String>,
 
         /// `FILE`, `FILE::TEST` or `FILE::TEST::STEP` to drill into (default: the whole run)
         target: Option<String>,
+
+        /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
+        ///
+        /// With `--run`, the only positional argument is the TARGET:
+        /// `tarn inspect --run last tests/users.tarn.yaml::create`.
+        #[arg(long)]
+        run: Option<String>,
 
         /// Output format: `human` (default) or `json`.
         #[arg(long, default_value = "human")]
@@ -417,6 +436,12 @@ enum Commands {
 
 fn main() {
     let cli = Cli::parse();
+    if let Some(dir) = &cli.directory {
+        if let Err(e) = std::env::set_current_dir(dir) {
+            eprintln!("Error: cannot change to directory {}: {}", dir.display(), e);
+            process::exit(2);
+        }
+    }
 
     let exit_code = match cli.command {
         Commands::Run(args) => run_command(&args, None),
@@ -458,8 +483,12 @@ fn main() {
             paths.extend(file.map(|f| f.display().to_string()));
             list_command(tag.as_deref(), &paths, &format, no_default_excludes)
         }
-        Commands::Env { json } => env_command(json),
-        Commands::ImportHurl { path, output } => import_hurl_command(&path, output.as_deref()),
+        Commands::Env { format, json } => env_command(json || format == "json"),
+        Commands::ImportHurl {
+            path,
+            output,
+            force,
+        } => import_hurl_command(&path, output.as_deref(), force),
         Commands::Init => init_command(),
         Commands::Update { check } => update_command(check),
         Commands::Completions { shell } => {
@@ -477,16 +506,23 @@ fn main() {
         Commands::Inspect {
             run_id,
             target,
+            run,
             format,
             filter_category,
             fail_on_failure,
-        } => inspect_command(
-            &run_id,
-            target.as_deref(),
-            &format,
-            filter_category.as_deref(),
-            fail_on_failure,
-        ),
+        } => match inspect_selection(run, run_id, target) {
+            Ok((run_id, target)) => inspect_command(
+                &run_id,
+                target.as_deref(),
+                &format,
+                filter_category.as_deref(),
+                fail_on_failure,
+            ),
+            Err(message) => {
+                eprintln!("Error: {message}");
+                2
+            }
+        },
         Commands::Report {
             run,
             format,
@@ -544,7 +580,12 @@ struct RunFlags {
     ///
     /// Shorthand for `--select FILE::TEST` across the discovered files.
     /// Combine with `--step-filter` to narrow further.
-    #[arg(long = "test-filter", value_name = "NAME", help_heading = "Selection")]
+    #[arg(
+        long = "test-filter",
+        value_name = "NAME",
+        conflicts_with = "select",
+        help_heading = "Selection"
+    )]
     test_filter: Option<String>,
 
     /// Run one step of the `--test-filter` test
@@ -554,6 +595,7 @@ struct RunFlags {
     #[arg(
         long = "step-filter",
         value_name = "INDEX|NAME",
+        conflicts_with = "select",
         help_heading = "Selection"
     )]
     step_filter: Option<String>,
@@ -645,8 +687,8 @@ struct RunFlags {
     #[arg(long, help_heading = "Execution")]
     parallel: bool,
 
-    /// Number of parallel workers (default: number of CPUs)
-    #[arg(short, long, help_heading = "Execution")]
+    /// Number of parallel workers (default: number of CPUs); implies --parallel
+    #[arg(short, long, value_parser = at_least_one::<usize>, help_heading = "Execution")]
     jobs: Option<usize>,
 
     /// Do not warn that `--parallel` needs isolated tests
@@ -682,7 +724,12 @@ struct RunFlags {
     ///
     /// Every run overwrites the file, so tools can always read the
     /// latest result without rerunning with `--format json`.
-    #[arg(long = "report-json", value_name = "PATH", help_heading = "Artifacts")]
+    #[arg(
+        long = "report-json",
+        value_name = "PATH",
+        conflicts_with = "no_last_run_json",
+        help_heading = "Artifacts"
+    )]
     report_json: Option<PathBuf>,
 
     /// Do not write .tarn/last-run.json or the run directory
@@ -752,6 +799,23 @@ struct RerunArgs {
 
     #[command(flatten)]
     flags: RunFlags,
+}
+
+/// The run and target `tarn inspect` was given. With `--run`, the one
+/// positional argument is the target; without it the first is the run
+/// id, and no run id means the latest run.
+fn inspect_selection(
+    run: Option<String>,
+    first: Option<String>,
+    second: Option<String>,
+) -> Result<(String, Option<String>), String> {
+    match (run, first, second) {
+        (Some(_), Some(_), Some(_)) => Err(
+            "with --run, give only the TARGET (FILE, FILE::TEST or FILE::TEST::STEP)".to_string(),
+        ),
+        (Some(run), target, None) | (Some(run), None, target) => Ok((run, target)),
+        (None, run, target) => Ok((run.unwrap_or_else(|| "last".to_string()), target)),
+    }
 }
 
 /// `Some(message)` when filters are active and select no test step in
@@ -1031,7 +1095,7 @@ fn run_command(
         // steps stay inert until someone explicitly opts in.
         allow_exec: allow_exec_cli || project.config.allow_exec,
     };
-    let effective_parallel = parallel || project.config.parallel;
+    let effective_parallel = parallel || jobs.is_some() || project.config.parallel;
 
     if effective_parallel && !no_parallel_warning {
         emit_parallel_opt_in_warning(&mut std::io::stderr(), project.config.parallel_opt_in);
@@ -2831,7 +2895,12 @@ fn emit_run_outputs(
             _ => report::render_with_options(run_result, target.format, render_opts),
         };
         match target.format {
-            OutputFormat::Html => {
+            // Without a path, a terminal gets the report in the browser;
+            // a pipe or a file gets the HTML, like any other format.
+            OutputFormat::Html
+                if target.path.is_some()
+                    || std::io::IsTerminal::is_terminal(&std::io::stdout()) =>
+            {
                 let report_path = target
                     .path
                     .clone()
@@ -3300,6 +3369,19 @@ fn emit_parallel_opt_in_warning<W: std::io::Write>(writer: &mut W, opt_in: Optio
     );
 }
 
+/// Parse a count that must be at least 1 (`--jobs`, `--requests`,
+/// `--concurrency`).
+fn at_least_one<T>(value: &str) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + From<u8>,
+{
+    match value.parse::<T>() {
+        Ok(n) if n >= T::from(1) => Ok(n),
+        Ok(_) => Err("must be at least 1".to_string()),
+        Err(_) => Err(format!("`{value}` is not a whole number")),
+    }
+}
+
 /// HTTP transport flags shared by the commands that send requests.
 #[derive(clap::Args, Debug, Clone, Default)]
 #[command(next_help_heading = "Transport and TLS")]
@@ -3357,11 +3439,11 @@ struct BenchArgs {
     path: String,
 
     /// Total number of requests
-    #[arg(short = 'n', long, default_value = "100", value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(short = 'n', long, default_value = "100", value_parser = at_least_one::<u64>)]
     requests: u64,
 
     /// Number of concurrent workers
-    #[arg(short, long, default_value = "10", value_parser = clap::value_parser!(u64).range(1..))]
+    #[arg(short, long, default_value = "10", value_parser = at_least_one::<u64>)]
     concurrency: u64,
 
     /// Named test that contains the step. Default: the file's flat
@@ -4336,7 +4418,7 @@ fn list_step_json(step: &tarn::model::Step) -> serde_json::Value {
     serde_json::json!({ "name": step.name, "kind": kind })
 }
 
-fn import_hurl_command(path: &str, output: Option<&str>) -> i32 {
+fn import_hurl_command(path: &str, output: Option<&str>, force: bool) -> i32 {
     let input_path = Path::new(path);
     let converted = match tarn::hurl_import::convert_file(input_path) {
         Ok(converted) => converted,
@@ -4349,6 +4431,13 @@ fn import_hurl_command(path: &str, output: Option<&str>) -> i32 {
     let output_path = output
         .map(PathBuf::from)
         .unwrap_or_else(|| default_hurl_output_path(input_path));
+    if output_path.exists() && !force {
+        eprintln!(
+            "Error: {} already exists; pass --force to overwrite it",
+            output_path.display()
+        );
+        return 2;
+    }
 
     if let Err(e) = write_output_file(&output_path, &converted) {
         eprintln!("Error: Failed to write {}: {}", output_path.display(), e);

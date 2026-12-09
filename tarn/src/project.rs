@@ -155,15 +155,18 @@ pub fn prepare_file(
     })
 }
 
-/// `path` made absolute against the current directory.
+/// `path` made absolute against the current directory, without `.`
+/// components (`/repo/./tests` is `/repo/tests`). `..` is kept: dropping
+/// it lexically would be wrong across symlinks.
 pub fn absolute_path(path: &Path) -> PathBuf {
-    if path.is_absolute() {
+    let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(path)
-    }
+    };
+    absolute.components().collect()
 }
 
 #[cfg(test)]
@@ -234,6 +237,17 @@ mod tests {
             "tests"
         );
         assert_eq!(Project::discover(&nested).unwrap().root_dir, dir.path());
+    }
+
+    #[test]
+    fn absolute_path_drops_current_dir_components() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(absolute_path(Path::new(".")), cwd);
+        assert_eq!(absolute_path(Path::new("./a/./b")), cwd.join("a").join("b"));
+        assert_eq!(
+            absolute_path(Path::new("/x/./y/../z")),
+            PathBuf::from("/x/y/../z")
+        );
     }
 
     #[test]
