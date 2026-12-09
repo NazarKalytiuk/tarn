@@ -55,15 +55,51 @@ When something breaks, `--format json` returns the same run as machine-readable 
 
 ## Install
 
-```bash
-# macOS / Linux
-curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
+Every channel ships `tarn` with its companions `tarn-mcp` (MCP server) and `tarn-lsp` (language server), except crates.io, where each is its own crate.
 
-# from source
-cargo install --git https://github.com/NazarKalytiuk/tarn.git --bin tarn
+**macOS / Linux, install script** (puts the binaries in `/usr/local/bin`; set `TARN_INSTALL_DIR` to install elsewhere):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
 ```
 
-Pre-built binaries for **macOS** (Intel + Apple Silicon), **Linux** (amd64 + arm64), and **Windows** (amd64 zip) are on the [releases page](https://github.com/NazarKalytiuk/tarn/releases/latest), each with a `tarn-checksums.txt` for SHA-256 verification and a generated `tarn.rb` Homebrew formula artifact. The installer also lays down `tarn-mcp` and `tarn-lsp` when present in the archive. Set `TARN_INSTALL_DIR` to install elsewhere. Container path: `ghcr.io/<owner>/tarn:<tag>` from the release workflow. Manual verification works with `shasum -a 256 -c tarn-checksums.txt`.
+**Homebrew** (macOS, Linux):
+
+```bash
+brew tap nazarkalytiuk/tarn
+brew install nazarkalytiuk/tarn/tarn
+```
+
+Recent Homebrew refuses formulae from a tap you have not trusted; if it says so, run `brew trust nazarkalytiuk/tarn` and install again.
+
+**Windows** (PowerShell; the release zip holds `tarn.exe`, `tarn-mcp.exe` and `tarn-lsp.exe`):
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\tarn"
+Invoke-WebRequest https://github.com/NazarKalytiuk/tarn/releases/latest/download/tarn-windows-amd64.zip -OutFile "$env:TEMP\tarn.zip"
+Expand-Archive "$env:TEMP\tarn.zip" -DestinationPath $dir -Force
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")
+```
+
+Open a new terminal afterwards so it picks up the `Path` change.
+
+**Cargo** (builds from source; needs a Rust toolchain):
+
+```bash
+cargo install tarn            # the CLI
+cargo install tarn-mcp        # the MCP server, if you use it
+cargo install tarn-lsp        # the language server, if you use it
+```
+
+**Docker** (`ghcr.io/nazarkalytiuk/tarn`, tagged `latest` and per release, e.g. `v0.14.1`; the working directory is `/work`):
+
+```bash
+docker run --rm -v "$PWD:/work" ghcr.io/nazarkalytiuk/tarn run
+```
+
+To reach a server on the host, use `--network host` on Linux, or `host.docker.internal` as the host name on Docker Desktop.
+
+Pre-built binaries for **macOS** (Intel + Apple Silicon), **Linux** (amd64 + arm64) and **Windows** (amd64) are on the [releases page](https://github.com/NazarKalytiuk/tarn/releases/latest), with `tarn-checksums.txt` for SHA-256 verification (`shasum -a 256 -c tarn-checksums.txt`). `tarn update` replaces an installed binary with the latest release.
 
 ## Quick Start
 
