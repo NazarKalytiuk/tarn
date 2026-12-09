@@ -6,6 +6,7 @@ import {
   resolveStepLocation,
 } from "../../src/testing/ResultMapper";
 import { ids } from "../../src/testing/discovery";
+import { failureCategory } from "../../src/util/schemaGuards";
 import type { StepResult } from "../../src/util/schemaGuards";
 import {
   Location,
@@ -159,15 +160,7 @@ describe("buildFailureMessages", () => {
   });
 
   it("covers every documented failure category with a generic message", () => {
-    const categories = [
-      "assertion_failed",
-      "connection_error",
-      "timeout",
-      "parse_error",
-      "capture_error",
-      "unresolved_template",
-    ] as const;
-    for (const category of categories) {
+    for (const category of failureCategory.options) {
       const step: StepResult = {
         name: `${category} step`,
         status: "FAILED",

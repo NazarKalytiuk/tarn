@@ -1,12 +1,21 @@
 import { z } from "zod";
 
+// Mirrors `failureCategory` / `errorCode` in schemas/v1/report.json
+// (a unit test keeps them equal): a value missing here would make
+// `parseReport` reject the whole report.
 export const failureCategory = z.enum([
   "assertion_failed",
+  "response_shape_mismatch",
   "connection_error",
   "timeout",
   "parse_error",
   "capture_error",
   "unresolved_template",
+  "skipped_due_to_failed_capture",
+  "skipped_due_to_fail_fast",
+  "skipped_by_condition",
+  "skipped_by_policy",
+  "command_failed",
 ]);
 
 export const errorCode = z.enum([
@@ -23,6 +32,8 @@ export const errorCode = z.enum([
   "validation_failed",
   "configuration_error",
   "parse_error",
+  "skipped_dependency",
+  "command_failed",
 ]);
 
 export const statusEnum = z.enum(["PASSED", "FAILED"]);

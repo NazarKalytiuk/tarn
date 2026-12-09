@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The VS Code extension showed no results for a run with a skipped step, a `command:` failure or a response-shape mismatch: it rejected any report whose failure category or error code it did not know, and it knew only some of them. `tarn summary` also lost the `skipped_by_policy` and `command_failed` categories of a stored report.
 - Docs: the Zed extension was described as published in Zed's registry; it is not, and the docs now explain installing it as a dev extension. They also no longer promise that `lsp.tarn-lsp.settings` reaches the server, which reads no settings.
 - Docs: the README's GitHub Action example used `@v1`, a tag that does not exist; it now pins the release tag (kept current by `scripts/versions.sh`). The VS Code dev container and remote docs installed the non-existent crate `tarn-cli`; they install `tarn`. The Codex and pi guides ran `cargo install --path .` on the workspace root, which fails; they use `cargo install tarn --locked` or `--path tarn`.
 - `tarn run --watch` runs test files created while it watches (and stops watching deleted ones), reruns a file when its `body_file:` or multipart upload changes, and no longer drops a save made within 300 ms of the previous run: a burst of events is collected and run once.
