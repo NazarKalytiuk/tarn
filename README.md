@@ -1213,8 +1213,10 @@ tarn fmt tests/auth.tarn.yaml --check            # CI-style formatting check
 
 `--format llm` emits a grep-friendly summary line followed by only the
 failed steps, each expanded with request, response, and the assertion
-that failed. It strips ANSI colors automatically when stdout is piped
-and omits boxed/colored headers entirely.
+that failed (`assert:   status: expected 200, got 500`; for a step that
+never got to compare, the cause: `assert:   runtime: HTTP error:
+Connection refused ...`). It strips ANSI colors automatically when stdout
+is piped and omits boxed/colored headers entirely.
 
 ```bash
 tarn run tests/                    # emits llm format when piped (auto-selected)
