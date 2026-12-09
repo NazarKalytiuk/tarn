@@ -965,6 +965,14 @@
           "type": "object",
           "description": "Alias for exists_where — assert the target array contains an object with the given fields.",
           "additionalProperties": true
+        },
+        "schema": {
+          "type": ["object", "boolean"],
+          "description": "The value must validate against this JSON Schema (draft 2020-12 unless `$schema` names another). `$ref` within the schema resolves; references to URLs or other files are not followed. A failure lists the first violations with where each is. Do not combine with `schema_file`."
+        },
+        "schema_file": {
+          "type": "string",
+          "description": "Path of a JSON or YAML file holding the JSON Schema the value must validate against, relative to the test file. Read before the request is sent, as it is (no templates); a missing or invalid file fails the step."
         }
       },
       "additionalProperties": false

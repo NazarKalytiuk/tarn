@@ -161,3 +161,20 @@ describe("tarn.tmLanguage.json grammar", () => {
     expect(regex.exec("$made_up")).toBeNull();
   });
 });
+
+describe("assertOperators", () => {
+  it("highlights every body assertion operator tarn accepts", () => {
+    const source = fs.readFileSync(
+      path.resolve(__dirname, "../../../../tarn/src/assert/body.rs"),
+      "utf8",
+    );
+    const start = source.indexOf("pub(crate) const ASSERTION_OPERATORS");
+    const list = source.slice(start, source.indexOf("];", start));
+    const accepted = [...list.matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]).sort();
+    expect(accepted).toContain("schema_file");
+
+    const match = loadGrammar().repository.assertOperators.patterns?.[0].match ?? "";
+    const highlighted = (/\\b\(([^)]*)\)\\b/.exec(match)?.[1] ?? "").split("|").sort();
+    expect(highlighted).toEqual(accepted);
+  });
+});

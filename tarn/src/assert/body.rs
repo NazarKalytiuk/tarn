@@ -48,7 +48,14 @@ pub(crate) const ASSERTION_OPERATORS: &[&str] = &[
     "exists_where",
     "not_exists_where",
     "contains_object",
+    // JSON Schema: `schema:` inline, `schema_file:` a path the runner
+    // reads before the request and passes on as `schema:`.
+    "schema",
+    "schema_file",
 ];
+
+/// How many schema violations a failure message lists.
+const SCHEMA_ERRORS_SHOWN: usize = 5;
 
 /// Assert body fields via JSONPath expressions.
 /// Each key is a JSONPath expression, value is the expected assertion.
@@ -777,6 +784,20 @@ fn assert_operator_map(
                     &label, path, actual_val, val, /* should_exist */ false,
                 ));
             }
+            "schema" => {
+                results.push(assert_schema(&label, path, actual_val, &yaml_to_json(val)));
+            }
+            "schema_file" => {
+                results.push(AssertionResult::fail(
+                    &label,
+                    "a schema read from schema_file",
+                    format_value(&yaml_to_json(val)),
+                    format!(
+                        "JSONPath {path}: `schema_file` {} was not read; only `tarn run` and `tarn bench` read schema files",
+                        format_value(&yaml_to_json(val))
+                    ),
+                ));
+            }
             other => {
                 results.push(AssertionResult::fail(
                     &label,
@@ -789,6 +810,56 @@ fn assert_operator_map(
     }
 
     results
+}
+
+/// `schema:` — the value at `path` validates against the JSON Schema
+/// `schema`. A failure lists the first violations with where in the
+/// value each one is.
+fn assert_schema(label: &str, path: &str, actual: &Value, schema: &Value) -> AssertionResult {
+    let validator = match jsonschema::validator_for(schema) {
+        Ok(validator) => validator,
+        Err(error) => {
+            return AssertionResult::fail(
+                label,
+                "a valid JSON Schema",
+                "an invalid schema",
+                format!("JSONPath {path}: the schema is not valid: {error}"),
+            )
+        }
+    };
+    let violations: Vec<String> = validator
+        .iter_errors(actual)
+        .map(|error| {
+            let at = error.instance_path.to_string();
+            let at = if at.is_empty() {
+                "(root)".to_string()
+            } else {
+                at
+            };
+            format!("{at}: {error}")
+        })
+        .collect();
+    if violations.is_empty() {
+        return AssertionResult::pass(label, "matches the schema", "matches the schema");
+    }
+    let mut listed = violations
+        .iter()
+        .take(SCHEMA_ERRORS_SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if violations.len() > SCHEMA_ERRORS_SHOWN {
+        listed.push_str(&format!(
+            "; and {} more",
+            violations.len() - SCHEMA_ERRORS_SHOWN
+        ));
+    }
+    AssertionResult::fail(
+        label,
+        "matches the schema",
+        listed.clone(),
+        format!("JSONPath {path} does not match the schema: {listed}"),
+    )
 }
 
 /// `exists_where` / `not_exists_where` / `contains_object` assertion.
@@ -1307,6 +1378,126 @@ mod tests {
 
     fn make_assertions(yaml: &str) -> IndexMap<String, serde_yaml::Value> {
         serde_yaml::from_str(yaml).unwrap()
+    }
+
+    fn schema_results(body: Value, yaml: &str) -> Vec<AssertionResult> {
+        assert_body(&body, body.to_string().as_bytes(), &make_assertions(yaml))
+    }
+
+    const USER_SCHEMA: &str = r#"
+"$.user":
+  schema:
+    type: object
+    required: [id, email]
+    properties:
+      id: { type: integer, minimum: 1 }
+      email: { type: string, format: email }
+"#;
+
+    #[test]
+    fn schema_passes_a_value_that_matches() {
+        let results = schema_results(
+            serde_json::json!({"user": {"id": 7, "email": "ann@example.com"}}),
+            USER_SCHEMA,
+        );
+        assert_eq!(results.len(), 1);
+        assert!(results[0].passed, "{results:?}");
+        assert_eq!(results[0].assertion, "body $.user");
+        assert_eq!(results[0].expected, "matches the schema");
+    }
+
+    #[test]
+    fn schema_failure_lists_each_violation_with_where_it_is() {
+        let results = schema_results(serde_json::json!({"user": {"id": "7"}}), USER_SCHEMA);
+        assert_eq!(results.len(), 1);
+        let r = &results[0];
+        assert!(!r.passed);
+        assert!(
+            r.actual.contains("/id: \"7\" is not of type \"integer\""),
+            "{r:?}"
+        );
+        assert!(
+            r.actual
+                .contains("(root): \"email\" is a required property"),
+            "{r:?}"
+        );
+        assert_eq!(
+            r.message,
+            format!("JSONPath $.user does not match the schema: {}", r.actual)
+        );
+    }
+
+    #[test]
+    fn schema_failure_shows_the_first_violations_and_counts_the_rest() {
+        let items: Vec<Value> = (0..8).map(|i| serde_json::json!(i)).collect();
+        let results = schema_results(
+            serde_json::json!({"items": items}),
+            "\"$.items\": { schema: { type: array, items: { type: string } } }",
+        );
+        let r = &results[0];
+        assert!(!r.passed);
+        assert_eq!(
+            r.actual.matches("is not of type").count(),
+            SCHEMA_ERRORS_SHOWN
+        );
+        assert!(r.actual.starts_with("/0: 0 is not of type"), "{r:?}");
+        assert!(r.actual.ends_with("; and 3 more"), "{r:?}");
+    }
+
+    #[test]
+    fn schema_on_a_path_that_matches_nothing_says_so() {
+        let results = schema_results(serde_json::json!({}), USER_SCHEMA);
+        assert!(!results[0].passed);
+        assert_eq!(
+            results[0].message,
+            "JSONPath $.user did not match any value"
+        );
+    }
+
+    #[test]
+    fn an_invalid_schema_fails_with_why() {
+        let results = schema_results(
+            serde_json::json!({"a": 1}),
+            "\"$.a\": { schema: { type: 12 } }",
+        );
+        assert!(!results[0].passed);
+        assert!(
+            results[0]
+                .message
+                .starts_with("JSONPath $.a: the schema is not valid:"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn a_schema_ref_to_another_file_or_url_is_not_followed() {
+        for reference in ["https://example.com/user.json", "file:///tmp/user.json"] {
+            let results = schema_results(
+                serde_json::json!({"a": 1}),
+                &format!("\"$.a\": {{ schema: {{ $ref: \"{reference}\" }} }}"),
+            );
+            assert!(!results[0].passed, "{reference}: {results:?}");
+            assert!(
+                results[0].message.contains("the schema is not valid"),
+                "{reference}: {results:?}"
+            );
+        }
+        // A reference inside the schema itself resolves.
+        let results = schema_results(
+            serde_json::json!({"a": 1}),
+            "\"$.a\": { schema: { $defs: { n: { type: integer } }, $ref: \"#/$defs/n\" } }",
+        );
+        assert!(results[0].passed, "{results:?}");
+    }
+
+    #[test]
+    fn an_unread_schema_file_fails_instead_of_passing() {
+        let results = schema_results(
+            serde_json::json!({"a": 1}),
+            "\"$.a\": { schema_file: ./user.json }",
+        );
+        assert!(!results[0].passed);
+        assert!(results[0].message.contains("was not read"), "{results:?}");
     }
 
     #[test]

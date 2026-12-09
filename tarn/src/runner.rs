@@ -2924,6 +2924,76 @@ fn read_body_file(full_path: &Path) -> Result<Vec<u8>, TarnError> {
     })
 }
 
+/// The JSON Schemas a step's `schema_file:` body assertions name (in
+/// `assert:` and `poll.until:`), read relative to the test file before
+/// the request is sent, so a missing or broken file fails the step
+/// without sending it. Keyed by the path as written; the content is used
+/// as it is, without templates.
+#[derive(Debug, Default)]
+pub(crate) struct SchemaFiles(HashMap<String, serde_yaml::Value>);
+
+impl SchemaFiles {
+    pub(crate) fn load(step: &Step, base_dir: &Path) -> Result<Self, TarnError> {
+        let mut files = HashMap::new();
+        let assertions = step
+            .assertions
+            .iter()
+            .chain(step.poll.as_ref().map(|poll| &poll.until));
+        for assertion in assertions {
+            for spec in assertion.body.iter().flat_map(|body| body.values()) {
+                let Some(path) = spec
+                    .as_mapping()
+                    .and_then(|map| map.get("schema_file"))
+                    .and_then(serde_yaml::Value::as_str)
+                else {
+                    continue;
+                };
+                if !files.contains_key(path) {
+                    files.insert(path.to_string(), read_schema_file(&base_dir.join(path))?);
+                }
+            }
+        }
+        Ok(SchemaFiles(files))
+    }
+
+    /// `assertion` with each `schema_file: PATH` replaced by the schema
+    /// read from it, as `schema:`.
+    pub(crate) fn apply(&self, mut assertion: Assertion) -> Assertion {
+        for spec in assertion.body.iter_mut().flat_map(|body| body.values_mut()) {
+            let Some(map) = spec.as_mapping_mut() else {
+                continue;
+            };
+            let schema = map
+                .get("schema_file")
+                .and_then(serde_yaml::Value::as_str)
+                .and_then(|path| self.0.get(path));
+            if let Some(schema) = schema.cloned() {
+                map.remove("schema_file");
+                map.insert("schema".into(), schema);
+            }
+        }
+        assertion
+    }
+}
+
+/// A `schema_file`: JSON or YAML.
+fn read_schema_file(full_path: &Path) -> Result<serde_yaml::Value, TarnError> {
+    let text = std::fs::read_to_string(full_path).map_err(|e| {
+        TarnError::Config(format!(
+            "Failed to read schema_file '{}': {}",
+            full_path.display(),
+            e
+        ))
+    })?;
+    serde_yaml::from_str(&text).map_err(|e| {
+        TarnError::Config(format!(
+            "schema_file '{}' is not JSON or YAML: {}",
+            full_path.display(),
+            e
+        ))
+    })
+}
+
 /// Read a JSON request body from a `body_file`. The content is parsed as
 /// JSON, then interpolated with [`interpolation::interpolate_json`] so it
 /// behaves identically to an inline `body`. Failures (missing/unreadable
@@ -3133,6 +3203,10 @@ fn run_step_inner(
     if let Some(error) = request.body_error.take() {
         return Ok(runtime_failure_step(step, 0, request_info, error));
     }
+    let schema_files = match SchemaFiles::load(step, base_dir) {
+        Ok(files) => files,
+        Err(error) => return Ok(runtime_failure_step(step, 0, request_info, error)),
+    };
 
     // Check for unresolved template expressions (e.g. failed captures, missing env vars).
     // Classify against the live context so a reference to an
@@ -3209,7 +3283,7 @@ fn run_step_inner(
         }
 
         let assertion_results = if let Some(ref assertion) = step.assertions {
-            let interpolated = interpolate_assertion(assertion, &request.ctx);
+            let interpolated = schema_files.apply(interpolate_assertion(assertion, &request.ctx));
             stamp_assertion_locations(step, assert::run_assertions(&interpolated, &response))
         } else {
             vec![]
@@ -3438,10 +3512,15 @@ fn run_step_poll(
         );
         let request_info = build_request_info(step, &request, base_dir);
 
-        // A broken `body_file` fails the step instead of aborting the poll.
+        // A broken `body_file` or `schema_file` fails the step instead
+        // of aborting the poll.
         if let Some(error) = request.body_error.take() {
             return Ok(runtime_failure_step(step, 0, request_info, error));
         }
+        let schema_files = match SchemaFiles::load(step, base_dir) {
+            Ok(files) => files,
+            Err(error) => return Ok(runtime_failure_step(step, 0, request_info, error)),
+        };
 
         // Check for unresolved template expressions before sending.
         // Shares its classification with the non-poll path so a single
@@ -3489,7 +3568,8 @@ fn run_step_poll(
         );
 
         // Check poll.until condition
-        let until_interpolated = interpolate_assertion(&poll.until, &request.ctx);
+        let until_interpolated =
+            schema_files.apply(interpolate_assertion(&poll.until, &request.ctx));
         let until_results = assert::run_assertions(&until_interpolated, &response);
         let until_passed = until_results.iter().all(|a| a.passed);
 
@@ -3518,7 +3598,8 @@ fn run_step_poll(
         if until_passed {
             // Condition met — run the step's own assertions
             let assertion_results = if let Some(ref assertion) = step.assertions {
-                let interpolated = interpolate_assertion(assertion, &request.ctx);
+                let interpolated =
+                    schema_files.apply(interpolate_assertion(assertion, &request.ctx));
                 stamp_assertion_locations(step, assert::run_assertions(&interpolated, &response))
             } else {
                 vec![]
@@ -5325,6 +5406,67 @@ steps:
             None,
             dir,
         )
+    }
+
+    #[test]
+    fn schema_files_are_read_once_and_replace_schema_file_after_templates() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("user.json"),
+            r#"{"type": "object", "properties": {"note": {"const": "{{ not a template }}"}}}"#,
+        )
+        .unwrap();
+        let step: Step = serde_yaml::from_str(
+            r#"
+name: s
+request: { method: GET, url: "http://x" }
+assert:
+  body:
+    "$": { schema_file: user.json }
+    "$.id": { eq: "{{ capture.id }}" }
+poll:
+  until:
+    body:
+      "$.user": { schema_file: user.json }
+  interval: 1ms
+  max_attempts: 1
+"#,
+        )
+        .unwrap();
+        let files = SchemaFiles::load(&step, dir.path()).unwrap();
+        assert_eq!(files.0.len(), 1);
+
+        let ctx = Context {
+            env: HashMap::new(),
+            captures: HashMap::from([("id".to_string(), serde_json::json!(7))]),
+            optional_unset: HashSet::new(),
+        };
+        let applied = files.apply(interpolate_assertion(
+            step.assertions.as_ref().unwrap(),
+            &ctx,
+        ));
+        let body = applied.body.unwrap();
+        let root = body["$"].as_mapping().unwrap();
+        assert_eq!(root.get("schema_file"), None);
+        // The file is used as it is: its text is not a template.
+        assert_eq!(
+            root["schema"]["properties"]["note"]["const"],
+            serde_yaml::Value::from("{{ not a template }}")
+        );
+        assert_eq!(body["$.id"]["eq"], serde_yaml::Value::from(7));
+        let until = files.apply(step.poll.as_ref().unwrap().until.clone());
+        assert!(until.body.unwrap()["$.user"].get("schema").is_some());
+
+        let err = SchemaFiles::load(&step, &dir.path().join("elsewhere"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Failed to read schema_file"), "{err}");
+        assert!(err.contains("user.json"), "{err}");
+        std::fs::write(dir.path().join("user.json"), "{ \"type\": [").unwrap();
+        let err = SchemaFiles::load(&step, dir.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("is not JSON or YAML"), "{err}");
     }
 
     #[test]

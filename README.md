@@ -575,6 +575,27 @@ body:
   "$.legacy": { md5: "5d41402abc4b2a76..." }
 ```
 
+**JSON Schema:**
+
+`schema:` checks the value at the path against a JSON Schema written inline; `schema_file:` reads the schema from a JSON or YAML file, relative to the test file:
+
+```yaml
+body:
+  "$": { schema_file: ./schemas/user.json }
+  "$.data":
+    schema:
+      type: array
+      items:
+        type: object
+        required: [id, email]
+        properties:
+          id: { type: string, pattern: "^usr_" }
+```
+
+- A failure lists the first five violations, each with where in the value it is: `JSONPath $ does not match the schema: /id: 7 is not of type "string"; (root): "email" is a required property`.
+- The schema is draft 2020-12 unless its `$schema` names another draft. `$ref` within the schema resolves; a `$ref` to a URL or another file is not followed.
+- A `schema_file` is read before the request is sent, as it is (no templates). A missing or broken file fails the step without sending it (`failure_category: parse_error`). `tarn validate` checks both forms.
+
 **Type checks:**
 
 ```yaml

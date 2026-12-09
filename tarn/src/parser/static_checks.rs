@@ -1,6 +1,7 @@
 //! Checks `tarn validate` and editors run on a file that loads, for
 //! mistakes a run only finds when it reaches the step: captures that no
-//! step sets before they are used, and JSONPath / regex syntax.
+//! step sets before they are used, JSONPath / regex syntax, and JSON
+//! Schemas (`schema:` / `schema_file:`).
 
 use super::{
     mapping_value, steps_with_paths, visit_step_templates, Issues, STEP_CONTAINER_KEYS,
@@ -8,6 +9,7 @@ use super::{
 };
 use crate::model::{Assertion, CaptureSpec, Step, TestFile};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// Step keys whose templates may name a capture that is not set yet:
@@ -240,20 +242,22 @@ fn script_captures(script: &str) -> Captures {
 
 /// JSONPath and regex syntax in assertions and captures. Templated
 /// expressions are skipped: they are only known at run time.
-pub(super) fn pattern_issues(tf: &TestFile) -> Vec<super::Issue> {
+/// `base_dir` is the test file's directory, which a `schema_file` is
+/// read relative to.
+pub(super) fn pattern_issues(tf: &TestFile, base_dir: &Path) -> Vec<super::Issue> {
     let mut issues = Issues::default();
     for (at, step) in steps_with_paths(tf) {
-        check_step_patterns(step, &at, &mut issues);
+        check_step_patterns(step, &at, base_dir, &mut issues);
     }
     issues.found
 }
 
-fn check_step_patterns(step: &Step, at: &str, issues: &mut Issues) {
+fn check_step_patterns(step: &Step, at: &str, base_dir: &Path, issues: &mut Issues) {
     if let Some(assertions) = &step.assertions {
-        check_assertion_patterns(assertions, &format!("{at}.assert"), issues);
+        check_assertion_patterns(assertions, &format!("{at}.assert"), base_dir, issues);
     }
     if let Some(poll) = &step.poll {
-        check_assertion_patterns(&poll.until, &format!("{at}.poll.until"), issues);
+        check_assertion_patterns(&poll.until, &format!("{at}.poll.until"), base_dir, issues);
     }
     for (name, spec) in &step.capture {
         let capture_at = format!("{at}.capture.{name}");
@@ -282,16 +286,25 @@ fn check_step_patterns(step: &Step, at: &str, issues: &mut Issues) {
     }
 }
 
-fn check_assertion_patterns(assertion: &Assertion, at: &str, issues: &mut Issues) {
+fn check_assertion_patterns(assertion: &Assertion, at: &str, base_dir: &Path, issues: &mut Issues) {
     for (path, expected) in assertion.body.iter().flatten() {
         let path_at = format!("{at}.body.{path}");
         check_jsonpath(path, &path_at, issues);
-        let pattern = expected
-            .as_mapping()
+        let operators = expected.as_mapping();
+        let pattern = operators
             .and_then(|m| mapping_value(m, "matches"))
             .and_then(|p| p.as_str());
         if let Some(pattern) = pattern {
             check_regex(pattern, &format!("{path_at}.matches"), issues);
+        }
+        if let Some(schema) = operators.and_then(|m| mapping_value(m, "schema")) {
+            check_schema(schema, "the schema", &format!("{path_at}.schema"), issues);
+        }
+        let schema_file = operators
+            .and_then(|m| mapping_value(m, "schema_file"))
+            .and_then(|p| p.as_str());
+        if let Some(file) = schema_file {
+            check_schema_file(file, base_dir, &format!("{path_at}.schema_file"), issues);
         }
     }
     for (header, spec) in assertion.headers.iter().flatten() {
@@ -320,6 +333,43 @@ fn check_regex(pattern: &str, at: &str, issues: &mut Issues) {
     }
     if let Err(e) = crate::regex_cache::get(pattern) {
         issues.push(at, format!("invalid regex '{pattern}': {e}"));
+    }
+}
+
+/// A `schema_file` must be readable, JSON or YAML, and a valid schema.
+/// It is read as written: templates are not resolved in its path.
+fn check_schema_file(file: &str, base_dir: &Path, at: &str, issues: &mut Issues) {
+    if file.contains("{{") {
+        issues.push(
+            at,
+            format!("schema_file '{file}' is a template; it must be a plain path, relative to the test file"),
+        );
+        return;
+    }
+    let full_path = base_dir.join(file);
+    let text = match std::fs::read_to_string(&full_path) {
+        Ok(text) => text,
+        Err(e) => {
+            issues.push(at, format!("schema_file '{file}' cannot be read: {e}"));
+            return;
+        }
+    };
+    match serde_yaml::from_str::<serde_yaml::Value>(&text) {
+        Ok(schema) => check_schema(&schema, &format!("schema_file '{file}'"), at, issues),
+        Err(e) => issues.push(at, format!("schema_file '{file}' is not JSON or YAML: {e}")),
+    }
+}
+
+fn check_schema(schema: &serde_yaml::Value, what: &str, at: &str, issues: &mut Issues) {
+    let schema = match serde_json::to_value(schema) {
+        Ok(schema) => schema,
+        Err(e) => {
+            issues.push(at, format!("{what} is not a JSON Schema: {e}"));
+            return;
+        }
+    };
+    if let Err(e) = jsonschema::validator_for(&schema) {
+        issues.push(at, format!("{what} is not a valid JSON Schema: {e}"));
     }
 }
 
@@ -386,6 +436,68 @@ tests:
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!((found[0].0, found[0].1), (10, 13));
         assert!(found[0].2.contains("invalid JSONPath"), "{found:?}");
+    }
+
+    #[test]
+    fn schemas_are_checked_inline_and_in_their_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("schemas")).unwrap();
+        std::fs::write(dir.path().join("schemas/ok.json"), r#"{"type": "object"}"#).unwrap();
+        std::fs::write(dir.path().join("schemas/ok.yaml"), "type: object\n").unwrap();
+        std::fs::write(dir.path().join("schemas/bad.yaml"), "type: 12\n").unwrap();
+        std::fs::write(dir.path().join("schemas/broken.json"), "{ type: [").unwrap();
+        let yaml = "\
+name: schemas
+steps:
+  - name: s
+    request: { method: GET, url: http://x }
+    assert:
+      body:
+        \"$.a\": { schema: { type: object } }
+        \"$.b\": { schema: { type: 12 } }
+        \"$.c\": { schema_file: ./schemas/ok.json }
+        \"$.d\": { schema_file: schemas/ok.yaml }
+        \"$.e\": { schema_file: ./schemas/bad.yaml }
+        \"$.f\": { schema_file: ./schemas/missing.json }
+        \"$.g\": { schema_file: ./schemas/broken.json }
+        \"$.h\": { schema_file: \"{{ env.dir }}/ok.json\" }
+";
+        let mut found: Vec<(usize, String)> =
+            static_problems(yaml, &dir.path().join("t.tarn.yaml"))
+                .into_iter()
+                .map(|p| (p.position.expect("located").0, p.message))
+                .collect();
+        found.sort();
+        let lines: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [8, 11, 12, 13, 14], "{found:?}");
+        assert!(
+            found[0]
+                .1
+                .starts_with("the schema is not a valid JSON Schema:"),
+            "{found:?}"
+        );
+        assert!(
+            found[1]
+                .1
+                .starts_with("schema_file './schemas/bad.yaml' is not a valid JSON Schema:"),
+            "{found:?}"
+        );
+        assert!(
+            found[2]
+                .1
+                .starts_with("schema_file './schemas/missing.json' cannot be read:"),
+            "{found:?}"
+        );
+        assert!(
+            found[3]
+                .1
+                .starts_with("schema_file './schemas/broken.json' is not JSON or YAML:"),
+            "{found:?}"
+        );
+        assert_eq!(
+            found[4].1,
+            "schema_file '{{ env.dir }}/ok.json' is a template; it must be a plain path, relative to the test file"
+        );
     }
 
     #[test]

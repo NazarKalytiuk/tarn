@@ -46,6 +46,9 @@ sha2 = "0.11"
 md5 = "0.8"
 base64 = "0.22"
 glob = "0.3"
+# `schema:` body assertions. No default features: a schema's `$ref` to a
+# URL or another file is not followed.
+jsonschema = { version = "0.28", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # Kill a timed-out `command:` step's whole process group.
@@ -56,7 +59,6 @@ assert_cmd = "2"
 predicates = "3"
 tempfile = "3"
 pretty_assertions = "1"
-jsonschema = "0.28"
 axum = "0.8"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
 rcgen = "0.13"

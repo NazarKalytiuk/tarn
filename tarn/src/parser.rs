@@ -240,7 +240,8 @@ pub fn static_problems(content: &str, path: &Path) -> Vec<Problem> {
     if let Ok(expanded) = cases::expand(&mut value) {
         source.alias_cases(&expanded);
         if let Ok(test_file) = serde_yaml::from_value::<TestFile>(value) {
-            let mut issues = static_checks::pattern_issues(&test_file);
+            let base_dir = path.parent().unwrap_or(Path::new("."));
+            let mut issues = static_checks::pattern_issues(&test_file, base_dir);
             // A pattern written once in a parameterized test is reported once.
             let mut seen = HashSet::new();
             issues.retain(|issue| seen.insert((source.locate(&issue.at), issue.message.clone())));
@@ -1572,7 +1573,21 @@ fn check_body_assertions(value: &serde_yaml::Value, context: &str, issues: &mut 
                     .unwrap_or(false)
             });
         if is_operator_map {
-            issues.known_keys(map, &operator_fields, &format!("{context}.{jsonpath}"));
+            let at = format!("{context}.{jsonpath}");
+            issues.known_keys(map, &operator_fields, &at);
+            if mapping_value(map, "schema").is_some() && mapping_value(map, "schema_file").is_some()
+            {
+                issues.push(
+                    format!("{at}.schema_file"),
+                    format!("body assertion `{jsonpath}` sets both `schema` and `schema_file`; use one of them"),
+                );
+            }
+            if mapping_value(map, "schema_file").is_some_and(|path| !path.is_string()) {
+                issues.push(
+                    format!("{at}.schema_file"),
+                    format!("`schema_file` of body assertion `{jsonpath}` must be the path of a JSON or YAML file"),
+                );
+            }
         }
     }
 }
@@ -3309,6 +3324,26 @@ tests:
         .unwrap_err()
         .to_string();
         assert!(err.contains("needs at least one case"), "{err}");
+    }
+
+    #[test]
+    fn a_body_assertion_takes_schema_or_schema_file_not_both() {
+        let found = problem_positions(
+            "name: s\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n    assert:\n      body:\n        \"$\": { schema: { type: object }, schema_file: ./s.json }\n        \"$.x\": { schema_file: 3 }\n",
+            Path::new("test.tarn.yaml"),
+        );
+        let messages: Vec<&str> = found.iter().map(|(_, m)| m.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "body assertion `$` sets both `schema` and `schema_file`; use one of them",
+                "`schema_file` of body assertion `$.x` must be the path of a JSON or YAML file"
+            ]
+        );
+        assert!(
+            found.iter().all(|(position, _)| position.is_some()),
+            "{found:?}"
+        );
     }
 
     #[test]

@@ -97,7 +97,7 @@
     "assertOperators": {
       "patterns": [
         {
-          "match": "\\b(eq|not_eq|type|contains|not_contains|starts_with|ends_with|matches|exists|not_empty|empty|is_empty|length|gt|gte|lt|lte|bytes|sha256|md5|is_uuid|is_date|is_ipv4|is_ipv6)\\b",
+          "match": "\\b(exists|eq|not_eq|type|contains|not_contains|starts_with|ends_with|matches|is_uuid|is_uuid_v4|is_uuid_v7|is_date|is_ipv4|is_ipv6|empty|is_empty|not_empty|bytes|sha256|md5|length|length_gt|length_gte|length_lte|gt|gte|lt|lte|exists_where|not_exists_where|contains_object|schema|schema_file)\\b",
           "name": "keyword.operator.assertion.tarn"
         }
       ]
