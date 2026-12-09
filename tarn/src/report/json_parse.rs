@@ -272,20 +272,10 @@ fn parse_location(value: &Value) -> Option<Location> {
     })
 }
 
+/// A category as the JSON report spells it (`snake_case`), or `None` for
+/// one this version does not know.
 fn parse_failure_category(s: &str) -> Option<FailureCategory> {
-    Some(match s {
-        "assertion_failed" => FailureCategory::AssertionFailed,
-        "connection_error" => FailureCategory::ConnectionError,
-        "timeout" => FailureCategory::Timeout,
-        "parse_error" => FailureCategory::ParseError,
-        "capture_error" => FailureCategory::CaptureError,
-        "unresolved_template" => FailureCategory::UnresolvedTemplate,
-        "response_shape_mismatch" => FailureCategory::ResponseShapeMismatch,
-        "skipped_due_to_failed_capture" => FailureCategory::SkippedDueToFailedCapture,
-        "skipped_due_to_fail_fast" => FailureCategory::SkippedDueToFailFast,
-        "skipped_by_condition" => FailureCategory::SkippedByCondition,
-        _ => return None,
-    })
+    serde_json::from_value(Value::String(s.to_string())).ok()
 }
 
 fn status_to_passed(value: Option<&Value>) -> bool {
@@ -397,24 +387,20 @@ mod tests {
     }
 
     #[test]
-    fn parse_recognizes_new_failure_categories() {
-        for (raw, expected) in [
-            (
-                "response_shape_mismatch",
-                FailureCategory::ResponseShapeMismatch,
-            ),
-            (
-                "skipped_due_to_failed_capture",
-                FailureCategory::SkippedDueToFailedCapture,
-            ),
-            (
-                "skipped_due_to_fail_fast",
-                FailureCategory::SkippedDueToFailFast,
-            ),
-            ("skipped_by_condition", FailureCategory::SkippedByCondition),
-        ] {
-            assert_eq!(parse_failure_category(raw), Some(expected));
+    fn parse_recognizes_every_category_the_report_schema_lists() {
+        let schema: Value =
+            serde_json::from_str(include_str!("../../../schemas/v1/report.json")).unwrap();
+        let categories = schema["$defs"]["failureCategory"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(categories.len() >= 12);
+        for raw in categories {
+            let raw = raw.as_str().unwrap();
+            let category =
+                parse_failure_category(raw).unwrap_or_else(|| panic!("`{raw}` is not parsed back"));
+            assert_eq!(serde_json::to_value(category).unwrap(), raw);
         }
+        assert_eq!(parse_failure_category("no_such_category"), None);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
 import {
+  errorCode,
+  failureCategory,
   parseReport,
   parseScopedListResult,
 } from "../../src/util/schemaGuards";
@@ -455,5 +459,54 @@ describe("parseScopedListResult (Tarn T57 / NAZ-282)", () => {
       files: ["/tmp/x.tarn.yaml"],
     };
     expect(() => parseScopedListResult(JSON.stringify(bad))).toThrow();
+  });
+});
+
+describe("report enums match schemas/v1/report.json", () => {
+  const schema = JSON.parse(
+    readFileSync(path.resolve(__dirname, "../../../../schemas/v1/report.json"), "utf8"),
+  ) as { $defs: Record<string, { enum: string[] }> };
+
+  it("knows every failure category and error code tarn can write", () => {
+    expect([...failureCategory.options]).toEqual(schema.$defs.failureCategory.enum);
+    expect([...errorCode.options]).toEqual(schema.$defs.errorCode.enum);
+  });
+
+  it("parses a report whose steps were skipped or ran a command", () => {
+    const step = (failure_category: string, error_code?: string) => ({
+      name: failure_category,
+      status: failure_category.startsWith("skipped_by") ? "PASSED" : "FAILED",
+      duration_ms: 0,
+      failure_category,
+      ...(error_code ? { error_code } : {}),
+    });
+    const report = {
+      ...passingReport,
+      files: [
+        {
+          ...passingReport.files[0],
+          tests: [
+            {
+              ...passingReport.files[0].tests[0],
+              steps: [
+                step("skipped_by_condition"),
+                step("skipped_by_policy"),
+                step("skipped_due_to_fail_fast", "skipped_dependency"),
+                step("command_failed", "command_failed"),
+                step("response_shape_mismatch", "assertion_mismatch"),
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const parsed = parseReport(JSON.stringify(report));
+    expect(parsed.files[0].tests[0].steps.map((s) => s.failure_category)).toEqual([
+      "skipped_by_condition",
+      "skipped_by_policy",
+      "skipped_due_to_fail_fast",
+      "command_failed",
+      "response_shape_mismatch",
+    ]);
   });
 });

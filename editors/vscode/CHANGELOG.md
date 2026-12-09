@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Runs whose report has a skipped step (`if:` / `unless:`, a `command:` step without `--allow-exec`, fail-fast), a `command:` failure or a response-shape mismatch show their results again. The extension knew only six failure categories and rejected the whole report on any other, so Test Explorer showed nothing for such runs. The lists now match `schemas/v1/report.json`, and a test keeps them equal.
 - Test Explorer marks a step as running when tarn reports `step_started`, so a step that hangs is the one spinning.
 - A test's own `teardown:` (new in Tarn) shows in the outline under its test, and a failed teardown step is reported on the test with its expected/actual values and location. Its output lines read `TEST teardown: STEP`.
 - A failed request whose body was a file sent as it is shows `<path: N bytes, sent as is>` in the failure peek; a request without a body no longer shows `null`.
