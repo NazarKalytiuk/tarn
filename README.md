@@ -109,6 +109,8 @@ tarn diff prev last                   # confirm fixed / new / persistent
 
 `tarn failures` groups by root-cause fingerprint and collapses `skipped_due_to_failed_capture` cascades into their upstream entry &mdash; one failing step with five downstream skips surfaces as one entry with `cascades: 5`, not six. `tarn inspect` takes the run like the other commands (`--run last`, or as the first argument; the latest run by default), supports the aliases `last` / `latest` / `@latest` / `prev` and drills into one record via `FILE[::TEST[::STEP]]`. `tarn rerun --failed` reuses the source run's `--env` and `--var` values (explicit ones on the rerun win) and stamps `rerun_source` onto the new report. `tarn diff prev last` buckets failure fingerprints into `new` / `fixed` / `persistent` so you can confirm a patch without re-reading the full report.
 
+`tarn runs` lists the archived runs, newest first (`--limit N`; `--format json` gives each run's `summary.json` plus `report`, the absolute path of its report), so you can pick a run id for `inspect` or `diff`.
+
 Reach for `.tarn/runs/<run_id>/report.json` only when `failures` + `inspect` cannot answer the question. See [`plugin/skills/tarn-api-testing/SKILL.md`](./plugin/skills/tarn-api-testing/SKILL.md) (Failures-First Loop) and [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) for the canonical agent-facing guidance, including a worked example of a mutation endpoint whose response shape changed from `{"uuid": "..."}` to `{"request": {"uuid": "..."}}` and the `$.uuid` &rarr; `$.request.uuid` fix.
 
 ## Hello World

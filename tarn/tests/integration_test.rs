@@ -3124,6 +3124,79 @@ tests:
     assert_eq!(failures[0]["assertion"], "status");
 }
 
+/// `tarn runs` lists the project's finished runs, newest first, with the
+/// path of each report, from anywhere in the project.
+#[test]
+fn runs_lists_archived_runs_newest_first() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("tarn.config.yaml"), "test_dir: api\n").unwrap();
+    let sub = dir.path().join("api");
+    fs::create_dir(&sub).unwrap();
+    let runs = |args: &[&str]| {
+        let output = tarn()
+            .current_dir(&sub)
+            .arg("runs")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    let empty: serde_json::Value = serde_json::from_str(&runs(&["--format", "json"])).unwrap();
+    assert_eq!(
+        empty,
+        serde_json::json!({ "schema_version": 1, "runs": [] })
+    );
+    assert!(runs(&[]).starts_with("No runs archived under "));
+
+    fs::write(sub.join("ok.tarn.yaml"), "name: ok\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: http://127.0.0.1:1/\n").unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let output = tarn()
+            .current_dir(&sub)
+            .args(["run", "--ndjson"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let done: serde_json::Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+        ids.push(done["run_id"].as_str().unwrap().to_owned());
+    }
+
+    let listed: serde_json::Value = serde_json::from_str(&runs(&["--format", "json"])).unwrap();
+    let listed = listed["runs"].as_array().unwrap();
+    let listed_ids: Vec<&str> = listed
+        .iter()
+        .map(|r| r["run_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        listed_ids,
+        [ids[1].as_str(), ids[0].as_str()],
+        "newest first"
+    );
+    assert_eq!(listed[0]["exit_code"], 3);
+    assert_eq!(listed[0]["totals"]["steps"], 1);
+    let report = std::path::Path::new(listed[0]["report"].as_str().unwrap());
+    assert!(report.is_file(), "{}", report.display());
+
+    let limited: serde_json::Value =
+        serde_json::from_str(&runs(&["--format", "json", "--limit", "1"])).unwrap();
+    assert_eq!(limited["runs"].as_array().unwrap().len(), 1);
+    let human = runs(&[]);
+    assert!(
+        human.lines().next().unwrap().starts_with(&ids[1]),
+        "{human}"
+    );
+    assert!(human.contains("FAILED  exit 3"), "{human}");
+
+    let bad = tarn()
+        .current_dir(&sub)
+        .args(["runs", "--format", "xml"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+}
+
 /// Run from a folder below the project root, `done` names the report the
 /// run archived under the root's `.tarn/runs/`, so a consumer need not
 /// know where the root is.
