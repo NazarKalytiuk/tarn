@@ -134,7 +134,7 @@ pub struct ScaffoldRequest {
     /// HTTP method (uppercased for cleanliness; parser accepts any case).
     pub method: String,
     /// Final URL string. Path parameters are already templated as
-    /// `{{ test.<name> }}` by the mode-specific scaffolder; callers
+    /// `{{ env.<name> }}` by the mode-specific scaffolder; callers
     /// downstream must not re-rewrite them.
     pub url: String,
     /// Request headers (sorted for determinism).
@@ -147,7 +147,7 @@ pub struct ScaffoldRequest {
     /// Captures the emitter should render. Keys are capture names,
     /// values are JSONPath strings — the compact form of `CaptureSpec`.
     pub captures: BTreeMap<String, String>,
-    /// Path parameters that appear as `{{ test.<name> }}` placeholders
+    /// Path parameters that appear as `{{ env.<name> }}` placeholders
     /// in the URL; emitted as a comment so users know which values
     /// they must supply before running.
     pub path_params: Vec<String>,

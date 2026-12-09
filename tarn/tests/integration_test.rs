@@ -11787,6 +11787,26 @@ paths:
         "edited"
     );
 
+    // A path parameter is an env value, set the way the TODO says.
+    let dry = tarn()
+        .args([
+            "run",
+            &out.join("delete_users_id.tarn.yaml").display().to_string(),
+            "--dry-run",
+            "--var",
+            "base_url=http://api.test",
+            "--var",
+            "id=7",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(dry.status.code(), Some(0), "{dry:?}");
+    assert!(
+        String::from_utf8_lossy(&dry.stderr).contains("DELETE http://api.test/users/7"),
+        "{dry:?}"
+    );
+
     let op_id_alone = tarn()
         .args([
             "scaffold", "--op-id", "x", "--method", "GET", "--url", "http://x",

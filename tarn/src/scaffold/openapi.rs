@@ -222,11 +222,10 @@ fn scaffold_operation(
     (request, todos)
 }
 
-/// Rewrite OpenAPI-style `{id}` segments into Tarn `{{ test.id }}`
+/// Rewrite OpenAPI-style `{id}` segments into Tarn `{{ env.id }}`
 /// templates and return the parameter names in the order they appear.
-/// We use the `test.` scope rather than `env.` so different tests in
-/// the same file can bind different values without stomping the
-/// project-wide env, matching the convention in the ticket brief.
+/// `env.` is what `--var id=...` (the TODO's advice) and the env files
+/// set.
 fn template_path_params(path: &str) -> (String, Vec<String>) {
     let mut out = String::with_capacity(path.len());
     let mut params = Vec::new();
@@ -237,7 +236,7 @@ fn template_path_params(path: &str) -> (String, Vec<String>) {
         if let Some(end) = after.find('}') {
             let name = &after[..end];
             if !name.is_empty() {
-                out.push_str(&format!("{{{{ test.{name} }}}}"));
+                out.push_str(&format!("{{{{ env.{name} }}}}"));
                 params.push(name.to_string());
             } else {
                 out.push_str("{}");
@@ -401,7 +400,7 @@ fn infer_response_metadata(
 fn summary_path(templated: &str) -> String {
     // We currently use the raw templated path as-is; the function
     // exists as a central place to adjust naming conventions later
-    // (strip leading `/`, collapse `/{{ test.id }}` → `/:id`, etc.)
+    // (strip leading `/`, collapse `/{{ env.id }}` → `/:id`, etc.)
     // without touching each call site.
     templated.to_string()
 }
@@ -465,7 +464,7 @@ mod tests {
                     "patch_c",
                     "patch c!",
                     "PATCH",
-                    "{{ env.base_url }}/c/{{ test.id }}"
+                    "{{ env.base_url }}/c/{{ env.id }}"
                 ),
             ]
         );
@@ -565,7 +564,7 @@ mod tests {
         let f = write_temp_spec(sample_spec());
         let (req, _) = scaffold_from_openapi(f.path(), "getUser").unwrap();
         assert_eq!(req.method, "GET");
-        assert!(req.url.contains("/users/{{ test.id }}"));
+        assert!(req.url.contains("/users/{{ env.id }}"));
         assert_eq!(req.path_params, vec!["id".to_string()]);
         // Response captures should include `id` and `name`.
         assert_eq!(req.captures.get("id").map(String::as_str), Some("$.id"));

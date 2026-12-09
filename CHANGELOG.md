@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `tarn scaffold --from-openapi` wrote path parameters as `{{ test.id }}`, which nothing resolves, so the file could not run although its TODO said to pass `--var id=...`. They are now `{{ env.id }}`.
 - A step's captures were taken in a random order, so with two failing captures the one reported could change between runs. They are now taken in the order written.
 - `tarn run -v` printed each request's URL unmasked; it now masks secret values (redacted env vars and captures, API keys) as reports do.
 - A bearer token or a cookie whose value contained `{{` was interpolated a second time; credentials and cookies are now added after the request's templates are resolved.
