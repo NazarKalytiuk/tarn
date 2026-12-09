@@ -332,6 +332,22 @@ tests:
 
 Use the file's `teardown` for what the whole file set up (a fixture created in `setup`, a final sweep), and a test's `teardown` for what that test created.
 
+### Query parameters
+
+Put query parameters in `query:` instead of building them into `url`. Templates in keys and values are resolved first, then both are percent-encoded, so a value with a space, `&`, `=`, `/` or non-ASCII text cannot break the URL:
+
+```yaml
+request:
+  method: GET
+  url: "{{ env.base_url }}/users?sort=name"
+  query:
+    q: "{{ capture.search }}"   # "rock & roll" is sent as q=rock%20%26%20roll
+    page: 2
+    tag: [new, sale]            # tag=new&tag=sale
+```
+
+The parameters are added after any query already in `url`, in the order written; a list repeats the key once per item. Values are strings, numbers or booleans. Templates written directly in `url` are inserted as they are: encode a path segment with [`| urlencode`](#captures-chaining) (`/files/{{ capture.name | urlencode }}`).
+
 ## Request Body
 
 The most common case &mdash; `POST` (or `PUT`/`PATCH`) an endpoint with a JSON body. Write the body inline as YAML; Tarn serializes it as JSON and sets `Content-Type: application/json` automatically.
@@ -664,7 +680,7 @@ request:
     payload: "{{ capture.user | to_string }}"
 ```
 
-`first` and `last` expect arrays. `count` works on arrays, objects, and strings. `join(...)` joins array items after converting each item to its string form. `split(...)` and `replace(..., ...)` operate on strings. `to_int` parses integer strings, and `to_string` stringifies any captured value.
+`first` and `last` expect arrays. `count` works on arrays, objects, and strings. `join(...)` joins array items after converting each item to its string form. `split(...)` and `replace(..., ...)` operate on strings. `to_int` parses integer strings, and `to_string` stringifies any captured value. `urlencode` percent-encodes a value's string form for a URL path segment (`/files/{{ capture.name | urlencode }}` sends `a/b c` as `a%2Fb%20c`); values in [`query:`](#query-parameters) are encoded without it.
 
 ### Built-in Functions
 

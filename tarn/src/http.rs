@@ -475,6 +475,43 @@ impl TransportConfigurable for reqwest::ClientBuilder {
     }
 }
 
+/// Percent-encode every byte of `text` outside RFC 3986's unreserved set
+/// (`A-Z a-z 0-9 - . _ ~`), for a URL path segment or a query key or value.
+pub fn percent_encode(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+/// Append `params` to `url` as a percent-encoded query string: after an
+/// existing query (`&`), or as a new one (`?`), and before any `#fragment`.
+pub fn append_query(url: &str, params: &[(String, String)]) -> String {
+    if params.is_empty() {
+        return url.to_string();
+    }
+    let query = params
+        .iter()
+        .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&");
+    let (base, fragment) = match url.find('#') {
+        Some(at) => url.split_at(at),
+        None => (url, ""),
+    };
+    let separator = match base.find('?') {
+        None => "?",
+        Some(_) if base.ends_with('?') || base.ends_with('&') => "",
+        Some(_) => "&",
+    };
+    format!("{base}{separator}{query}{fragment}")
+}
+
 /// Whether a request with this `Content-Type` sends a text `body` or a
 /// `body_file` as it is, instead of encoding it as JSON: a Content-Type is
 /// set and its media type is not JSON (`application/json`, `text/json`,
@@ -1025,6 +1062,30 @@ mod tests {
 
     fn header(name: &str, value: &str) -> (String, String) {
         (name.to_string(), value.to_string())
+    }
+
+    #[test]
+    fn append_query_adds_encoded_params_in_the_right_place() {
+        let params = vec![
+            ("q".to_string(), "a b&c=d/é".to_string()),
+            ("tag".to_string(), "x".to_string()),
+            ("tag".to_string(), "y".to_string()),
+            ("empty".to_string(), String::new()),
+        ];
+        let query = "q=a%20b%26c%3Dd%2F%C3%A9&tag=x&tag=y&empty=";
+        for (url, expected) in [
+            ("http://h/p", format!("http://h/p?{query}")),
+            ("http://h/p?page=2", format!("http://h/p?page=2&{query}")),
+            ("http://h/p?", format!("http://h/p?{query}")),
+            ("http://h/p?page=2&", format!("http://h/p?page=2&{query}")),
+            ("http://h/p#top", format!("http://h/p?{query}#top")),
+            ("http://h/p?x=1#a?b", format!("http://h/p?x=1&{query}#a?b")),
+        ] {
+            assert_eq!(append_query(url, &params), expected, "{url}");
+        }
+        assert_eq!(append_query("http://h/p?x=1", &[]), "http://h/p?x=1");
+        let key = vec![("a b".to_string(), "1".to_string())];
+        assert_eq!(append_query("http://h", &key), "http://h?a%20b=1");
     }
 
     #[test]

@@ -10782,8 +10782,9 @@ fn selecting_one_step_still_runs_its_test_teardown() {
 // Bodies sent as they are (non-JSON Content-Type)
 // ---------------------------------------------------------------------------
 
-/// In-process server whose `/echo` answers with what it received: the
-/// Content-Type, the body as hex and as (lossy) text.
+/// In-process server that answers every request with what it received:
+/// the path and query as sent (still encoded), the Content-Type, and the
+/// body as hex and as (lossy) text.
 struct EchoServer {
     port: u16,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
@@ -10802,7 +10803,7 @@ impl EchoServer {
                 .unwrap();
             runtime.block_on(async move {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-                let app = Router::new().route("/echo", axum::routing::any(echo));
+                let app = Router::new().fallback(echo);
                 axum::serve(listener, app)
                     .with_graceful_shutdown(async {
                         let _ = stopped.await;
@@ -10834,9 +10835,15 @@ impl Drop for EchoServer {
     }
 }
 
-async fn echo(headers: axum::http::HeaderMap, body: axum::body::Bytes) -> Json<serde_json::Value> {
+async fn echo(
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> Json<serde_json::Value> {
     let hex: String = body.iter().map(|b| format!("{b:02x}")).collect();
     Json(json!({
+        "path": uri.path(),
+        "query": uri.query(),
         "content_type": headers.get("content-type").and_then(|v| v.to_str().ok()),
         "hex": hex,
         "text": String::from_utf8_lossy(&body),
@@ -11027,4 +11034,91 @@ fn bench_sends_text_and_file_bodies_as_they_are() {
         assert_eq!(json["successful"], 3, "step {step}: {json}");
         assert_eq!(json["failed"], 0, "step {step}: {json}");
     }
+}
+
+#[test]
+fn query_params_and_urlencoded_captures_reach_the_server_encoded() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("query.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: query
+env:
+  term: "rock & roll"
+steps:
+  - name: learn a name with reserved characters
+    request:
+      method: POST
+      url: "{base}/names"
+      headers:
+        Content-Type: text/plain
+      body: "a/b c?d"
+    capture:
+      name: "$.text"
+  - name: search
+    request:
+      method: GET
+      url: "{base}/items/{{{{ capture.name | urlencode }}}}?sort=asc"
+      query:
+        q: "{{{{ env.term }}}}"
+        page: 2
+        tag: [new, "ü"]
+    assert:
+      body:
+        "$.path": "/items/a%2Fb%20c%3Fd"
+        "$.query": "sort=asc&q=rock%20%26%20roll&page=2&tag=new&tag=%C3%BC"
+"#,
+            base = format!("http://127.0.0.1:{}", server.port)
+        ),
+    )
+    .unwrap();
+    let output = tarn()
+        .args([
+            "run",
+            path.to_str().unwrap(),
+            "--format",
+            "llm",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+}
+
+#[test]
+fn an_unresolved_query_param_fails_the_step_before_it_is_sent() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("query.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            "name: q\nsteps:\n  - name: search\n    request:\n      method: GET\n      url: \"{}\"\n      query:\n        q: \"{{{{ env.nope }}}}\"\n",
+            server.url()
+        ),
+    )
+    .unwrap();
+    let output = tarn()
+        .args([
+            "run",
+            path.to_str().unwrap(),
+            "--format",
+            "json",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let step = &report["files"][0]["tests"][0]["steps"][0];
+    assert_eq!(
+        step["failure_category"],
+        json!("unresolved_template"),
+        "{stdout}"
+    );
+    // Nothing was sent, so there is no response.
+    assert_eq!(step.get("response"), None, "{stdout}");
 }

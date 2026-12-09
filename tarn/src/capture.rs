@@ -32,9 +32,15 @@ pub enum ValueTransform {
     Count,
     Join(String),
     Split(String),
-    Replace { from: String, to: String },
+    Replace {
+        from: String,
+        to: String,
+    },
     ToInt,
     ToString,
+    /// Percent-encode the value's string form for a URL path segment or
+    /// query value (RFC 3986: only `A-Z a-z 0-9 - . _ ~` stay as they are).
+    UrlEncode,
 }
 
 pub fn parse_transform(stage: &str) -> Result<ValueTransform, String> {
@@ -45,6 +51,7 @@ pub fn parse_transform(stage: &str) -> Result<ValueTransform, String> {
         "count" => Ok(ValueTransform::Count),
         "to_int" => Ok(ValueTransform::ToInt),
         "to_string" => Ok(ValueTransform::ToString),
+        "urlencode" => Ok(ValueTransform::UrlEncode),
         _ => {
             if let Some(args) = parse_function_args(stage, "join")? {
                 return Ok(ValueTransform::Join(single_transform_arg("join", args)?));
@@ -752,6 +759,9 @@ fn apply_transform(value: &Value, transform: &ValueTransform) -> Result<Value, S
             )),
         },
         ValueTransform::ToString => Ok(Value::String(value_to_string(value))),
+        ValueTransform::UrlEncode => Ok(Value::String(crate::http::percent_encode(
+            &value_to_string(value),
+        ))),
     }
 }
 
@@ -1189,6 +1199,10 @@ mod tests {
         );
         assert_eq!(parse_transform("to_int").unwrap(), ValueTransform::ToInt);
         assert_eq!(
+            parse_transform(" urlencode ").unwrap(),
+            ValueTransform::UrlEncode
+        );
+        assert_eq!(
             parse_transform("to_string").unwrap(),
             ValueTransform::ToString
         );
@@ -1250,6 +1264,24 @@ mod tests {
             apply_transforms(&json!({"id": "usr_1"}), &[ValueTransform::ToString]).unwrap(),
             json!("{\"id\":\"usr_1\"}")
         );
+    }
+
+    #[test]
+    fn urlencode_escapes_everything_but_unreserved_characters() {
+        let cases = [
+            (json!("a b/c?d=e&f#g"), "a%20b%2Fc%3Fd%3De%26f%23g"),
+            (json!("Zażółć-1.2_3~"), "Za%C5%BC%C3%B3%C5%82%C4%87-1.2_3~"),
+            (json!("100%+"), "100%25%2B"),
+            (json!(42), "42"),
+            (json!(""), ""),
+        ];
+        for (value, expected) in cases {
+            assert_eq!(
+                apply_transforms(&value, &[ValueTransform::UrlEncode]).unwrap(),
+                json!(expected),
+                "{value}"
+            );
+        }
     }
 
     #[test]

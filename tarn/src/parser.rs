@@ -94,6 +94,7 @@ const REQUEST_FIELDS: &[(&str, &str)] = &[
     ("form", "form"),
     ("graphql", "graphql"),
     ("multipart", "multipart"),
+    ("query", "query"),
 ];
 const GRAPHQL_FIELDS: &[(&str, &str)] = &[
     ("query", "query"),
@@ -2441,6 +2442,57 @@ steps:
         .unwrap_err();
         assert!(matches!(err, TarnError::Validation(_)));
         assert!(err.to_string().contains("body_file"));
+    }
+
+    #[test]
+    fn query_takes_scalars_and_lists_of_them() {
+        let tf = parse_yaml(
+            r#"
+name: query
+steps:
+  - name: search
+    request:
+      method: GET
+      url: "http://localhost:3000/items"
+      query:
+        q: "{{ capture.name }}"
+        page: 2
+        ratio: 1.5
+        exact: true
+        tag: [new, 3, false]
+"#,
+        )
+        .unwrap();
+        let query = &tf.steps[0].request().query;
+        let get = |key: &str| query.get(key).map(|v| v.0.clone()).unwrap();
+        assert_eq!(get("q"), vec!["{{ capture.name }}"]);
+        assert_eq!(get("page"), vec!["2"]);
+        assert_eq!(get("ratio"), vec!["1.5"]);
+        assert_eq!(get("exact"), vec!["true"]);
+        assert_eq!(get("tag"), vec!["new", "3", "false"]);
+        // Written order is kept.
+        assert_eq!(
+            query.keys().collect::<Vec<_>>(),
+            ["q", "page", "ratio", "exact", "tag"]
+        );
+    }
+
+    #[test]
+    fn query_rejects_null_and_nested_values_at_their_position() {
+        for value in ["~", "{ a: 1 }", "[a, [b]]"] {
+            let err = parse_yaml(&format!(
+                "name: q\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: http://x\n      query:\n        q: {value}\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains(
+                    "a query value must be a string, number or boolean, or a list of them"
+                ),
+                "{value}: {err}"
+            );
+            assert!(err.contains("query"), "{value}: {err}");
+        }
     }
 
     #[test]
