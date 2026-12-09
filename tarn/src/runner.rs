@@ -132,6 +132,15 @@ impl Default for RunOptions {
 /// Name of the default cookie jar used when no `cookies: <name>` is set on a step.
 const DEFAULT_JAR_NAME: &str = "default";
 
+/// Which tests of a file to run.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Selection<'a> {
+    /// Run only tests carrying every one of these tags (empty: any).
+    pub tags: &'a [String],
+    /// `--select FILE[::TEST[::STEP]]` filters (empty: everything).
+    pub selectors: &'a [Selector],
+}
+
 /// Observers the runner fires as a file / test / step lifecycle
 /// progresses. Both fields are optional so callers can mix and match
 /// (e.g. CI wants NDJSON stdout + events.jsonl on disk; a plain local
@@ -497,8 +506,10 @@ pub fn run_file(
         test_file,
         file_path,
         env,
-        tag_filter,
-        &[],
+        Selection {
+            tags: tag_filter,
+            selectors: &[],
+        },
         opts,
         &mut cookie_jars,
         None,
@@ -510,13 +521,11 @@ pub fn run_file(
 /// Thin wrapper over [`run_file_with_observers`] that carries only a
 /// progress reporter, preserved for call sites that do not need the
 /// `events.jsonl` stream (watch mode, library consumers, legacy tests).
-#[allow(clippy::too_many_arguments)]
 pub fn run_file_with_cookie_jars(
     test_file: &TestFile,
     file_path: &str,
     env: &HashMap<String, String>,
-    tag_filter: &[String],
-    selectors: &[Selector],
+    selection: Selection<'_>,
     opts: &RunOptions,
     cookie_jars: &mut HashMap<String, CookieJar>,
     progress: Option<&(dyn ProgressReporter + Send + Sync)>,
@@ -526,8 +535,7 @@ pub fn run_file_with_cookie_jars(
         test_file,
         file_path,
         env,
-        tag_filter,
-        selectors,
+        selection,
         opts,
         cookie_jars,
         &observers,
@@ -542,17 +550,19 @@ pub fn run_file_with_cookie_jars(
 /// When `selectors` is non-empty, only tests and steps matching at least
 /// one selector run. Setup and teardown always run for a file that has
 /// any matching work, so captures and cleanup behave consistently.
-#[allow(clippy::too_many_arguments)]
 pub fn run_file_with_observers(
     test_file: &TestFile,
     file_path: &str,
     env: &HashMap<String, String>,
-    tag_filter: &[String],
-    selectors: &[Selector],
+    selection: Selection<'_>,
     opts: &RunOptions,
     cookie_jars: &mut HashMap<String, CookieJar>,
     observers: &RunObservers<'_>,
 ) -> Result<FileResult, TarnError> {
+    let Selection {
+        tags: tag_filter,
+        selectors,
+    } = selection;
     let progress = observers.progress;
     let events = observers.events;
     let progress_counter = observers.progress_counter;
@@ -627,19 +637,24 @@ pub fn run_file_with_observers(
     }
 
     // Run setup steps
-    let setup_results = run_steps(
-        &test_file.setup,
+    let file = FileEnv {
         env,
-        &mut captures,
-        &mut optional_unset,
         test_file,
-        &redaction,
-        &mut redacted_values,
-        &client,
+        redaction: &redaction,
+        client: &client,
         opts,
         cookies_enabled,
-        cookie_jars,
-        &base_dir,
+        base_dir: &base_dir,
+    };
+    let setup_results = run_steps(
+        &test_file.setup,
+        file,
+        StepState {
+            captures: &mut captures,
+            optional_unset: &mut optional_unset,
+            redacted_values: &mut redacted_values,
+            cookie_jars,
+        },
         FixtureScope {
             file_path,
             test_label: fixtures::SETUP_TEST_SLUG,
@@ -685,17 +700,13 @@ pub fn run_file_with_observers(
             let mut step_optional_unset = optional_unset.clone();
             let step_results = run_steps(
                 &selected_steps,
-                env,
-                &mut step_captures,
-                &mut step_optional_unset,
-                test_file,
-                &redaction,
-                &mut redacted_values,
-                &client,
-                opts,
-                cookies_enabled,
-                cookie_jars,
-                &base_dir,
+                file,
+                StepState {
+                    captures: &mut step_captures,
+                    optional_unset: &mut step_optional_unset,
+                    redacted_values: &mut redacted_values,
+                    cookie_jars,
+                },
                 FixtureScope {
                     file_path,
                     test_label: fixtures::FLAT_TEST_SLUG,
@@ -771,17 +782,13 @@ pub fn run_file_with_observers(
             let mut test_optional_unset = optional_unset.clone();
             let step_results = run_steps(
                 &selected_steps,
-                env,
-                &mut test_captures,
-                &mut test_optional_unset,
-                test_file,
-                &redaction,
-                &mut redacted_values,
-                &client,
-                opts,
-                cookies_enabled,
-                cookie_jars,
-                &base_dir,
+                file,
+                StepState {
+                    captures: &mut test_captures,
+                    optional_unset: &mut test_optional_unset,
+                    redacted_values: &mut redacted_values,
+                    cookie_jars,
+                },
                 FixtureScope {
                     file_path,
                     test_label: name,
@@ -824,17 +831,13 @@ pub fn run_file_with_observers(
     // Run teardown steps (always, even on failure)
     let teardown_results = run_steps(
         &test_file.teardown,
-        env,
-        &mut captures,
-        &mut optional_unset,
-        test_file,
-        &redaction,
-        &mut redacted_values,
-        &client,
-        opts,
-        cookies_enabled,
-        cookie_jars,
-        &base_dir,
+        file,
+        StepState {
+            captures: &mut captures,
+            optional_unset: &mut optional_unset,
+            redacted_values: &mut redacted_values,
+            cookie_jars,
+        },
         FixtureScope {
             file_path,
             test_label: fixtures::TEARDOWN_TEST_SLUG,
@@ -1091,19 +1094,24 @@ pub fn run_lifecycle_steps(
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
-    run_steps(
-        steps,
+    let file = FileEnv {
         env,
-        &mut state.captures,
-        &mut state.optional_unset,
         test_file,
-        &redaction,
-        &mut redacted_values,
-        &client,
+        redaction: &redaction,
+        client: &client,
         opts,
         cookies_enabled,
-        &mut state.cookie_jars,
-        &base_dir,
+        base_dir: &base_dir,
+    };
+    run_steps(
+        steps,
+        file,
+        StepState {
+            captures: &mut state.captures,
+            optional_unset: &mut state.optional_unset,
+            redacted_values: &mut redacted_values,
+            cookie_jars: &mut state.cookie_jars,
+        },
         FixtureScope {
             file_path,
             test_label: label,
@@ -1125,23 +1133,47 @@ pub(crate) fn cookie_jar_for_step<'a>(
     resolve_jar_name(step).and_then(|name| cookie_jars.get(&name))
 }
 
-#[allow(clippy::too_many_arguments)]
+/// What every step of one file runs with, unchanged while it runs.
+#[derive(Clone, Copy)]
+struct FileEnv<'a> {
+    env: &'a HashMap<String, String>,
+    test_file: &'a TestFile,
+    redaction: &'a RedactionConfig,
+    client: &'a http::HttpClient,
+    opts: &'a RunOptions,
+    cookies_enabled: bool,
+    /// Directory relative paths in the file (multipart files, body
+    /// files) resolve against.
+    base_dir: &'a Path,
+}
+
+/// What the steps of one test change as they run.
+struct StepState<'a> {
+    /// Values captured so far in this test (setup's included).
+    captures: &'a mut HashMap<String, serde_json::Value>,
+    /// Optional captures that were declared but not set.
+    optional_unset: &'a mut HashSet<String>,
+    /// Secret values seen so far, masked in every report.
+    redacted_values: &'a mut BTreeSet<String>,
+    cookie_jars: &'a mut HashMap<String, CookieJar>,
+}
+
 fn run_steps(
     steps: &[Step],
-    env: &HashMap<String, String>,
-    captures: &mut HashMap<String, serde_json::Value>,
-    optional_unset: &mut HashSet<String>,
-    test_file: &TestFile,
-    redaction: &RedactionConfig,
-    redacted_values: &mut BTreeSet<String>,
-    client: &http::HttpClient,
-    opts: &RunOptions,
-    cookies_enabled: bool,
-    cookie_jars: &mut HashMap<String, CookieJar>,
-    base_dir: &Path,
+    file: FileEnv<'_>,
+    state: StepState<'_>,
     fixture_scope: FixtureScope<'_>,
     progress: Option<&Arc<ProgressCounter>>,
 ) -> Result<Vec<StepResult>, TarnError> {
+    let FileEnv {
+        redaction, opts, ..
+    } = file;
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
     let mut results = Vec::new();
     // Track which capture names this scope failed to produce so that
     // downstream steps referencing them can be classified as cascade
@@ -1184,17 +1216,13 @@ fn run_steps(
 
         let mut result = run_step(
             step,
-            env,
-            captures,
-            optional_unset,
-            test_file,
-            redaction,
-            redacted_values,
-            client,
-            opts,
-            cookies_enabled,
-            cookie_jars,
-            base_dir,
+            file,
+            StepState {
+                captures,
+                optional_unset,
+                redacted_values,
+                cookie_jars,
+            },
         )?;
         stamp_progress(&mut result, progress);
 
@@ -1450,17 +1478,20 @@ fn condition_skipped_step(step: &Step, message: String) -> StepResult {
 /// command failures land in the same `StepResult` shape every other
 /// step uses, so reporters and the JSON envelope keep working without
 /// special-casing.
-#[allow(clippy::too_many_arguments)]
-fn run_command_step(
-    step: &Step,
-    env: &HashMap<String, String>,
-    captures: &mut HashMap<String, serde_json::Value>,
-    optional_unset: &mut HashSet<String>,
-    redaction: &RedactionConfig,
-    redacted_values: &mut BTreeSet<String>,
-    opts: &RunOptions,
-    base_dir: &Path,
-) -> StepResult {
+fn run_command_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> StepResult {
+    let FileEnv {
+        env,
+        redaction,
+        opts,
+        base_dir,
+        ..
+    } = file;
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        ..
+    } = state;
     let location = step.location.clone();
     let description = step.description.clone();
     let debug = step.debug;
@@ -2677,58 +2708,36 @@ fn cookie_session<'a>(
 /// Run a single step: interpolate, execute HTTP request, run assertions, extract captures.
 /// Supports retries, polling, GraphQL, multipart, Lua scripts, step-level timeout, delay, verbose, dry-run.
 /// Capture failures are handled gracefully — the step is marked as failed instead of aborting the run.
-#[allow(clippy::too_many_arguments)]
-fn run_step(
-    step: &Step,
-    env: &HashMap<String, String>,
-    captures: &mut HashMap<String, serde_json::Value>,
-    optional_unset: &mut HashSet<String>,
-    test_file: &TestFile,
-    redaction: &RedactionConfig,
-    redacted_values: &mut BTreeSet<String>,
-    client: &http::HttpClient,
-    opts: &RunOptions,
-    cookies_enabled: bool,
-    cookie_jars: &mut HashMap<String, CookieJar>,
-    base_dir: &Path,
-) -> Result<StepResult, TarnError> {
+fn run_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Result<StepResult, TarnError> {
     // NAZ-415: run the step, then lift any shape-drift diagnosis
     // attached to a failing body/capture assertion onto the
     // step-level `response_shape_mismatch` field. The inner function
     // is the historical body of this fn — this wrapper exists so
     // every return path is post-processed in exactly one place.
-    let result = run_step_inner(
-        step,
-        env,
-        captures,
-        optional_unset,
-        test_file,
-        redaction,
-        redacted_values,
-        client,
-        opts,
-        cookies_enabled,
-        cookie_jars,
-        base_dir,
-    )?;
+    let result = run_step_inner(step, file, state)?;
     Ok(lift_shape_diagnosis(result))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_step_inner(
     step: &Step,
-    env: &HashMap<String, String>,
-    captures: &mut HashMap<String, serde_json::Value>,
-    optional_unset: &mut HashSet<String>,
-    test_file: &TestFile,
-    redaction: &RedactionConfig,
-    redacted_values: &mut BTreeSet<String>,
-    client: &http::HttpClient,
-    opts: &RunOptions,
-    cookies_enabled: bool,
-    cookie_jars: &mut HashMap<String, CookieJar>,
-    base_dir: &Path,
+    file: FileEnv<'_>,
+    state: StepState<'_>,
 ) -> Result<StepResult, TarnError> {
+    let FileEnv {
+        env,
+        test_file,
+        redaction,
+        client,
+        opts,
+        cookies_enabled,
+        base_dir,
+    } = file;
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
     // Evaluate `if:` / `unless:` before anything else so a falsy gate
     // produces a clean skipped step without spending a delay or
     // preparing a request. Interpolation uses the same context as a
@@ -2759,13 +2768,13 @@ fn run_step_inner(
     if step.is_command() {
         return Ok(run_command_step(
             step,
-            env,
-            captures,
-            optional_unset,
-            redaction,
-            redacted_values,
-            opts,
-            base_dir,
+            file,
+            StepState {
+                captures,
+                optional_unset,
+                redacted_values,
+                cookie_jars,
+            },
         ));
     }
 
@@ -2808,17 +2817,13 @@ fn run_step_inner(
         return run_step_poll(
             step,
             poll,
-            env,
-            captures,
-            optional_unset,
-            test_file,
-            redaction,
-            redacted_values,
-            client,
-            opts,
-            cookies_enabled,
-            cookie_jars,
-            base_dir,
+            file,
+            StepState {
+                captures,
+                optional_unset,
+                redacted_values,
+                cookie_jars,
+            },
         );
     }
 
@@ -3089,22 +3094,27 @@ fn run_step_inner(
 }
 
 /// Execute a step with polling: re-execute until `poll.until` assertions pass.
-#[allow(clippy::too_many_arguments)]
 fn run_step_poll(
     step: &Step,
     poll: &PollConfig,
-    env: &HashMap<String, String>,
-    captures: &mut HashMap<String, serde_json::Value>,
-    optional_unset: &mut HashSet<String>,
-    test_file: &TestFile,
-    redaction: &RedactionConfig,
-    redacted_values: &mut BTreeSet<String>,
-    client: &http::HttpClient,
-    opts: &RunOptions,
-    cookies_enabled: bool,
-    cookie_jars: &mut HashMap<String, CookieJar>,
-    base_dir: &Path,
+    file: FileEnv<'_>,
+    state: StepState<'_>,
 ) -> Result<StepResult, TarnError> {
+    let FileEnv {
+        env,
+        test_file,
+        redaction,
+        client,
+        opts,
+        cookies_enabled,
+        base_dir,
+    } = file;
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
     let interval_ms = parse_delay(&poll.interval).unwrap_or(1000);
     let jar_name = if cookies_enabled {
         resolve_jar_name(step)
@@ -3795,23 +3805,28 @@ where
     let mut optional_unset: HashSet<String> = HashSet::new();
     let mut aborted = false;
     let mut report = StepByStepReport::default();
+    let file = FileEnv {
+        env,
+        test_file,
+        redaction: &redaction,
+        client: &client,
+        opts: &opts.run,
+        cookies_enabled,
+        base_dir: &base_dir,
+    };
 
     // Phase 1: setup
     if !opts.skip_setup && !test_file.setup.is_empty() {
         let outcome = drive_phase_steps(
             &test_file.setup,
             StepPhase::Setup,
-            env,
-            &mut captures,
-            &mut optional_unset,
-            test_file,
-            &redaction,
-            &mut redacted_values,
-            &client,
-            &opts.run,
-            cookies_enabled,
-            &mut cookie_jars,
-            &base_dir,
+            file,
+            StepState {
+                captures: &mut captures,
+                optional_unset: &mut optional_unset,
+                redacted_values: &mut redacted_values,
+                cookie_jars: &mut cookie_jars,
+            },
             &mut on_step,
         )?;
         report.setup_results = outcome.results;
@@ -3825,17 +3840,13 @@ where
         let outcome = drive_phase_steps(
             &test_steps,
             StepPhase::Test,
-            env,
-            &mut captures,
-            &mut optional_unset,
-            test_file,
-            &redaction,
-            &mut redacted_values,
-            &client,
-            &opts.run,
-            cookies_enabled,
-            &mut cookie_jars,
-            &base_dir,
+            file,
+            StepState {
+                captures: &mut captures,
+                optional_unset: &mut optional_unset,
+                redacted_values: &mut redacted_values,
+                cookie_jars: &mut cookie_jars,
+            },
             &mut on_step,
         )?;
         report.test_results = outcome.results;
@@ -3850,17 +3861,13 @@ where
         let outcome = drive_phase_steps(
             &test_file.teardown,
             StepPhase::Teardown,
-            env,
-            &mut captures,
-            &mut optional_unset,
-            test_file,
-            &redaction,
-            &mut redacted_values,
-            &client,
-            &opts.run,
-            cookies_enabled,
-            &mut cookie_jars,
-            &base_dir,
+            file,
+            StepState {
+                captures: &mut captures,
+                optional_unset: &mut optional_unset,
+                redacted_values: &mut redacted_values,
+                cookie_jars: &mut cookie_jars,
+            },
             &mut on_step,
         )?;
         report.teardown_results = outcome.results;
@@ -3880,26 +3887,22 @@ struct DrivenPhaseOutcome {
 
 /// Run one phase's step list with callback-driven flow control. Shared
 /// implementation behind [`run_test_steps`].
-#[allow(clippy::too_many_arguments)]
 fn drive_phase_steps<F>(
     steps: &[Step],
     phase: StepPhase,
-    env: &HashMap<String, String>,
-    captures: &mut HashMap<String, serde_json::Value>,
-    optional_unset: &mut HashSet<String>,
-    test_file: &TestFile,
-    redaction: &RedactionConfig,
-    redacted_values: &mut BTreeSet<String>,
-    client: &http::HttpClient,
-    opts: &RunOptions,
-    cookies_enabled: bool,
-    cookie_jars: &mut HashMap<String, CookieJar>,
-    base_dir: &Path,
+    file: FileEnv<'_>,
+    state: StepState<'_>,
     on_step: &mut F,
 ) -> Result<DrivenPhaseOutcome, TarnError>
 where
     F: FnMut(&StepOutcome) -> StepControl,
 {
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
     let mut results: Vec<StepResult> = Vec::with_capacity(steps.len());
     let mut aborted = false;
     let mut index = 0;
@@ -3908,17 +3911,13 @@ where
         let step = &steps[index];
         let result = run_step(
             step,
-            env,
-            captures,
-            optional_unset,
-            test_file,
-            redaction,
-            redacted_values,
-            client,
-            opts,
-            cookies_enabled,
-            cookie_jars,
-            base_dir,
+            file,
+            StepState {
+                captures,
+                optional_unset,
+                redacted_values,
+                cookie_jars,
+            },
         )?;
 
         let outcome = StepOutcome {
@@ -6313,8 +6312,10 @@ teardown:
             &test_file,
             "dry.tarn.yaml",
             &HashMap::new(),
-            &[],
-            &[],
+            Selection {
+                tags: &[],
+                selectors: &[],
+            },
             &opts,
             &mut jars,
             &observers,
@@ -6369,8 +6370,10 @@ tests:
             &test_file,
             "dry.tarn.yaml",
             &HashMap::new(),
-            &[],
-            &[],
+            Selection {
+                tags: &[],
+                selectors: &[],
+            },
             &opts,
             &mut jars,
             &observers,
