@@ -207,7 +207,7 @@ pub fn tools_list() -> Value {
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Path to a .tarn.yaml test file or directory containing test files. Relative paths resolve against `cwd`."
+                            "description": "Path to a .tarn.yaml test file or directory containing test files. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`."
                         },
                         "cwd": {
                             "type": "string",
@@ -220,7 +220,7 @@ pub fn tools_list() -> Value {
                         "vars": {
                             "type": "object",
                             "description": "Variable overrides as key-value pairs",
-                            "additionalProperties": { "type": "string" }
+                            "additionalProperties": { "type": ["string", "number", "boolean"] }
                         },
                         "tag": {
                             "type": "string",
@@ -246,14 +246,13 @@ pub fn tools_list() -> Value {
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Path to a .tarn.yaml file or directory. Relative paths resolve against `cwd`."
+                            "description": "Path to a .tarn.yaml file or directory. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`."
                         },
                         "cwd": {
                             "type": "string",
                             "description": "Absolute path to the project root. Defaults to the workspace root captured during MCP `initialize`, or the server process's current directory."
                         }
-                    },
-                    "required": ["path"]
+                    }
                 }
             },
             {
@@ -264,7 +263,7 @@ pub fn tools_list() -> Value {
                     "properties": {
                         "path": {
                             "type": "string",
-                            "description": "Path to directory (defaults to `cwd`). Relative paths resolve against `cwd`."
+                            "description": "Path to a .tarn.yaml file or directory. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`."
                         },
                         "cwd": {
                             "type": "string",
@@ -302,11 +301,15 @@ pub fn tools_list() -> Value {
                         "vars": {
                             "type": "object",
                             "description": "Variable overrides used when `path` is provided",
-                            "additionalProperties": { "type": "string" }
+                            "additionalProperties": { "type": ["string", "number", "boolean"] }
                         },
                         "tag": {
                             "type": "string",
                             "description": "Tag filter used when `path` is provided"
+                        },
+                        "allow_exec": {
+                            "type": "boolean",
+                            "description": "Authorize `command:` steps when `path` is provided (as `tarn_run`'s `allow_exec`)."
                         },
                         "max_items": {
                             "type": "integer",
@@ -364,14 +367,18 @@ pub fn tools_list() -> Value {
                             "type": "string",
                             "description": "Source run identifier or alias to seed the selection from. Defaults to `last` (the workspace-level `.tarn/failures.json` pointer)."
                         },
-                        "env_name": {
+                        "env": {
                             "type": "string",
                             "description": "Environment name to resolve for the rerun (loads tarn.env.{name}.yaml)."
+                        },
+                        "env_name": {
+                            "type": "string",
+                            "description": "Older spelling of `env`, still accepted."
                         },
                         "vars": {
                             "type": "object",
                             "description": "Variable overrides as key-value pairs.",
-                            "additionalProperties": { "type": "string" }
+                            "additionalProperties": { "type": ["string", "number", "boolean"] }
                         },
                         "report_mode": {
                             "type": "string",
@@ -566,16 +573,20 @@ pub fn tools_list() -> Value {
                         },
                         "path": {
                             "type": "string",
-                            "description": "Path to a `.tarn.yaml` file or directory. Relative paths resolve against `cwd`."
+                            "description": "Path to a `.tarn.yaml` file or directory. Relative paths resolve against `cwd`. Defaults to the project's `test_dir`."
+                        },
+                        "env": {
+                            "type": "string",
+                            "description": "Environment name (loads tarn.env.{name}.yaml)."
                         },
                         "env_name": {
                             "type": "string",
-                            "description": "Environment name (loads tarn.env.{name}.yaml)."
+                            "description": "Older spelling of `env`, still accepted."
                         },
                         "vars": {
                             "type": "object",
                             "description": "Variable overrides as key-value pairs.",
-                            "additionalProperties": { "type": "string" }
+                            "additionalProperties": { "type": ["string", "number", "boolean"] }
                         },
                         "test_filter": {
                             "type": "string",
