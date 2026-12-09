@@ -2,6 +2,7 @@ use crate::error::TarnError;
 use crate::interpolation::{self, Context};
 use crate::model::{CaptureSpec, ExtendedCapture, StatusAssertion, StatusSpec};
 use crate::regex_cache;
+use indexmap::IndexMap;
 use serde_json::Value;
 use serde_json_path::JsonPath;
 use std::collections::HashMap;
@@ -124,7 +125,7 @@ pub struct CaptureExtraction {
 /// caller sees the root cause instead of a cryptic "regex did not match".
 pub fn extract_captures(
     response: &ResponseView<'_>,
-    capture_map: &HashMap<String, CaptureSpec>,
+    capture_map: &IndexMap<String, CaptureSpec>,
     ctx: &Context,
 ) -> Result<CaptureExtraction, TarnError> {
     let mut out = CaptureExtraction::default();
@@ -931,7 +932,7 @@ mod tests {
     fn extract_string_field() {
         let body = json!({"name": "Alice"});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("user_name".into(), CaptureSpec::JsonPath("$.name".into()));
 
         let captures = extract_captures(
@@ -953,7 +954,7 @@ mod tests {
     fn extract_number_field_preserves_type() {
         let body = json!({"age": 30});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("user_age".into(), CaptureSpec::JsonPath("$.age".into()));
 
         let captures = extract_captures(
@@ -975,7 +976,7 @@ mod tests {
     fn extract_boolean_field_preserves_type() {
         let body = json!({"active": true});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("is_active".into(), CaptureSpec::JsonPath("$.active".into()));
 
         let captures = extract_captures(
@@ -997,7 +998,7 @@ mod tests {
     fn extract_null_field() {
         let body = json!({"deleted": null});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("deleted".into(), CaptureSpec::JsonPath("$.deleted".into()));
 
         let captures = extract_captures(
@@ -1019,7 +1020,7 @@ mod tests {
     fn extract_nested_field() {
         let body = json!({"user": {"profile": {"email": "alice@test.com"}}});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "email".into(),
             CaptureSpec::JsonPath("$.user.profile.email".into()),
@@ -1047,7 +1048,7 @@ mod tests {
     fn extract_array_element() {
         let body = json!({"items": [{"id": "first"}, {"id": "second"}]});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "first_id".into(),
             CaptureSpec::JsonPath("$.items[0].id".into()),
@@ -1072,7 +1073,7 @@ mod tests {
     fn extract_missing_path_returns_error() {
         let body = json!({"name": "Alice"});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "missing".into(),
             CaptureSpec::JsonPath("$.nonexistent".into()),
@@ -1100,7 +1101,7 @@ mod tests {
     fn extract_invalid_jsonpath_returns_error() {
         let body = json!({"name": "Alice"});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("bad".into(), CaptureSpec::JsonPath("$[invalid".into()));
 
         let result = extract_captures(
@@ -1121,7 +1122,7 @@ mod tests {
     fn extract_multiple_captures() {
         let body = json!({"id": "usr_123", "token": "abc", "status": 200});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("id".into(), CaptureSpec::JsonPath("$.id".into()));
         map.insert("tok".into(), CaptureSpec::JsonPath("$.token".into()));
         map.insert("code".into(), CaptureSpec::JsonPath("$.status".into()));
@@ -1148,7 +1149,7 @@ mod tests {
     fn extract_array_value() {
         let body = json!({"tags": ["a", "b"]});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert("tags".into(), CaptureSpec::JsonPath("$.tags".into()));
 
         let captures = extract_captures(
@@ -1328,6 +1329,26 @@ mod tests {
     }
 
     #[test]
+    fn captures_are_taken_in_the_order_written_and_the_first_failure_is_reported() {
+        let body = json!({"id": 1});
+        let headers = HashMap::new();
+        let map: IndexMap<String, CaptureSpec> =
+            serde_yaml::from_str("zeta: \"$.missing_z\"\nid: \"$.id\"\nalpha: \"$.missing_a\"\n")
+                .unwrap();
+        assert_eq!(
+            map.keys().collect::<Vec<_>>(),
+            ["zeta", "id", "alpha"],
+            "written order"
+        );
+        for _ in 0..20 {
+            let err = extract_captures(&response_view(200, &body, &headers), &map, &Context::new())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("'zeta'"), "{err}");
+        }
+    }
+
+    #[test]
     fn to_float_and_to_bool_convert_text_and_reject_the_rest() {
         let apply = |value: Value, transform: &str| {
             apply_transforms(&value, &[parse_transform(transform).unwrap()])
@@ -1365,7 +1386,7 @@ mod tests {
     fn empty_capture_map() {
         let body = json!({"name": "Alice"});
         let headers = HashMap::new();
-        let map = HashMap::new();
+        let map = IndexMap::new();
         let captures = extract_captures(
             &ResponseView {
                 status: 200,
@@ -1392,7 +1413,7 @@ mod tests {
             "session=abc123; Path=/; HttpOnly".to_string(),
         );
 
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "session".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1432,7 +1453,7 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("x-request-id".to_string(), "req-12345".to_string());
 
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "req_id".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1472,7 +1493,7 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("Content-Type".to_string(), "application/json".to_string());
 
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "ct".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1513,7 +1534,7 @@ mod tests {
     fn capture_from_missing_header_fails() {
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "missing".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1552,7 +1573,7 @@ mod tests {
         let mut headers = HashMap::new();
         headers.insert("set-cookie".to_string(), "other=value".to_string());
 
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "session".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1593,7 +1614,7 @@ mod tests {
     fn capture_jsonpath_with_regex() {
         let body = json!({"message": "User created with ID: usr_42"});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "user_id".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1652,7 +1673,7 @@ mod tests {
     fn capture_from_status_preserves_number_type() {
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "status_code".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1689,7 +1710,7 @@ mod tests {
     fn capture_from_status_supports_regex() {
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "status_class".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1726,7 +1747,7 @@ mod tests {
     fn capture_from_final_url_returns_string() {
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "final_url".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1766,7 +1787,7 @@ mod tests {
     fn capture_from_final_url_supports_regex() {
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "final_path".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1810,7 +1831,7 @@ mod tests {
             ("set-cookie", "session=abc123; Path=/; HttpOnly"),
             ("set-cookie", "area=dashboard; Path=/cookies/area"),
         ]);
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "session_cookie".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1854,7 +1875,7 @@ mod tests {
             ("set-cookie", "session=abc123; Path=/; HttpOnly"),
             ("set-cookie", "area=dashboard; Path=/cookies/area"),
         ]);
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "missing_cookie".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1894,7 +1915,7 @@ mod tests {
     fn capture_from_body_with_regex_uses_whole_body_string() {
         let body = json!("plain text response");
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "body_word".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -1939,7 +1960,7 @@ mod tests {
             ]
         });
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "matched_label".into(),
             CaptureSpec::JsonPath("$.items[?(@.id == '{{ capture.target_id }}')].label".into()),
@@ -1971,7 +1992,7 @@ mod tests {
         headers.insert("X-Request-Id".into(), "req-42".into());
         let raw_headers = vec![("X-Request-Id".to_string(), "req-42".to_string())];
 
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "rid".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -2023,7 +2044,7 @@ mod tests {
             ]
         });
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "admins".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -2068,7 +2089,7 @@ mod tests {
             ]
         });
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "picked".into(),
             CaptureSpec::Extended(Box::new(ExtendedCapture {
@@ -2118,7 +2139,7 @@ mod tests {
         // JSONPath" message that hid the real root cause.
         let body = json!({"items": []});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "x".into(),
             CaptureSpec::JsonPath("$.items[?(@.id == '{{ capture.missing }}')].id".into()),
@@ -2171,7 +2192,7 @@ mod tests {
         // later references distinctly.
         let body = json!({"first": "Alice"});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "middle_name".into(),
             extended_capture(ExtendedCapture {
@@ -2201,7 +2222,7 @@ mod tests {
         // type must be preserved end-to-end.
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "count".into(),
             extended_capture(ExtendedCapture {
@@ -2223,7 +2244,7 @@ mod tests {
     fn default_value_preserves_null_and_string_types() {
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "deleted_at".into(),
             extended_capture(ExtendedCapture {
@@ -2255,7 +2276,7 @@ mod tests {
         // otherwise. Both paths must be free of errors.
         let body = json!({"id": "widget-1"});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "created_id".into(),
             extended_capture(ExtendedCapture {
@@ -2282,7 +2303,7 @@ mod tests {
     fn when_status_set_and_range_forms() {
         let body = json!({"id": 7});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "id".into(),
             extended_capture(ExtendedCapture {
@@ -2306,7 +2327,7 @@ mod tests {
             extract_captures(&response_view(202, &body, &headers), &map, &Context::new()).unwrap();
         assert!(miss.optional_unset.contains("id"));
 
-        let mut range_map = HashMap::new();
+        let mut range_map = IndexMap::new();
         range_map.insert(
             "err".into(),
             extended_capture(ExtendedCapture {
@@ -2346,7 +2367,7 @@ mod tests {
         // the generic capture-failure branch.
         let body = json!({"other": 1});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "x".into(),
             extended_capture(ExtendedCapture {
@@ -2367,7 +2388,7 @@ mod tests {
         // both expect a concrete fallback, not an unset variable.
         let body = json!({});
         let headers = HashMap::new();
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         map.insert(
             "x".into(),
             extended_capture(ExtendedCapture {

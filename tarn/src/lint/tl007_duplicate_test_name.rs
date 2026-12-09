@@ -130,7 +130,7 @@ mod tests {
                 query: Default::default(),
             }),
             command: None,
-            capture: std::collections::HashMap::new(),
+            capture: Default::default(),
             assertions: None,
             run_if: None,
             unless: None,
