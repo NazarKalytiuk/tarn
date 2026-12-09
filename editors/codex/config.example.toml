@@ -13,6 +13,8 @@
 command = "tarn-mcp"
 args = []
 
-# Optional tuning — defaults are 10s / 60s; bump only if cold starts are slow.
+# Optional tuning. Codex's defaults are 10s to start and 60s per tool
+# call; a `tarn_run` over a whole suite (retries, polling, slow APIs)
+# can take longer, so give tool calls ten minutes.
 startup_timeout_sec = 10
-tool_timeout_sec = 60
+tool_timeout_sec = 600

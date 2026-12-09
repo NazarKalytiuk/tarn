@@ -3,6 +3,9 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+/// JSON-RPC "invalid params".
+pub const INVALID_PARAMS: i32 = -32602;
+
 /// JSON-RPC 2.0 request.
 #[derive(Debug, Deserialize)]
 pub struct JsonRpcRequest {
@@ -181,10 +184,12 @@ fn path_from_uri_or_path(value: &str) -> Option<PathBuf> {
     Some(PathBuf::from(trimmed))
 }
 
-/// MCP server info returned during initialization.
+/// MCP server info returned during initialization, for the newest
+/// protocol revision; `server::handle_line` answers `initialize` with the
+/// revision the client asked for when it is supported.
 pub fn server_info() -> Value {
     serde_json::json!({
-        "protocolVersion": "2024-11-05",
+        "protocolVersion": crate::server::SUPPORTED_PROTOCOL_VERSIONS[0],
         "capabilities": {
             "tools": {}
         },
