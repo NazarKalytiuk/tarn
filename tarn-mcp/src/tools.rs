@@ -80,6 +80,8 @@ pub const ERR_IMPACT_PARSE_FAILED: i32 = -32065;
 pub const ERR_SCAFFOLD_INVALID_INPUT: i32 = -32066;
 pub const ERR_SCAFFOLD_FAILED: i32 = -32067;
 pub const ERR_PACK_CONTEXT_INVALID_INPUT: i32 = -32068;
+/// JSON-RPC "method not found", for a tool name no tool has.
+pub const ERR_UNKNOWN_TOOL: i32 = -32601;
 
 /// Resolved working directory for an MCP tool call, plus a flag telling
 /// downstream code whether the caller pinned it explicitly.
@@ -196,6 +198,22 @@ fn require_config_for_explicit_cwd(resolved: &ResolvedCwd) -> Result<(), ToolErr
 }
 
 /// Expand a user-supplied `path` into a list of `.tarn.yaml` files.
+/// The `path` parameter, or else the project's `test_dir`
+/// (tarn.config.yaml, `tests` by default), as the CLI does.
+fn path_param(params: &Value, cwd: &ResolvedCwd) -> Result<String, ToolError> {
+    match params.get("path") {
+        Some(Value::String(path)) => Ok(path.clone()),
+        Some(other) => Err(ToolError::new(ERR_INVALID_PARAM, "`path` must be a string")
+            .with_data(json!({ "param": "path", "got": other }))),
+        None => config::load_config(&cwd.path)
+            .map(|config| config.test_dir)
+            .map_err(|e| {
+                ToolError::new(ERR_PARSE, e.to_string())
+                    .with_data(json!({ "cwd": cwd.path.display().to_string() }))
+            }),
+    }
+}
+
 fn expand_test_files(path_str: &str, cwd: &Path) -> Result<Vec<String>, ToolError> {
     let resolved = resolve_path_against_cwd(path_str, cwd);
     if resolved.is_file() {
@@ -585,16 +603,59 @@ fn build_run_response(outputs: &RunOutputs, mode: ReportMode) -> Result<Value, T
     }))
 }
 
-fn parse_vars(params: &Value) -> Vec<(String, String)> {
-    params
-        .get("vars")
-        .and_then(|v| v.as_object())
-        .map(|obj| {
-            obj.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                .collect()
+/// The `env` parameter: an environment name. `env_name` is its older
+/// spelling, still accepted.
+fn env_param(params: &Value) -> Result<Option<&str>, ToolError> {
+    let mut found = None;
+    for key in ["env", "env_name"] {
+        let Some(value) = params.get(key) else {
+            continue;
+        };
+        let name = value.as_str().ok_or_else(|| {
+            ToolError::new(ERR_INVALID_PARAM, format!("`{key}` must be a string"))
+                .with_data(json!({ "param": key, "got": value }))
+        })?;
+        match found {
+            Some(other) if other != name => {
+                return Err(ToolError::new(
+                    ERR_INVALID_PARAM,
+                    format!("`env` ({other}) and `env_name` ({name}) disagree; pass `env` only"),
+                )
+                .with_data(json!({ "param": "env_name" })))
+            }
+            _ => found = Some(name),
+        }
+    }
+    Ok(found)
+}
+
+/// The `vars` parameter: `--var` overrides. A number or boolean is
+/// taken as its text, as on the command line.
+fn parse_vars(params: &Value) -> Result<Vec<(String, String)>, ToolError> {
+    let Some(vars) = params.get("vars") else {
+        return Ok(Vec::new());
+    };
+    let invalid = |message: String| {
+        ToolError::new(ERR_INVALID_PARAM, message).with_data(json!({ "param": "vars" }))
+    };
+    let vars = vars
+        .as_object()
+        .ok_or_else(|| invalid("`vars` must be an object of name → value".to_string()))?;
+    vars.iter()
+        .map(|(name, value)| {
+            let text = match value {
+                Value::String(text) => text.clone(),
+                Value::Number(number) => number.to_string(),
+                Value::Bool(flag) => flag.to_string(),
+                other => {
+                    return Err(invalid(format!(
+                        "`vars.{name}` must be a string, number or boolean, got {other}"
+                    )))
+                }
+            };
+            Ok((name.clone(), text))
         })
-        .unwrap_or_default()
+        .collect()
 }
 
 fn build_run_opts_with(allow_exec: bool) -> RunOptions {
@@ -618,19 +679,86 @@ fn build_run_opts_with(allow_exec: bool) -> RunOptions {
     }
 }
 
+/// Run the MCP tool `name` with `arguments`, once every argument is
+/// checked to be one the tool declares in its `inputSchema`: a misspelt
+/// or outdated parameter is an error rather than silently ignored.
+pub fn call(name: &str, arguments: &Value) -> Result<Value, ToolError> {
+    check_arguments(name, arguments)?;
+    match name {
+        "tarn_run" => tarn_run(arguments),
+        "tarn_validate" => tarn_validate(arguments),
+        "tarn_list" => tarn_list(arguments),
+        "tarn_fix_plan" => tarn_fix_plan(arguments),
+        "tarn_last_failures" => tarn_last_failures(arguments),
+        "tarn_get_run_artifacts" => tarn_get_run_artifacts(arguments),
+        "tarn_rerun_failed" => tarn_rerun_failed(arguments),
+        "tarn_report" => tarn_report(arguments),
+        "tarn_inspect" => tarn_inspect(arguments),
+        "tarn_impact" => tarn_impact(arguments),
+        "tarn_scaffold" => tarn_scaffold(arguments),
+        "tarn_run_agent" => tarn_run_agent(arguments),
+        "tarn_last_root_causes" => tarn_last_root_causes(arguments),
+        "tarn_pack_context" => tarn_pack_context(arguments),
+        _ => Err(ToolError::new(
+            ERR_UNKNOWN_TOOL,
+            format!("Unknown tool: {}", name),
+        )),
+    }
+}
+
+/// Check that `arguments` is an object whose keys are all parameters
+/// tool `name` declares.
+fn check_arguments(name: &str, arguments: &Value) -> Result<(), ToolError> {
+    let tools = crate::protocol::tools_list();
+    let Some(tool) = tools["tools"]
+        .as_array()
+        .and_then(|tools| tools.iter().find(|tool| tool["name"] == name))
+    else {
+        return Err(ToolError::new(
+            ERR_UNKNOWN_TOOL,
+            format!("Unknown tool: {}", name),
+        ));
+    };
+    let Some(arguments) = arguments.as_object() else {
+        return Err(ToolError::new(
+            ERR_INVALID_PARAM,
+            format!("The arguments of {name} must be an object"),
+        ));
+    };
+    let known: Vec<&str> = tool["inputSchema"]["properties"]
+        .as_object()
+        .map(|properties| properties.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    for key in arguments.keys() {
+        if known.contains(&key.as_str()) {
+            continue;
+        }
+        let suggestion = tarn::suggest::closest(key, known.iter().copied())
+            .map(|close| format!(" (did you mean `{close}`?)"))
+            .unwrap_or_default();
+        return Err(ToolError::new(
+            ERR_INVALID_PARAM,
+            format!(
+                "{name} has no parameter `{key}`{suggestion}; it takes: {}",
+                known.join(", ")
+            ),
+        )
+        .with_data(json!({ "param": key, "known": known })));
+    }
+    Ok(())
+}
+
 /// Execute `tarn_run`: parse, resolve env, run tests, write artifacts,
 /// return a structured response whose report body matches `report_mode`.
 pub fn tarn_run(params: &Value) -> Result<Value, ToolError> {
     let cwd = resolve_cwd(params)?;
     require_config_for_explicit_cwd(&cwd)?;
 
-    let path_str = params
-        .get("path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("tests");
-    let env_name = params.get("env").and_then(|v| v.as_str());
+    let path_param = path_param(params, &cwd)?;
+    let path_str = path_param.as_str();
+    let env_name = env_param(params)?;
     let tag_str = params.get("tag").and_then(|v| v.as_str()).unwrap_or("");
-    let cli_vars = parse_vars(params);
+    let cli_vars = parse_vars(params)?;
     let report_mode = match params.get("report_mode") {
         Some(v) => {
             let s = v.as_str().ok_or_else(|| {
@@ -687,10 +815,8 @@ pub fn tarn_validate(params: &Value) -> Result<Value, ToolError> {
     let cwd = resolve_cwd(params)?;
     require_config_for_explicit_cwd(&cwd)?;
 
-    let path_str = params.get("path").and_then(|v| v.as_str()).ok_or_else(|| {
-        ToolError::new(ERR_MISSING_PARAM, "Missing required parameter: path")
-            .with_data(json!({ "param": "path" }))
-    })?;
+    let path_param = path_param(params, &cwd)?;
+    let path_str = path_param.as_str();
 
     let files = expand_test_files(path_str, &cwd.path)?;
 
@@ -754,7 +880,8 @@ pub fn tarn_list(params: &Value) -> Result<Value, ToolError> {
     let cwd = resolve_cwd(params)?;
     require_config_for_explicit_cwd(&cwd)?;
 
-    let path_str = params.get("path").and_then(|v| v.as_str()).unwrap_or(".");
+    let path_param = path_param(params, &cwd)?;
+    let path_str = path_param.as_str();
 
     let files = expand_test_files(path_str, &cwd.path)?;
 
@@ -977,8 +1104,8 @@ pub fn tarn_rerun_failed(params: &Value) -> Result<Value, ToolError> {
     let files = selection.files();
     let selectors: Vec<tarn::selector::Selector> = selection.selectors();
 
-    let env_name = params.get("env_name").and_then(|v| v.as_str());
-    let cli_vars = parse_vars(params);
+    let env_name = env_param(params)?;
+    let cli_vars = parse_vars(params)?;
     let report_mode = match params.get("report_mode") {
         Some(v) => {
             let s = v
@@ -1768,13 +1895,11 @@ pub fn tarn_run_agent(params: &Value) -> Result<Value, ToolError> {
     let cwd = resolve_cwd(params)?;
     require_config_for_explicit_cwd(&cwd)?;
 
-    let path_str = params
-        .get("path")
-        .and_then(|v| v.as_str())
-        .unwrap_or("tests");
-    let env_name = params.get("env_name").and_then(|v| v.as_str());
+    let path_param = path_param(params, &cwd)?;
+    let path_str = path_param.as_str();
+    let env_name = env_param(params)?;
     let tag_str = params.get("tag").and_then(|v| v.as_str()).unwrap_or("");
-    let cli_vars = parse_vars(params);
+    let cli_vars = parse_vars(params)?;
     let no_default_excludes = params
         .get("no_default_excludes")
         .and_then(|v| v.as_bool())
@@ -2229,6 +2354,139 @@ mod tests {
             explicit: true,
         };
         require_config_for_explicit_cwd(&resolved).unwrap();
+    }
+
+    #[test]
+    fn call_rejects_arguments_a_tool_does_not_declare() {
+        let err = call("tarn_run", &json!({ "pth": "tests" })).unwrap_err();
+        assert_eq!(err.code, ERR_INVALID_PARAM);
+        assert!(
+            err.message
+                .starts_with("tarn_run has no parameter `pth` (did you mean `path`?); it takes: "),
+            "{}",
+            err.message
+        );
+        let data = err.data.unwrap();
+        assert_eq!(data["param"], json!("pth"));
+        assert!(data["known"].as_array().unwrap().contains(&json!("path")));
+
+        let err = call("tarn_list", &json!({ "zzzzzz": 1 })).unwrap_err();
+        assert!(!err.message.contains("did you mean"), "{}", err.message);
+
+        let err = call("tarn_list", &json!(["path"])).unwrap_err();
+        assert_eq!(err.code, ERR_INVALID_PARAM);
+        assert_eq!(err.message, "The arguments of tarn_list must be an object");
+
+        let err = call("tarn_nope", &json!({})).unwrap_err();
+        assert_eq!(err.code, ERR_UNKNOWN_TOOL);
+        assert_eq!(err.message, "Unknown tool: tarn_nope");
+    }
+
+    #[test]
+    fn every_parameter_a_tool_reads_is_declared() {
+        // Each tool, called with only the parameters its schema
+        // declares, never fails the argument check.
+        let tools = crate::protocol::tools_list();
+        for tool in tools["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            let args: serde_json::Map<String, Value> = tool["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(|key| (key.clone(), Value::Null))
+                .collect();
+            check_arguments(name, &Value::Object(args)).unwrap();
+        }
+    }
+
+    #[test]
+    fn env_takes_env_or_its_older_spelling_env_name() {
+        assert_eq!(env_param(&json!({})).unwrap(), None);
+        assert_eq!(
+            env_param(&json!({ "env": "staging" })).unwrap(),
+            Some("staging")
+        );
+        assert_eq!(
+            env_param(&json!({ "env_name": "staging" })).unwrap(),
+            Some("staging")
+        );
+        assert_eq!(
+            env_param(&json!({ "env": "staging", "env_name": "staging" })).unwrap(),
+            Some("staging")
+        );
+        let err = env_param(&json!({ "env": "a", "env_name": "b" })).unwrap_err();
+        assert_eq!(
+            err.message,
+            "`env` (a) and `env_name` (b) disagree; pass `env` only"
+        );
+        let err = env_param(&json!({ "env": 3 })).unwrap_err();
+        assert_eq!(err.message, "`env` must be a string");
+    }
+
+    #[test]
+    fn vars_take_strings_numbers_and_booleans() {
+        assert_eq!(parse_vars(&json!({})).unwrap(), vec![]);
+        let mut vars =
+            parse_vars(&json!({ "vars": { "a": "x", "n": 3, "f": 1.5, "b": true } })).unwrap();
+        vars.sort();
+        assert_eq!(
+            vars,
+            vec![
+                ("a".to_string(), "x".to_string()),
+                ("b".to_string(), "true".to_string()),
+                ("f".to_string(), "1.5".to_string()),
+                ("n".to_string(), "3".to_string()),
+            ]
+        );
+        for (vars, message) in [
+            (
+                json!({ "k": null }),
+                "`vars.k` must be a string, number or boolean, got null",
+            ),
+            (
+                json!({ "k": [1] }),
+                "`vars.k` must be a string, number or boolean, got [1]",
+            ),
+            (json!("k=v"), "`vars` must be an object of name → value"),
+        ] {
+            let err = parse_vars(&json!({ "vars": vars })).unwrap_err();
+            assert_eq!(err.message, message);
+            assert_eq!(err.data.unwrap()["param"], json!("vars"));
+        }
+    }
+
+    #[test]
+    fn path_defaults_to_the_project_test_dir() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cwd = ResolvedCwd {
+            path: tmp.path().to_path_buf(),
+            explicit: true,
+        };
+        assert_eq!(path_param(&json!({}), &cwd).unwrap(), "tests");
+        std::fs::write(tmp.path().join("tarn.config.yaml"), "test_dir: api/tests\n").unwrap();
+        assert_eq!(path_param(&json!({}), &cwd).unwrap(), "api/tests");
+        assert_eq!(
+            path_param(&json!({ "path": "x.tarn.yaml" }), &cwd).unwrap(),
+            "x.tarn.yaml"
+        );
+        let err = path_param(&json!({ "path": 1 }), &cwd).unwrap_err();
+        assert_eq!(err.code, ERR_INVALID_PARAM);
+
+        std::fs::create_dir_all(tmp.path().join("api/tests")).unwrap();
+        std::fs::write(
+            tmp.path().join("api/tests/a.tarn.yaml"),
+            "name: a\nsteps:\n  - name: s\n    request: { method: GET, url: http://x }\n",
+        )
+        .unwrap();
+        let cwd = tmp.path().to_string_lossy();
+        let validated = tarn_validate(&json!({ "cwd": cwd })).unwrap();
+        assert_eq!(validated["valid"], json!(true));
+        assert!(validated["files"][0]["file"]
+            .as_str()
+            .unwrap()
+            .ends_with("api/tests/a.tarn.yaml"));
+        let listed = tarn_list(&json!({ "cwd": cwd })).unwrap();
+        assert!(listed.to_string().contains("a.tarn.yaml"), "{listed}");
     }
 
     #[test]

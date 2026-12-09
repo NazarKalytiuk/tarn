@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- MCP tools ignored arguments they do not take, so a misspelt one (`pth`, `env_name` on `tarn_run`) silently ran with the default. Every tool now rejects an argument its schema does not declare, naming the closest one and listing the rest.
+- MCP `tarn_rerun_failed` and `tarn_run_agent` took the environment as `env_name` where the other tools take `env`; all take `env` now (`env_name` is still accepted).
+- MCP `vars` dropped any value that was not a string; numbers and booleans are now taken as their text, and other values are an error.
+- MCP tools without `path` used `tests` (`tarn_run`, `tarn_run_agent`), the whole `cwd` (`tarn_list`) or failed (`tarn_validate`); they now use the project's `test_dir`, as the CLI does.
 - MCP `tarn_fix_plan` rejected the report `tarn_run` returns by default (`report_mode: agent`, which has no `files`). It now plans from that report's run on disk, and takes `run_id` (`"last"`, `"prev"` or an id) to plan from any run without re-running it.
 - `tarn scaffold --from-openapi` wrote path parameters as `{{ test.id }}`, which nothing resolves, so the file could not run although its TODO said to pass `--var id=...`. They are now `{{ env.id }}`.
 - A step's captures were taken in a random order, so with two failing captures the one reported could change between runs. They are now taken in the order written.
