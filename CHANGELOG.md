@@ -65,6 +65,7 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 - `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
+- Transforms (`| to_int`, ...) work on `env.*` values and built-ins, not only captures, and a JSON body value that is exactly one template keeps the type the transform gives: `limit: "{{ env.page_size | to_int }}"` sends a number. New `to_float` and `to_bool` transforms; the VS Code grammar highlights them and `urlencode`.
 - `{{ '{{' }}` writes a literal `{{`: a quoted string inside `{{ }}` is that text.
 - `retry_delay` and `retry_backoff` (`linear`, the default, `exponential` or `constant`) on a step or in `defaults:` (of a file or `tarn.config.yaml`) set the waits between retries, which were fixed at 100ms, 200ms, 300ms, ...
 - `poll.timeout` bounds polling by time: no attempt starts once waiting for it would pass the timeout. `max_attempts` becomes optional when `timeout` is set (one of them is required). A poll that runs out reports the attempts it made and how long they took.

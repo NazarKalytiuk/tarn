@@ -37,6 +37,10 @@ pub enum ValueTransform {
         to: String,
     },
     ToInt,
+    /// A number, from a numeric string or a number.
+    ToFloat,
+    /// A boolean, from `true` / `false` (any case) or a boolean.
+    ToBool,
     ToString,
     /// Percent-encode the value's string form for a URL path segment or
     /// query value (RFC 3986: only `A-Z a-z 0-9 - . _ ~` stay as they are).
@@ -50,6 +54,8 @@ pub fn parse_transform(stage: &str) -> Result<ValueTransform, String> {
         "last" => Ok(ValueTransform::Last),
         "count" => Ok(ValueTransform::Count),
         "to_int" => Ok(ValueTransform::ToInt),
+        "to_float" => Ok(ValueTransform::ToFloat),
+        "to_bool" => Ok(ValueTransform::ToBool),
         "to_string" => Ok(ValueTransform::ToString),
         "urlencode" => Ok(ValueTransform::UrlEncode),
         _ => {
@@ -714,6 +720,44 @@ fn apply_transform(value: &Value, transform: &ValueTransform) -> Result<Value, S
                 value_kind(other)
             )),
         },
+        ValueTransform::ToFloat => {
+            let number = match value {
+                Value::String(text) => text.trim().parse::<f64>().ok(),
+                Value::Number(number) => number.as_f64(),
+                other => {
+                    return Err(format!(
+                        "Transform 'to_float' requires a string or number, got {}",
+                        value_kind(other)
+                    ))
+                }
+            };
+            number
+                .and_then(serde_json::Number::from_f64)
+                .map(Value::Number)
+                .ok_or_else(|| {
+                    format!(
+                        "Transform 'to_float' could not parse '{}' as a number",
+                        value_to_string(value)
+                    )
+                })
+        }
+        ValueTransform::ToBool => match value {
+            Value::Bool(flag) => Ok(Value::Bool(*flag)),
+            Value::String(text) if text.trim().eq_ignore_ascii_case("true") => {
+                Ok(Value::Bool(true))
+            }
+            Value::String(text) if text.trim().eq_ignore_ascii_case("false") => {
+                Ok(Value::Bool(false))
+            }
+            Value::String(text) => Err(format!(
+                "Transform 'to_bool' could not parse '{}' as true or false",
+                text
+            )),
+            other => Err(format!(
+                "Transform 'to_bool' requires a string or boolean, got {}",
+                value_kind(other)
+            )),
+        },
         ValueTransform::ToString => Ok(Value::String(value_to_string(value))),
         ValueTransform::UrlEncode => Ok(Value::String(crate::http::percent_encode(
             &value_to_string(value),
@@ -1280,6 +1324,40 @@ mod tests {
         assert_eq!(
             err,
             "Transform 'to_int' could not parse '20.5' as an integer"
+        );
+    }
+
+    #[test]
+    fn to_float_and_to_bool_convert_text_and_reject_the_rest() {
+        let apply = |value: Value, transform: &str| {
+            apply_transforms(&value, &[parse_transform(transform).unwrap()])
+        };
+        assert_eq!(apply(json!(" 2.5 "), "to_float"), Ok(json!(2.5)));
+        assert_eq!(apply(json!("3"), "to_float"), Ok(json!(3.0)));
+        assert_eq!(apply(json!(7), "to_float"), Ok(json!(7.0)));
+        assert_eq!(
+            apply(json!("abc"), "to_float"),
+            Err("Transform 'to_float' could not parse 'abc' as a number".to_string())
+        );
+        assert_eq!(
+            apply(json!("NaN"), "to_float"),
+            Err("Transform 'to_float' could not parse 'NaN' as a number".to_string())
+        );
+        assert_eq!(
+            apply(json!([1]), "to_float"),
+            Err("Transform 'to_float' requires a string or number, got array".to_string())
+        );
+
+        assert_eq!(apply(json!("TRUE"), "to_bool"), Ok(json!(true)));
+        assert_eq!(apply(json!(" false "), "to_bool"), Ok(json!(false)));
+        assert_eq!(apply(json!(true), "to_bool"), Ok(json!(true)));
+        assert_eq!(
+            apply(json!("yes"), "to_bool"),
+            Err("Transform 'to_bool' could not parse 'yes' as true or false".to_string())
+        );
+        assert_eq!(
+            apply(json!(1), "to_bool"),
+            Err("Transform 'to_bool' requires a string or boolean, got number".to_string())
         );
     }
 

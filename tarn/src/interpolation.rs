@@ -182,7 +182,7 @@ pub fn find_unresolved(s: &str) -> Vec<String> {
 pub fn unresolved_hint(names: &[String]) -> String {
     let mut sentences: Vec<String> = names
         .iter()
-        .filter_map(|name| builtin::diagnose(name))
+        .filter_map(|name| builtin::diagnose(&pipeline_source(name)))
         .map(|problem| {
             let mut chars = problem.chars();
             let first = chars.next().map(|c| c.to_ascii_uppercase());
@@ -291,43 +291,53 @@ pub fn is_single_template(s: &str) -> bool {
     single_template(s).is_some()
 }
 
-/// Try to resolve a string as a single typed capture expression.
-/// Returns the typed JSON value if the string is exactly `{{ capture.name }}` or a transformed variant.
+/// The value of a string that is exactly one template, with its type:
+/// `"{{ capture.id }}"` is the captured number, `"{{ env.port | to_int }}"`
+/// a number, `"{{ env.flag | to_bool }}"` a boolean.
 fn try_resolve_typed(s: &str, ctx: &Context) -> Option<Value> {
-    resolve_capture_expression(single_template(s)?, ctx).ok()
+    resolve_value(single_template(s)?, ctx).ok()
 }
 
-/// Resolve a single expression (the content inside `{{ ... }}`).
+/// Resolve a single expression (the content inside `{{ ... }}`) to text.
 fn resolve_expression(expr: &str, ctx: &Context) -> String {
-    // env.var_name
-    if let Some(var_name) = expr.strip_prefix("env.") {
-        return match ctx.env.get(var_name) {
-            Some(value) => value.clone(),
-            None => ctx.unresolved(expr),
-        };
+    match resolve_value(expr, ctx) {
+        Ok(value) => capture::value_to_string(&value),
+        Err(()) => ctx.unresolved(expr),
     }
+}
 
-    // capture.var_name — convert typed value to string for string contexts
-    if expr.starts_with("capture.") {
-        return match resolve_capture_expression(expr, ctx) {
-            Ok(value) => capture::value_to_string(&value),
-            Err(_) => ctx.unresolved(expr),
-        };
-    }
+/// The part of an expression before its transforms: `env.port` in
+/// `env.port | to_int`.
+pub fn pipeline_source(expr: &str) -> String {
+    split_pipeline(expr).swap_remove(0)
+}
 
-    // Built-in function ($uuid, $random_hex, etc.)
-    if expr.starts_with('$') {
-        if let Some(result) = builtin::evaluate(expr) {
-            return result;
+/// Resolve an expression, `SOURCE | transform | ...`, to its value. The
+/// source is `env.NAME` (a string), `capture.NAME` (the captured value),
+/// a `$builtin` call (a string) or a quoted string; the transforms are
+/// the capture transforms (`to_int`, `first`, ...).
+fn resolve_value(expr: &str, ctx: &Context) -> Result<Value, ()> {
+    let mut stages = split_pipeline(expr).into_iter();
+    let source = stages.next().unwrap_or_default();
+    let value = if let Some(name) = source.strip_prefix("env.") {
+        Value::String(ctx.env.get(name).ok_or(())?.clone())
+    } else if let Some(name) = source.strip_prefix("capture.") {
+        if name.is_empty() {
+            return Err(());
         }
-    }
-
-    if let Some(text) = quoted_text(expr) {
-        return text.to_string();
-    }
-
-    // Unknown expression: leave as-is
-    ctx.unresolved(expr)
+        ctx.captures.get(name).ok_or(())?.clone()
+    } else if source.starts_with('$') {
+        Value::String(builtin::evaluate(&source).ok_or(())?)
+    } else if let Some(text) = quoted_text(&source) {
+        Value::String(text.to_string())
+    } else {
+        return Err(());
+    };
+    let transforms = stages
+        .map(|stage| capture::parse_transform(&stage))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ())?;
+    capture::apply_transforms(&value, &transforms).map_err(|_| ())
 }
 
 /// The text of a quoted expression, `"text"` or `'text'`, which holds
@@ -338,32 +348,9 @@ fn quoted_text(expr: &str) -> Option<&str> {
     (!text.contains(quote)).then_some(text)
 }
 
-fn resolve_capture_expression(expr: &str, ctx: &Context) -> Result<Value, String> {
-    let Some(rest) = expr.strip_prefix("capture.") else {
-        return Err("Not a capture expression".to_string());
-    };
-
-    let parts = split_capture_pipeline(rest);
-    let Some(name) = parts.first().map(|part| part.trim()) else {
-        return Err("Missing capture name".to_string());
-    };
-    if name.is_empty() {
-        return Err("Missing capture name".to_string());
-    }
-
-    let Some(value) = ctx.captures.get(name) else {
-        return Err(format!("Unknown capture '{}'", name));
-    };
-
-    let transforms: Result<Vec<_>, _> = parts
-        .iter()
-        .skip(1)
-        .map(|part| capture::parse_transform(part))
-        .collect();
-    capture::apply_transforms(value, &transforms?)
-}
-
-fn split_capture_pipeline(expr: &str) -> Vec<String> {
+/// The stages of `SOURCE | transform | ...`, trimmed; a `|` inside
+/// quotes or parentheses does not split.
+fn split_pipeline(expr: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quote = None;
@@ -774,6 +761,77 @@ nested: { eq: "{{ capture.n }}" }
     }
 
     #[test]
+    fn env_builtins_and_quoted_text_take_transforms_and_keep_their_type() {
+        let ctx = make_ctx(
+            &[
+                ("limit", "10"),
+                ("ratio", "0.5"),
+                ("debug", "true"),
+                ("name", "a b"),
+            ],
+            &[],
+        );
+        let body = json!({
+            "limit": "{{ env.limit | to_int }}",
+            "ratio": "{{env.ratio|to_float}}",
+            "debug": " {{ env.debug | to_bool }} ",
+            "as_text": "{{ env.limit }}",
+            "in_text": "max {{ env.limit | to_int }}",
+            "path": "{{ env.name | urlencode }}",
+            "n": "{{ $random_int(5, 5) | to_int }}",
+            "piped": "{{ '1|2' | split('|') | count }}",
+            "flag": "{{ 'TRUE' | to_bool }}"
+        });
+        let (out, unresolved) = ctx.collect_unresolved(|| interpolate_json(&body, &ctx));
+        assert!(unresolved.is_empty(), "{unresolved:?}");
+        assert_eq!(
+            out,
+            json!({
+                "limit": 10,
+                "ratio": 0.5,
+                "debug": true,
+                "as_text": "10",
+                "in_text": "max 10",
+                "path": "a%20b",
+                "n": 5,
+                "piped": 2,
+                "flag": true
+            })
+        );
+
+        // A transform that fails, an unknown one, a missing source: unresolved.
+        let (out, unresolved) = ctx.collect_unresolved(|| {
+            interpolate_json(
+                &json!({
+                    "a": "{{ env.name | to_int }}",
+                    "b": "{{ env.limit | nope }}",
+                    "c": "{{ env.gone | to_int }}",
+                    "d": "{{ capture. }}"
+                }),
+                &ctx,
+            )
+        });
+        assert_eq!(out["a"], json!("{{ env.name | to_int }}"));
+        assert_eq!(
+            unresolved,
+            vec![
+                "env.name | to_int",
+                "env.limit | nope",
+                "env.gone | to_int",
+                "capture."
+            ]
+        );
+    }
+
+    #[test]
+    fn pipeline_source_is_the_part_before_the_first_transform() {
+        assert_eq!(pipeline_source("env.port | to_int"), "env.port");
+        assert_eq!(pipeline_source("$choice(a|b) | to_bool"), "$choice(a|b)");
+        assert_eq!(pipeline_source("'x|y'"), "'x|y'");
+        assert_eq!(pipeline_source("$uuid"), "$uuid");
+    }
+
+    #[test]
     fn interpolate_json_preserves_to_int_transform_number() {
         let ctx = make_ctx(&[], &[("status_text", json!("204"))]);
         let val = json!({"status": "{{ capture.status_text | to_int }}"});
@@ -812,7 +870,7 @@ nested: { eq: "{{ capture.n }}" }
     #[test]
     fn split_pipeline_ignores_pipes_inside_join_arguments() {
         assert_eq!(
-            split_capture_pipeline("tags | join('|') | count"),
+            split_pipeline("tags | join('|') | count"),
             vec!["tags", "join('|')", "count"]
         );
     }

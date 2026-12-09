@@ -259,7 +259,9 @@ pub fn static_problems(content: &str, path: &Path) -> Vec<Problem> {
 fn bad_builtin_calls(value: &serde_yaml::Value) -> Vec<BadBuiltinCall> {
     let mut found = Vec::new();
     visit_templates(value, &mut |expr, at| {
-        if let Some(problem) = crate::builtin::diagnose(expr) {
+        if let Some(problem) =
+            crate::builtin::diagnose(&crate::interpolation::pipeline_source(expr))
+        {
             found.push(BadBuiltinCall {
                 expr: expr.to_string(),
                 problem,
@@ -2463,6 +2465,39 @@ tests:
 "#,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn builtin_check_reads_the_call_before_its_transforms() {
+        parse_checked(
+            r#"
+name: piped
+steps:
+  - name: s
+    request:
+      method: POST
+      url: "http://localhost/{{ $random_int(1, 9) | to_int }}"
+      body:
+        flag: "{{ $bool | to_bool }}"
+"#,
+        )
+        .unwrap();
+        let err = parse_checked(
+            r#"
+name: piped
+steps:
+  - name: s
+    request:
+      method: GET
+      url: "http://localhost/{{ $uuidd | urlencode }}"
+"#,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("unknown built-in function `$uuidd`; did you mean `$uuid`?"),
+            "{err}"
+        );
     }
 
     #[test]
