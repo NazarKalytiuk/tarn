@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `tarn-lsp` rename and find-references walked the workspace once per session: a `.tarn.yaml` created, changed or deleted on disk afterwards (a `git checkout`, another editor) was missed, or a deleted file was still edited. Each query now brings the index up to date, re-reading only files whose size or mtime changed; open buffers still win over their files.
 - `tarn-lsp` advertised `tarn.captureField`, `tarn.scaffoldAssertFromResponse` and `tarn.renameCapture` but answered them with `not_yet_implemented`. They now return the `WorkspaceEdit` the matching code action or rename makes, for the open buffer or the file on disk (see `docs/commands.json`).
 - `tarn-lsp` exited when a client sent a notification whose params did not parse (one bad `didChange` ended the session); it now logs and drops it.
 - `tarn-lsp` diagnostics underlined nothing (zero-width ranges); they now span the token at the problem. They also report what `tarn validate` and `tarn lint` do: a `{{ env.x }}` the file's environment does not define, and `tarn lint`'s findings (TL001–TL007 at its default threshold).

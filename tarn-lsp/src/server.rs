@@ -133,6 +133,11 @@ impl DocumentStore {
     pub fn get(&self, uri: &Url) -> Option<&str> {
         self.docs.get(uri).map(String::as_str)
     }
+
+    /// Every open document's URL and text, in arbitrary order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Url, &str)> {
+        self.docs.iter().map(|(uri, text)| (uri, text.as_str()))
+    }
 }
 
 /// Aggregated server state passed to handlers that need more than just

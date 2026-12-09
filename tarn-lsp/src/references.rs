@@ -398,16 +398,16 @@ pub fn text_document_references(
     }
     let env: HashMap<String, EnvEntry> = env_btree.into_iter().collect();
 
-    // Make sure the workspace cache reflects the freshest copy of the
-    // current buffer (the document store wins over whatever was on disk
-    // at scan time) and is populated for every other file we know
-    // about. Best-effort — failures degrade to a single-file walk.
+    // Bring the workspace cache up to date — files created, deleted or
+    // changed on disk since the last query, open buffers over their files
+    // — and make sure it holds the text being queried. Best-effort:
+    // failures degrade to a single-file walk.
+    if let Err(err) = state.workspace_index.refresh(state.documents.iter()) {
+        eprintln!("tarn-lsp: workspace scan failed: {err}");
+    }
     state
         .workspace_index
         .insert_from_source(uri.clone(), source.clone());
-    if let Err(err) = state.workspace_index.ensure_scanned() {
-        eprintln!("tarn-lsp: workspace scan failed: {err}");
-    }
 
     let workspace_files: Vec<WorkspaceFile<'_>> = state
         .workspace_index
