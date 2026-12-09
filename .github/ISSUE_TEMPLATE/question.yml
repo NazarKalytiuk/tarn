@@ -1,0 +1,24 @@
+name: Question
+description: Ask how to do something with Tarn
+title: "[question] "
+labels: ["question"]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to do, and what have you tried?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Test file or command
+      description: The relevant `.tarn.yaml` (secrets removed) or command, if any.
+      render: yaml
+  - type: input
+    id: version
+    attributes:
+      label: Tarn version
+      description: The output of `tarn --version`.
+      placeholder: tarn 0.14.1

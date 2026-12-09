@@ -157,13 +157,13 @@
                   </tr>
                   <tr>
                     <td>Neovim</td>
-                    <td><code>vim.lsp.start</code> + filetype rule</td>
-                    <td>Built-in LSP client (0.10+)</td>
+                    <td><code>vim.lsp.config</code> + <code>yaml.tarn</code> filetype rule</td>
+                    <td>Built-in LSP client (0.11+)</td>
                   </tr>
                   <tr>
                     <td>Helix</td>
-                    <td><code>languages.toml</code> config</td>
-                    <td>LSP 3.17 stdio</td>
+                    <td><code>languages.toml</code> language on the YAML grammar</td>
+                    <td>YAML queries via <code>; inherits: yaml</code></td>
                   </tr>
                   <tr>
                     <td>Zed</td>
@@ -173,7 +173,7 @@
                   <tr>
                     <td>Emacs</td>
                     <td><code>eglot</code> / <code>lsp-mode</code></td>
-                    <td>Register against <code>.tarn.yaml</code> buffers</td>
+                    <td>A <code>tarn-mode</code> derived from YAML's mode</td>
                   </tr>
                 </tbody>
               </table>

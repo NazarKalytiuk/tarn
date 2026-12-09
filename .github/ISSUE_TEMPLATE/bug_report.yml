@@ -21,7 +21,8 @@ body:
     id: version
     attributes:
       label: Tarn version
-      placeholder: v0.1.0
+      description: The output of `tarn --version`.
+      placeholder: tarn 0.14.1
     validations:
       required: true
   - type: dropdown
@@ -32,6 +33,10 @@ body:
         - CLI
         - JSON output
         - MCP
+        - Language server (tarn-lsp)
+        - VS Code extension
+        - Zed extension
+        - Tarn Studio
         - Install/update
         - GitHub Action
         - Docs
