@@ -41,8 +41,6 @@ use serde_json::{json, Value};
 use tarn::fixtures;
 use tarn::report::fixture_writer::{self, Fixture};
 
-use crate::run_commands::parse_file_arg;
-
 /// Stable LSP command id advertised in [`crate::capabilities`].
 pub const DIFF_LAST_PASSING_COMMAND: &str = "tarn.diffLastPassing";
 
@@ -279,7 +277,7 @@ pub fn execute_diff_last_passing(
     args: &DiffLastPassingArgs,
     source: &dyn FixtureSource,
 ) -> Result<DiffEnvelope, ResponseError> {
-    let file_path = parse_file_arg(&args.file)?;
+    let file_path = crate::uri::file_arg_to_path(&args.file);
     let was = match source.read_last_passing(&file_path, &args.test, args.step) {
         Some(v) => v,
         None => {

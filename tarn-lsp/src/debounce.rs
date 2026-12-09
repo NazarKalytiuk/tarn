@@ -9,7 +9,7 @@
 //! # Strategy
 //!
 //! This module has **zero threads and zero runtimes**. The implementation is
-//! a plain `HashMap<Url, Instant>` that records a per-document "fire at"
+//! a plain `HashMap<Uri, Instant>` that records a per-document "fire at"
 //! deadline whenever `didChange` is observed. The LSP main loop consults the
 //! map before every blocking `receiver.recv()` and, if any deadline has
 //! already passed, drains the affected URLs. Otherwise it computes the
@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use lsp_types::Url;
+use lsp_types::Uri;
 
 /// The debounce window for `didChange` notifications. Also exported as a
 /// constant so tests can reference it instead of hard-coding 300ms.
@@ -40,7 +40,7 @@ pub const DEBOUNCE_WINDOW: Duration = Duration::from_millis(300);
 /// Per-URL pending-fire state.
 #[derive(Debug, Default)]
 pub struct DebounceTracker {
-    deadlines: HashMap<Url, Instant>,
+    deadlines: HashMap<Uri, Instant>,
 }
 
 impl DebounceTracker {
@@ -50,13 +50,13 @@ impl DebounceTracker {
 
     /// Mark `uri` as having a change at `now`; the flush deadline becomes
     /// `now + DEBOUNCE_WINDOW`. Call from the `didChange` handler.
-    pub fn record_change(&mut self, uri: Url, now: Instant) {
+    pub fn record_change(&mut self, uri: Uri, now: Instant) {
         self.deadlines.insert(uri, now + DEBOUNCE_WINDOW);
     }
 
     /// Cancel any pending fire for `uri`. Call from `didClose` so a closed
     /// buffer never wakes the main loop.
-    pub fn forget(&mut self, uri: &Url) {
+    pub fn forget(&mut self, uri: &Uri) {
         self.deadlines.remove(uri);
     }
 
@@ -68,8 +68,8 @@ impl DebounceTracker {
 
     /// Drain every URL whose debounce deadline has already passed at `now`.
     /// The returned vector is empty when nothing is due.
-    pub fn drain_due(&mut self, now: Instant) -> Vec<Url> {
-        let due: Vec<Url> = self
+    pub fn drain_due(&mut self, now: Instant) -> Vec<Uri> {
+        let due: Vec<Uri> = self
             .deadlines
             .iter()
             .filter(|(_, deadline)| **deadline <= now)
@@ -109,8 +109,8 @@ pub fn next_fire_deadline(last_change: Instant, now: Instant) -> Instant {
 mod tests {
     use super::*;
 
-    fn mk_url(path: &str) -> Url {
-        Url::parse(&format!("file://{path}")).unwrap()
+    fn mk_url(path: &str) -> Uri {
+        format!("file://{path}").parse::<Uri>().unwrap()
     }
 
     #[test]

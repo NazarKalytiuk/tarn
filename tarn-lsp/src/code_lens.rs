@@ -51,9 +51,7 @@
 //!     have setup / teardown / flat steps. That's consistent with "there
 //!     is nothing here the runner can be pointed at via `--select`".
 
-use std::path::Path;
-
-use lsp_types::{CodeLens, Command, Position, Range, Url};
+use lsp_types::{CodeLens, Command, Position, Range, Uri};
 use serde_json::json;
 use tarn::outline::{outline_document, Outline, OutlineSpan, StepOutline, TestOutline};
 use tarn::selector::{format_step_selector, format_test_selector};
@@ -81,7 +79,7 @@ pub const RUN_STEP_COMMAND: &str = "tarn.runStep";
 /// The function name is in `snake_case` to match the other handler
 /// wrappers in this crate (`text_document_hover`,
 /// `text_document_document_symbol`, etc.).
-pub fn text_document_code_lens(store: &DocumentStore, uri: &Url) -> Vec<CodeLens> {
+pub fn text_document_code_lens(store: &DocumentStore, uri: &Uri) -> Vec<CodeLens> {
     if !is_tarn_file_uri(uri) {
         // Matches the ticket's "only .tarn.yaml files get lenses" rule.
         // We don't have `language_id` on the DocumentStore today — the
@@ -92,7 +90,7 @@ pub fn text_document_code_lens(store: &DocumentStore, uri: &Url) -> Vec<CodeLens
     let Some(source) = store.get(uri) else {
         return Vec::new();
     };
-    let path = uri_to_path(uri);
+    let path = crate::uri::to_path_lossy(uri);
     let Some(outline) = outline_document(&path, source) else {
         return Vec::new();
     };
@@ -111,8 +109,8 @@ pub fn text_document_code_lens(store: &DocumentStore, uri: &Url) -> Vec<CodeLens
 /// unambiguous. `tarn::selector::Selector::matches_file` uses
 /// path-suffix matching with `/` alignment, so the absolute path
 /// cleanly matches whichever display path the runner uses internally.
-pub fn code_lenses_for_outline(file_uri: &Url, outline: &Outline) -> Vec<CodeLens> {
-    let file_path = file_component_from_uri(file_uri);
+pub fn code_lenses_for_outline(file_uri: &Uri, outline: &Outline) -> Vec<CodeLens> {
+    let file_path = crate::uri::display_path(file_uri);
     let mut lenses = Vec::new();
     for test in &outline.tests {
         lenses.push(build_test_lens(file_uri, &file_path, test));
@@ -133,7 +131,7 @@ pub fn code_lenses_for_outline(file_uri: &Url, outline: &Outline) -> Vec<CodeLen
 /// convention [`crate::symbols::outline_to_document_symbols`] already
 /// uses for `DocumentSymbol.selection_range`, so the outline pane and
 /// the lens gutter light up the same glyph.
-fn build_test_lens(file_uri: &Url, file_path: &str, test: &TestOutline) -> CodeLens {
+fn build_test_lens(file_uri: &Uri, file_path: &str, test: &TestOutline) -> CodeLens {
     let selector = format_test_selector(file_path, &test.name);
     let arguments = json!({
         "file": file_uri.as_str(),
@@ -158,7 +156,7 @@ fn build_test_lens(file_uri: &Url, file_path: &str, test: &TestOutline) -> CodeL
 /// extension's existing producer. Indices are robust to duplicate step
 /// names within a test, which Tarn permits.
 fn build_step_lens(
-    file_uri: &Url,
+    file_uri: &Uri,
     file_path: &str,
     test_name: &str,
     step_index: usize,
@@ -198,32 +196,14 @@ fn span_to_range(span: &OutlineSpan) -> Range {
     Range::new(start, end)
 }
 
-/// Convert an LSP `Url` to a `PathBuf` for the outline extractor.
-/// Mirrors [`crate::symbols::uri_to_path`] so both features anchor on
-/// the same display path.
-fn uri_to_path(uri: &Url) -> std::path::PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| Path::new(uri.path()).to_path_buf())
-}
-
-/// Extract the file-path string that goes into the selector's `FILE`
-/// component. Prefers the filesystem path so the resulting selector is
-/// unambiguous regardless of how the client spells the run command.
-fn file_component_from_uri(uri: &Url) -> String {
-    uri.to_file_path()
-        .ok()
-        .and_then(|p| p.to_str().map(String::from))
-        .unwrap_or_else(|| uri.path().to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::Value;
     use tarn::outline::{Outline, OutlineSpan, StepOutline, TestOutline};
 
-    fn uri() -> Url {
-        Url::parse("file:///tmp/fixture.tarn.yaml").unwrap()
+    fn uri() -> Uri {
+        "file:///tmp/fixture.tarn.yaml".parse::<Uri>().unwrap()
     }
 
     fn span(start_line: usize, start_col: usize, end_line: usize, end_col: usize) -> OutlineSpan {
@@ -486,10 +466,10 @@ mod tests {
 
     #[test]
     fn is_tarn_file_uri_accepts_double_extension_variants() {
-        let a = Url::parse("file:///tmp/x.tarn.yaml").unwrap();
-        let b = Url::parse("file:///tmp/x.tarn.yml").unwrap();
-        let c = Url::parse("file:///tmp/x.yaml").unwrap();
-        let d = Url::parse("file:///tmp/x.txt").unwrap();
+        let a = "file:///tmp/x.tarn.yaml".parse::<Uri>().unwrap();
+        let b = "file:///tmp/x.tarn.yml".parse::<Uri>().unwrap();
+        let c = "file:///tmp/x.yaml".parse::<Uri>().unwrap();
+        let d = "file:///tmp/x.txt".parse::<Uri>().unwrap();
         assert!(is_tarn_file_uri(&a));
         assert!(is_tarn_file_uri(&b));
         assert!(!is_tarn_file_uri(&c));

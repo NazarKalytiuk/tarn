@@ -37,7 +37,7 @@
 //! `[start, end)` — an end past the final newline is well-defined and
 //! means "replace to end of document".
 
-use lsp_types::{Position, Range, TextEdit, Url};
+use lsp_types::{Position, Range, TextEdit, Uri};
 use tarn::format;
 
 use crate::server::{is_tarn_file_uri, DocumentStore};
@@ -88,7 +88,7 @@ pub fn format_edits(source: &str, new_source: &str) -> Vec<TextEdit> {
 ///   We log the error prefixed with `tarn-lsp:` so it shows up in the
 ///   "Language Server" output pane, then return empty. Formatting must
 ///   never corrupt a partially-broken test file.
-pub fn text_document_formatting(store: &DocumentStore, uri: &Url) -> Vec<TextEdit> {
+pub fn text_document_formatting(store: &DocumentStore, uri: &Uri) -> Vec<TextEdit> {
     if !is_tarn_file_uri(uri) {
         return Vec::new();
     }
@@ -99,7 +99,8 @@ pub fn text_document_formatting(store: &DocumentStore, uri: &Url) -> Vec<TextEdi
         Ok(new_source) => format_edits(source, &new_source),
         Err(err) => {
             eprintln!(
-                "tarn-lsp: textDocument/formatting suppressing formatter error for {uri}: {err}"
+                "tarn-lsp: textDocument/formatting suppressing formatter error for {}: {err}",
+                uri.as_str()
             );
             Vec::new()
         }
@@ -130,10 +131,12 @@ fn end_position(source: &str) -> Position {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lsp_types::Url;
+    use lsp_types::Uri;
 
-    fn uri(name: &str) -> Url {
-        Url::parse(&format!("file:///tmp/{name}.tarn.yaml")).unwrap()
+    fn uri(name: &str) -> Uri {
+        format!("file:///tmp/{name}.tarn.yaml")
+            .parse::<Uri>()
+            .unwrap()
     }
 
     #[test]

@@ -18,7 +18,7 @@ use lsp_types::request::{Completion, Initialize, Request as _, Shutdown};
 use lsp_types::{
     ClientCapabilities, CompletionItem, CompletionItemKind, CompletionParams, CompletionResponse,
     DidOpenTextDocumentParams, InitializeParams, InitializedParams, PartialResultParams, Position,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Url,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
     WorkDoneProgressParams,
 };
 
@@ -74,7 +74,7 @@ fn completion_inside_env_interpolation_returns_env_keys() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-env.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-env.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -110,7 +110,7 @@ fn completion_inside_capture_interpolation_returns_visible_captures() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-capture.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-capture.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -138,7 +138,7 @@ fn completion_inside_builtin_interpolation_returns_all_five_functions() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-builtin.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-builtin.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -168,7 +168,7 @@ fn completion_at_blank_top_level_line_returns_schema_keys() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-root.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-root.tarn.yaml".parse::<Uri>().unwrap();
     // A minimal root fixture with one blank line where the cursor sits.
     let src = "name: root-fixture\n\nsteps: []\n";
     send_did_open(&client_conn, &uri, src);
@@ -197,7 +197,9 @@ fn completion_nested_inside_request_offers_request_fields() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-nested-request.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-nested-request.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     // Blank line directly under `request:` — the nested walker
     // should surface the Request schema's children (method, url,
     // headers, body, form, multipart, …).
@@ -235,7 +237,9 @@ fn completion_nested_inside_assert_body_jsonpath_offers_matchers() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-nested-assert-body.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-nested-assert-body.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     // Cursor is one level deeper than `"$.id":` — completion should
     // offer BodyAssertionOperators (eq, matches, length, …).
     let src = concat!(
@@ -275,7 +279,9 @@ fn completion_nested_inside_poll_offers_pollconfig_fields() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-nested-poll.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-nested-poll.tarn.yaml"
+        .parse::<Uri>()
+        .unwrap();
     let src = concat!(
         "name: nested-poll\n",
         "steps:\n",
@@ -314,7 +320,7 @@ fn completion_in_plain_text_returns_null() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cmp-none.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cmp-none.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -335,7 +341,7 @@ fn completion_in_plain_text_returns_null() {
 
 fn request_completion(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<Vec<CompletionItem>> {
     let req_id: RequestId = 8001.into();
@@ -395,12 +401,15 @@ fn find_substring_column(source: &str, line: usize, needle: &str) -> usize {
     })
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -457,7 +466,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

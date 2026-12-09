@@ -44,7 +44,7 @@ use lsp_types::{
     HoverParams, InitializeParams, InitializedParams, Location as LspLocation, PartialResultParams,
     Position, PrepareRenameResponse, PublishDiagnosticsParams, Range, ReferenceContext,
     ReferenceParams, RenameParams, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentPositionParams, TextEdit, Url, WorkDoneProgressParams, WorkspaceEdit,
+    TextDocumentPositionParams, TextEdit, Uri, WorkDoneProgressParams, WorkspaceEdit,
 };
 
 /// Minimal valid Tarn source with a named test group so the positive
@@ -83,8 +83,8 @@ fn bare_yaml_uri_silences_every_handler_but_tarn_yaml_still_works() {
 
     handshake(&client_conn);
 
-    let bare = Url::parse("file:///tmp/k8s-deploy.yaml").unwrap();
-    let tarn = Url::parse("file:///tmp/smoke.tarn.yaml").unwrap();
+    let bare = "file:///tmp/k8s-deploy.yaml".parse::<Uri>().unwrap();
+    let tarn = "file:///tmp/smoke.tarn.yaml".parse::<Uri>().unwrap();
 
     send_did_open(&client_conn, &bare, TARN_SOURCE);
     // didSave gives the server another chance to publish. Ignored too.
@@ -181,7 +181,7 @@ fn bare_yaml_uri_silences_every_handler_but_tarn_yaml_still_works() {
 // request helpers
 // ---------------------------------------------------------------------------
 
-fn request_hover(client: &Connection, uri: &Url, position: Position) -> Option<Hover> {
+fn request_hover(client: &Connection, uri: &Uri, position: Position) -> Option<Hover> {
     let params = HoverParams {
         text_document_position_params: TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -194,7 +194,7 @@ fn request_hover(client: &Connection, uri: &Url, position: Position) -> Option<H
 
 fn request_completion(
     client: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<CompletionResponse> {
     let params = CompletionParams {
@@ -209,7 +209,7 @@ fn request_completion(
     round_trip(client, Completion::METHOD, params)
 }
 
-fn request_document_symbols(client: &Connection, uri: &Url) -> DocumentSymbolResponse {
+fn request_document_symbols(client: &Connection, uri: &Uri) -> DocumentSymbolResponse {
     let params = DocumentSymbolParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         work_done_progress_params: WorkDoneProgressParams::default(),
@@ -221,7 +221,7 @@ fn request_document_symbols(client: &Connection, uri: &Url) -> DocumentSymbolRes
 
 fn request_definition(
     client: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
     let params = GotoDefinitionParams {
@@ -235,7 +235,7 @@ fn request_definition(
     round_trip(client, GotoDefinition::METHOD, params)
 }
 
-fn request_references(client: &Connection, uri: &Url, position: Position) -> Vec<LspLocation> {
+fn request_references(client: &Connection, uri: &Uri, position: Position) -> Vec<LspLocation> {
     let params = ReferenceParams {
         text_document_position: TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -252,7 +252,7 @@ fn request_references(client: &Connection, uri: &Url, position: Position) -> Vec
 
 fn request_prepare_rename(
     client: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<PrepareRenameResponse> {
     let params = TextDocumentPositionParams {
@@ -264,7 +264,7 @@ fn request_prepare_rename(
 
 fn request_rename(
     client: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
     new_name: &str,
 ) -> WorkspaceEdit {
@@ -279,7 +279,7 @@ fn request_rename(
     round_trip(client, Rename::METHOD, params)
 }
 
-fn request_code_lens(client: &Connection, uri: &Url) -> Vec<CodeLens> {
+fn request_code_lens(client: &Connection, uri: &Uri) -> Vec<CodeLens> {
     let params = CodeLensParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         work_done_progress_params: WorkDoneProgressParams::default(),
@@ -288,7 +288,7 @@ fn request_code_lens(client: &Connection, uri: &Url) -> Vec<CodeLens> {
     round_trip(client, CodeLensRequest::METHOD, params)
 }
 
-fn request_formatting(client: &Connection, uri: &Url) -> Vec<TextEdit> {
+fn request_formatting(client: &Connection, uri: &Uri) -> Vec<TextEdit> {
     let params = DocumentFormattingParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         options: FormattingOptions {
@@ -301,7 +301,7 @@ fn request_formatting(client: &Connection, uri: &Url) -> Vec<TextEdit> {
     round_trip(client, Formatting::METHOD, params)
 }
 
-fn request_code_action(client: &Connection, uri: &Url) -> CodeActionResponse {
+fn request_code_action(client: &Connection, uri: &Uri) -> CodeActionResponse {
     let params = CodeActionParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         range: Range::new(Position::new(0, 0), Position::new(0, 0)),
@@ -399,7 +399,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client: &Connection, uri: &Uri, text: &str) {
     let params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),
@@ -417,7 +417,7 @@ fn send_did_open(client: &Connection, uri: &Url, text: &str) {
         .unwrap();
 }
 
-fn send_did_save(client: &Connection, uri: &Url) {
+fn send_did_save(client: &Connection, uri: &Uri) {
     let params = DidSaveTextDocumentParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
         text: None,
@@ -433,14 +433,17 @@ fn send_did_save(client: &Connection, uri: &Url) {
 
 fn recv_diagnostics_for(
     client: &Connection,
-    expected: &Url,
+    expected: &Uri,
     timeout: Duration,
 ) -> PublishDiagnosticsParams {
     let deadline = Instant::now() + timeout;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {}", expected);
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         let msg = client
             .receiver
@@ -460,7 +463,7 @@ fn recv_diagnostics_for(
 
 /// Fail loudly if any `publishDiagnostics` for `uri` arrives within
 /// `window`. Unrelated diagnostics (for other URIs) are tolerated.
-fn assert_no_publish_for(client: &Connection, uri: &Url, window: Duration) {
+fn assert_no_publish_for(client: &Connection, uri: &Uri, window: Duration) {
     let deadline = Instant::now() + window;
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         match client.receiver.recv_timeout(remaining) {
@@ -470,7 +473,8 @@ fn assert_no_publish_for(client: &Connection, uri: &Url, window: Duration) {
                 if &params.uri == uri {
                     panic!(
                         "gate regression: publishDiagnostics arrived for non-Tarn URI {} with {:?}",
-                        uri, params.diagnostics,
+                        uri.as_str(),
+                        params.diagnostics,
                     );
                 }
             }

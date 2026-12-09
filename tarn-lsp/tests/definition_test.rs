@@ -18,7 +18,7 @@ use lsp_types::request::{GotoDefinition, Initialize, Request as _, Shutdown};
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse,
     InitializeParams, InitializedParams, PartialResultParams, Position, PublishDiagnosticsParams,
-    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Url,
+    TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams, Uri,
     WorkDoneProgressParams,
 };
 
@@ -162,21 +162,21 @@ steps:
 /// Build a `file://` URI under the host's temp directory.
 ///
 /// The definition handler reconstructs response URIs by routing the
-/// path through `Url::to_file_path` → `current_dir().join(...)` →
-/// `Url::from_file_path`. On Windows, that round trip silently
+/// path through `uri::to_file_path` → `current_dir().join(...)` →
+/// `uri::from_file_path`. On Windows, that round trip silently
 /// prepends the current drive letter to a drive-less URI like
 /// `file:///tmp/foo`, so an assertion of `location.uri == uri` fails
 /// even though the path is logically the same. Anchoring the URI to
 /// `std::env::temp_dir()` (which is always absolute and drive-qualified
 /// on Windows) makes the round trip lossless on every platform.
-fn fixture_uri(name: &str) -> Url {
+fn fixture_uri(name: &str) -> Uri {
     let path = std::env::temp_dir().join(name);
-    Url::from_file_path(&path).expect("temp_dir produces an absolute path")
+    tarn_lsp::uri::from_file_path(&path).expect("temp_dir produces an absolute path")
 }
 
 fn request_definition(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<GotoDefinitionResponse> {
     let req_id: RequestId = 9201.into();
@@ -220,12 +220,15 @@ fn request_definition(
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -282,7 +285,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

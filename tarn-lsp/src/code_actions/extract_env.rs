@@ -30,7 +30,7 @@
 //!   * [`pick_unique_env_name`] — the counter-suffix collision
 //!     resolver.
 
-use lsp_types::{CodeAction, CodeActionKind, Position, Range, TextEdit, Url, WorkspaceEdit};
+use lsp_types::{CodeAction, CodeActionKind, Position, Range, TextEdit, Uri, WorkspaceEdit};
 use std::collections::HashMap;
 use tarn::outline::{find_scalar_at_position, PathSegment, ScalarAtPosition, ScalarStyle};
 
@@ -57,7 +57,7 @@ pub const DEFAULT_ENV_NAME: &str = "new_env_key";
 /// out to the client as "no action offered here", which is the LSP
 /// convention for "decline".
 pub fn extract_env_code_action(
-    uri: &Url,
+    uri: &Uri,
     source: &str,
     range: Range,
     ctx: &CodeActionContext<'_>,
@@ -153,7 +153,7 @@ pub fn extract_env_code_action(
     let mut edits = vec![literal_edit, env_edit];
     sort_edits_reverse(&mut edits);
 
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+    let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     changes.insert(uri.clone(), edits);
     let workspace_edit = WorkspaceEdit {
         changes: Some(changes),
@@ -601,8 +601,8 @@ mod tests {
     use lsp_types::CodeActionContext as LspCodeActionContext;
     use std::collections::{BTreeMap, HashSet};
 
-    fn uri() -> Url {
-        Url::parse("file:///tmp/fixture.tarn.yaml").unwrap()
+    fn uri() -> Uri {
+        "file:///tmp/fixture.tarn.yaml".parse::<Uri>().unwrap()
     }
 
     fn empty_env() -> BTreeMap<String, tarn::env::EnvEntry> {
@@ -618,7 +618,7 @@ mod tests {
     }
 
     fn ctx_for<'a>(
-        uri: &'a Url,
+        uri: &'a Uri,
         source: &'a str,
         env: &'a BTreeMap<String, tarn::env::EnvEntry>,
         lsp_ctx: &'a LspCodeActionContext,

@@ -18,7 +18,7 @@
 //! `InvalidParams` error saying so.
 
 use lsp_server::{ErrorCode, ResponseError};
-use lsp_types::{ExecuteCommandParams, Position, Url};
+use lsp_types::{ExecuteCommandParams, Position, Uri};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,7 +33,7 @@ pub const RENAME_CAPTURE_COMMAND: &str = "tarn.renameCapture";
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RefactorArgs {
-    uri: Url,
+    uri: Uri,
     position: Position,
     #[serde(default)]
     new_name: Option<String>,
@@ -55,11 +55,12 @@ pub fn dispatch(
             )))
         }
     };
-    let source = document_text(state, &args.uri)
-        .map_err(|e| invalid_params(format!("{command}: cannot read {}: {e}", args.uri)))?;
+    let source = document_text(state, &args.uri).map_err(|e| {
+        invalid_params(format!("{command}: cannot read {}: {e}", args.uri.as_str()))
+    })?;
     let at = format!(
         "{}:{}:{}",
-        args.uri,
+        args.uri.as_str(),
         args.position.line + 1,
         args.position.character + 1
     );
@@ -102,13 +103,12 @@ pub fn dispatch(
 }
 
 /// The open buffer for `uri`, else the file on disk.
-fn document_text(state: &ServerState, uri: &Url) -> std::io::Result<String> {
+fn document_text(state: &ServerState, uri: &Uri) -> std::io::Result<String> {
     if let Some(text) = state.documents.get(uri) {
         return Ok(text.to_owned());
     }
-    let path = uri
-        .to_file_path()
-        .map_err(|()| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file URI"))?;
+    let path = crate::uri::to_file_path(uri)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a file URI"))?;
     std::fs::read_to_string(path)
 }
 
@@ -138,13 +138,13 @@ mod tests {
         )
     }
 
-    fn file(dir: &std::path::Path, name: &str, text: &str) -> Url {
+    fn file(dir: &std::path::Path, name: &str, text: &str) -> Uri {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap();
-        Url::from_file_path(path).unwrap()
+        crate::uri::from_file_path(path).unwrap()
     }
 
-    fn edit_text(response: &Value, uri: &Url) -> String {
+    fn edit_text(response: &Value, uri: &Uri) -> String {
         assert_eq!(response["schema_version"], json!(1), "{response}");
         let edit: lsp_types::WorkspaceEdit =
             serde_json::from_value(response["data"]["edit"].clone()).unwrap();
@@ -213,7 +213,10 @@ mod tests {
         assert_eq!(err.code, ErrorCode::InvalidParams as i32);
         assert_eq!(
             err.message,
-            format!("tarn.captureField: no assert.body JSONPath to capture at {uri}:3:13")
+            format!(
+                "tarn.captureField: no assert.body JSONPath to capture at {}:3:13",
+                uri.as_str()
+            )
         );
     }
 
@@ -296,7 +299,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.message,
-            format!("tarn.renameCapture: no `{{{{ capture.* }}}}` or `{{{{ env.* }}}}` reference at {uri}:1:41")
+            format!(
+                "tarn.renameCapture: no `{{{{ capture.* }}}}` or `{{{{ env.* }}}}` reference at {}:1:41",
+                uri.as_str()
+            )
         );
         // A reference that is not renamable (a builtin).
         let builtin = "name: f\nsteps:\n  - name: s\n    request: { method: GET, url: \"http://x/{{ $uuid }}\" }\n";
