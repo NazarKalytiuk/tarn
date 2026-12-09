@@ -16,6 +16,8 @@ use uuid::Uuid;
 struct AppState {
     users: Arc<Mutex<HashMap<String, User>>>,
     tokens: Arc<Mutex<HashMap<String, String>>>, // token -> email
+    /// `/flaky` calls seen so far, by `key`.
+    flaky_calls: Arc<Mutex<HashMap<String, u32>>>,
 }
 
 impl AppState {
@@ -23,6 +25,7 @@ impl AppState {
         Self {
             users: Arc::new(Mutex::new(HashMap::new())),
             tokens: Arc::new(Mutex::new(HashMap::new())),
+            flaky_calls: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -542,9 +545,56 @@ async fn list_users(
         .into_response()
 }
 
+#[derive(Deserialize)]
+struct FlakyQuery {
+    /// Calls with the same key share a counter.
+    key: String,
+    /// How many calls answer 503 before the first 200.
+    fail: u32,
+}
+
+/// Answers 503 to the first `fail` calls with a given `key`, then 200:
+/// something for `retries:` to retry.
+async fn flaky(State(state): State<AppState>, Query(q): Query<FlakyQuery>) -> impl IntoResponse {
+    let mut calls = state.flaky_calls.lock().unwrap();
+    let call = calls.entry(q.key).or_insert(0);
+    *call += 1;
+    let status = if *call <= q.fail {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(serde_json::json!({ "call": *call })))
+}
+
+#[derive(Deserialize)]
+struct GraphqlRequest {
+    query: String,
+    #[serde(default)]
+    variables: serde_json::Value,
+    #[serde(rename = "operationName", default)]
+    operation_name: Option<String>,
+}
+
+/// A GraphQL endpoint with one field, `echo`, that returns the request
+/// as the server received it: enough to show what a `graphql:` step
+/// sends.
+async fn graphql(Json(body): Json<GraphqlRequest>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "data": {
+            "echo": {
+                "query": body.query,
+                "variables": body.variables,
+                "operationName": body.operation_name,
+            }
+        }
+    }))
+}
+
 async fn cleanup(State(state): State<AppState>) -> impl IntoResponse {
     state.users.lock().unwrap().clear();
     state.tokens.lock().unwrap().clear();
+    state.flaky_calls.lock().unwrap().clear();
     (StatusCode::OK, Json(serde_json::json!({"cleaned": true})))
 }
 
@@ -574,6 +624,8 @@ pub fn create_app() -> Router {
         .route("/users/{id}", get(get_user))
         .route("/users/{id}", patch(update_user))
         .route("/users/{id}", delete(delete_user))
+        .route("/flaky", get(flaky))
+        .route("/graphql", post(graphql))
         .route("/test/cleanup", post(cleanup))
         .with_state(state)
 }
@@ -586,4 +638,80 @@ async fn main() {
 
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, create_app()).await.unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    async fn send(app: &Router, request: Request<Body>) -> (StatusCode, serde_json::Value) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    fn get_request(uri: &str) -> Request<Body> {
+        Request::get(uri).body(Body::empty()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn flaky_fails_the_first_calls_of_a_key_then_succeeds() {
+        let app = create_app();
+        for call in 1..=2 {
+            let (status, body) = send(&app, get_request("/flaky?key=a&fail=2")).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(body["call"], call);
+        }
+        let (status, body) = send(&app, get_request("/flaky?key=a&fail=2")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["call"], 3);
+        // Another key has its own counter.
+        let (status, _) = send(&app, get_request("/flaky?key=b&fail=1")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn cleanup_resets_flaky_counters() {
+        let app = create_app();
+        send(&app, get_request("/flaky?key=a&fail=1")).await;
+        send(
+            &app,
+            Request::post("/test/cleanup").body(Body::empty()).unwrap(),
+        )
+        .await;
+        let (status, _) = send(&app, get_request("/flaky?key=a&fail=1")).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn graphql_echoes_the_request() {
+        let app = create_app();
+        let request = Request::post("/graphql")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"query":"query Q($id: ID!) { echo }","variables":{"id":"7"},"operationName":"Q"}"#,
+            ))
+            .unwrap();
+        let (status, body) = send(&app, request).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            body["data"]["echo"],
+            serde_json::json!({"query": "query Q($id: ID!) { echo }", "variables": {"id": "7"}, "operationName": "Q"})
+        );
+        let request = Request::post("/graphql")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"query":"{ echo }"}"#))
+            .unwrap();
+        let (_, body) = send(&app, request).await;
+        assert_eq!(body["data"]["echo"]["variables"], serde_json::Value::Null);
+        assert_eq!(
+            body["data"]["echo"]["operationName"],
+            serde_json::Value::Null
+        );
+    }
 }

@@ -1,0 +1,14 @@
+# Shared steps, pulled in with `include:`. The `.yaml` (not `.tarn.yaml`)
+# extension keeps `tarn run` from running this file on its own.
+steps:
+  - name: Log in as {{ params.email }}
+    request:
+      method: POST
+      url: "{{ env.base_url }}/auth/login"
+      body:
+        email: "{{ params.email }}"
+        password: "{{ env.admin_password }}"
+    capture:
+      token: "$.token"
+    assert:
+      status: 200

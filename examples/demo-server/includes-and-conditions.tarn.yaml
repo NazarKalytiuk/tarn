@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Includes and conditional steps
+description: "Reuse a login with include:, then run or skip steps with if: / unless:."
+tags: [includes, conditions]
+
+setup:
+  - include: ./shared/login.yaml
+    with:
+      email: "{{ env.admin_email }}"
+
+tests:
+  create_once:
+    steps:
+      - name: Look the user up by an id that does not exist
+        request:
+          method: GET
+          url: "{{ env.base_url }}/users/usr_missing"
+          headers:
+            Authorization: "Bearer {{ capture.token }}"
+        capture:
+          existing_id:
+            jsonpath: "$.id"
+            optional: true          # a 404 leaves it unset instead of failing
+        assert:
+          status: 404
+
+      - name: Create the user only when the lookup found none
+        unless: "{{ capture.existing_id }}"
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          headers:
+            Authorization: "Bearer {{ capture.token }}"
+          body:
+            name: "Conditional User"
+            email: "conditional.{{ $random_hex(6) }}@example.com"
+        capture:
+          user_id: "$.id"
+        assert:
+          status: 201
+
+      - name: Skipped, since nothing was found
+        if: "{{ capture.existing_id }}"
+        request:
+          method: DELETE
+          url: "{{ env.base_url }}/users/{{ capture.existing_id }}"
+
+    teardown:
+      - name: Delete the created user
+        if: "{{ capture.user_id }}"
+        request:
+          method: DELETE
+          url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+          headers:
+            Authorization: "Bearer {{ capture.token }}"
+        assert:
+          status: 204

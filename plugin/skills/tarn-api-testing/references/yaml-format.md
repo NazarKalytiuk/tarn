@@ -67,7 +67,7 @@ defaults:
     Content-Type: "application/json"
     Accept: "application/json"
   auth:
-    bearer: "{{ capture.token }}"
+    bearer: "{{ env.api_token }}"   # defaults apply to setup too: a token captured in this file goes on each request's `auth:` instead
   timeout: 5000               # ms
   connect_timeout: 3000       # ms
   follow_redirects: true

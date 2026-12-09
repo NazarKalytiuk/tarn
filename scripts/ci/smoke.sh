@@ -47,6 +47,20 @@ EOF
   "${ROOT_DIR}/target/release/tarn" run >/dev/null
 )
 
+# Every example meant for the demo server must pass against it.
+set +e
+EXAMPLES_OUTPUT="$("${ROOT_DIR}/target/release/tarn" run \
+  "${ROOT_DIR}/examples/demo-server" "${ROOT_DIR}"/examples/*.tarn.yaml \
+  --allow-exec --no-last-run-json --no-fixtures --format llm \
+  --var "base_url=http://127.0.0.1:${SERVER_PORT}" 2>&1)"
+EXAMPLES_EXIT=$?
+set -e
+if [[ "${EXAMPLES_EXIT}" -ne 0 ]]; then
+  echo "examples failed against the demo server (exit ${EXAMPLES_EXIT})"
+  echo "${EXAMPLES_OUTPUT}"
+  exit 1
+fi
+
 FAIL_DIR="${TMP_DIR}/assertion-failure"
 mkdir -p "${FAIL_DIR}/tests"
 cat <<EOF > "${FAIL_DIR}/tarn.env.yaml"

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Retries
+description: Retry a step that fails twice before it succeeds.
+tags: [retries]
+
+steps:
+  - name: Get a key no other run shares
+    request:
+      method: POST
+      url: "{{ env.base_url }}/auth/login"
+      body:
+        email: "{{ env.admin_email }}"
+        password: "{{ env.admin_password }}"
+    capture:
+      key: "$.token"
+    assert:
+      status: 200
+
+  - name: GET /flaky answers 503 twice, then 200
+    request:
+      method: GET
+      url: "{{ env.base_url }}/flaky?key={{ capture.key }}&fail=2"
+    retries: 3
+    retry_delay: 50ms
+    retry_backoff: exponential    # 50ms, then 100ms
+    assert:
+      status: 200
+      body:
+        "$.call": 3

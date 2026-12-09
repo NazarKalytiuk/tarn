@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: GraphQL
+description: A graphql step sends {query, variables, operationName} as JSON. The demo server's echo field returns what it received.
+tags: [graphql]
+
+steps:
+  - name: Query with variables
+    request:
+      method: POST
+      url: "{{ env.base_url }}/graphql"
+      graphql:
+        query: |
+          query Echo($id: ID!) {
+            echo
+          }
+        variables:
+          id: "42"
+        operation_name: Echo
+    assert:
+      status: 200
+      body:
+        "$.data.echo.variables.id": "42"
+        "$.data.echo.operationName": "Echo"
+        "$.data.echo.query": { contains: "query Echo" }

@@ -45,15 +45,17 @@
         <div class="page__layout">
           <article class="page__content">
             <h2 id="init-scaffolds">Init scaffolds</h2>
+            <p>Templates <code class="ic">tarn init</code> writes into a new project's <code class="ic">examples/</code>, for your own API's endpoints; they do not run against the demo server.</p>
             <ul>
-              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/init/health.tarn.yaml" target="_blank" rel="noopener">health.tarn.yaml</a> &mdash; safe first-run smoke test</li>
-              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/init/auth-flow.tarn.yaml" target="_blank" rel="noopener">auth-flow.tarn.yaml</a> &mdash; setup + bearer token reuse</li>
-              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/init/polling-job.tarn.yaml" target="_blank" rel="noopener">polling-job.tarn.yaml</a> &mdash; poll until ready</li>
-              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/init/multipart-upload.tarn.yaml" target="_blank" rel="noopener">multipart-upload.tarn.yaml</a> &mdash; file upload structure</li>
-              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/init/multi-user-session.tarn.yaml" target="_blank" rel="noopener">multi-user-session.tarn.yaml</a> &mdash; named cookie jars</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/tarn/init-scaffolds/health.tarn.yaml" target="_blank" rel="noopener">health.tarn.yaml</a> &mdash; safe first-run smoke test</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/tarn/init-scaffolds/auth-flow.tarn.yaml" target="_blank" rel="noopener">auth-flow.tarn.yaml</a> &mdash; setup + bearer token reuse</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/tarn/init-scaffolds/polling-job.tarn.yaml" target="_blank" rel="noopener">polling-job.tarn.yaml</a> &mdash; poll until ready</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/tarn/init-scaffolds/multipart-upload.tarn.yaml" target="_blank" rel="noopener">multipart-upload.tarn.yaml</a> &mdash; file upload structure</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/tarn/init-scaffolds/multi-user-session.tarn.yaml" target="_blank" rel="noopener">multi-user-session.tarn.yaml</a> &mdash; named cookie jars</li>
             </ul>
 
             <h2 id="demo-server">Local demo-server suites</h2>
+            <p>Run them against the repo's demo server: <code class="ic">PORT=3000 cargo run -p demo-server</code>, then <code class="ic">tarn run examples/demo-server/ examples/*.tarn.yaml --allow-exec</code>. CI runs them on every change.</p>
             <ul>
               <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/hello-world.tarn.yaml" target="_blank" rel="noopener">hello-world.tarn.yaml</a></li>
               <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/redirects.tarn.yaml" target="_blank" rel="noopener">redirects.tarn.yaml</a></li>
@@ -61,6 +63,12 @@
               <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/form-and-text.tarn.yaml" target="_blank" rel="noopener">form-and-text.tarn.yaml</a></li>
               <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/error-responses.tarn.yaml" target="_blank" rel="noopener">error-responses.tarn.yaml</a></li>
               <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/auth-user-lifecycle.tarn.yaml" target="_blank" rel="noopener">auth-user-lifecycle.tarn.yaml</a></li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/includes-and-conditions.tarn.yaml" target="_blank" rel="noopener">includes-and-conditions.tarn.yaml</a> &mdash; <code>include:</code> with parameters, <code>optional:</code> captures, <code>if:</code> / <code>unless:</code></li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/retries.tarn.yaml" target="_blank" rel="noopener">retries.tarn.yaml</a> &mdash; <code>retries:</code> with backoff against an endpoint that fails twice</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/graphql.tarn.yaml" target="_blank" rel="noopener">graphql.tarn.yaml</a> &mdash; a <code>graphql:</code> step</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/lua-script.tarn.yaml" target="_blank" rel="noopener">lua-script.tarn.yaml</a> &mdash; a Lua <code>script:</code> that sets a capture</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/auth-and-redaction.tarn.yaml" target="_blank" rel="noopener">auth-and-redaction.tarn.yaml</a> &mdash; request-level <code>auth:</code> and <code>redaction:</code> of a captured token</li>
+              <li><a href="https://github.com/NazarKalytiuk/tarn/blob/main/examples/demo-server/command-steps.tarn.yaml" target="_blank" rel="noopener">command-steps.tarn.yaml</a> &mdash; a shell <code>command:</code> step feeding an HTTP step (needs <code>--allow-exec</code>)</li>
             </ul>
 
             <h2 id="public-api">Public API and feature demos</h2>

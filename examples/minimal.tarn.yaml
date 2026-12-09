@@ -3,6 +3,6 @@ steps:
   - name: GET /health
     request:
       method: GET
-      url: "http://localhost:3000/health"
+      url: "{{ env.base_url }}/health"
     assert:
       status: 200
