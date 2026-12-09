@@ -446,10 +446,11 @@
                 </thead>
                 <tbody>
                   <tr><td><code>--from-openapi &lt;FILE&gt;</code></td><td>OpenAPI 3.x spec path</td></tr>
-                  <tr><td><code>--op-id &lt;ID&gt;</code></td><td>OperationId to scaffold</td></tr>
+                  <tr><td><code>--op-id &lt;ID&gt;</code></td><td>OperationId to scaffold. Without it, every operation of the spec is scaffolded into the <code>--out</code> directory, one <code>&lt;operationId&gt;.tarn.yaml</code> each (method and path when there is no <code>operationId</code>)</td></tr>
                   <tr><td><code>--from-curl &lt;FILE&gt;</code></td><td>Curl command file</td></tr>
                   <tr><td><code>--method &lt;METHOD&gt;</code></td><td>HTTP method</td></tr>
                   <tr><td><code>--url &lt;URL&gt;</code></td><td>Request URL</td></tr>
+                  <tr><td><code>--out &lt;PATH&gt;</code></td><td>File to write (default: stdout); the directory for a whole spec. Existing files are kept unless <code>--force</code></td></tr>
                 </tbody>
               </table>
             </div>
@@ -461,6 +462,7 @@
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
               <pre><span class="prompt">$</span> tarn scaffold <span class="flag">--from-openapi</span> <span class="value">spec.yaml</span> <span class="flag">--op-id</span> <span class="value">createUser</span>
+<span class="prompt">$</span> tarn scaffold <span class="flag">--from-openapi</span> <span class="value">spec.yaml</span> <span class="flag">--out</span> <span class="value">tests/api</span>   <span class="comment"># every operation, one file each</span>
 <span class="prompt">$</span> tarn scaffold <span class="flag">--from-curl</span> <span class="value">curl.txt</span>
 <span class="prompt">$</span> tarn scaffold <span class="flag">--method</span> <span class="value">GET</span> <span class="flag">--url</span> <span class="value">https://api.example.com/users</span></pre>
             </div>

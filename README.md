@@ -1279,6 +1279,7 @@ tarn list [PATH...]                List all tests
 tarn summary <PATH|->              Re-render a prior JSON report (llm/compact)
 tarn import-hurl <PATH> [--force]  Convert common-case Hurl files to Tarn
 tarn init                          Scaffold a new project (--base-url URL, or --demo)
+tarn scaffold --from-openapi SPEC --out DIR   One test file per OpenAPI operation (--op-id ID for one)
 tarn update                        Update to the latest version
 tarn update --check                Check for updates without installing
 tarn completions <SHELL>           Generate shell completions

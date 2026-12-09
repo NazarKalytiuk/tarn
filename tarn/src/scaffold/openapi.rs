@@ -18,6 +18,82 @@ pub fn scaffold_from_openapi(
     spec_path: &Path,
     op_id: &str,
 ) -> Result<(ScaffoldRequest, Vec<Todo>), TarnError> {
+    let spec = load_spec(spec_path)?;
+    let operation = operations(&spec)
+        .into_iter()
+        .find(|operation| operation.id() == Some(op_id))
+        .ok_or_else(|| TarnError::Validation(format!("operation '{op_id}' not found in spec")))?;
+    Ok(scaffold_operation(&spec, &operation, op_id))
+}
+
+/// One operation's scaffold, for [`scaffold_all_from_openapi`].
+pub struct OperationScaffold {
+    /// File stem for it: the `operationId`, or the method and path,
+    /// reduced to `[A-Za-z0-9_-]` and unique within the spec.
+    pub stem: String,
+    pub request: ScaffoldRequest,
+    pub todos: Vec<Todo>,
+}
+
+/// Scaffold every operation of the spec, in [`operations`] order.
+pub fn scaffold_all_from_openapi(spec_path: &Path) -> Result<Vec<OperationScaffold>, TarnError> {
+    let spec = load_spec(spec_path)?;
+    let operations = operations(&spec);
+    if operations.is_empty() {
+        return Err(TarnError::Validation(format!(
+            "{} has no operations under `paths:`",
+            spec_path.display()
+        )));
+    }
+    let mut stems = std::collections::BTreeSet::new();
+    Ok(operations
+        .iter()
+        .map(|operation| {
+            let name = operation.id().map(str::to_string).unwrap_or_else(|| {
+                format!("{} {}", operation.verb.to_ascii_uppercase(), operation.path)
+            });
+            let base = file_stem(
+                operation
+                    .id()
+                    .unwrap_or(&format!("{}_{}", operation.verb, operation.path)),
+            );
+            let mut stem = base.clone();
+            let mut n = 2;
+            while !stems.insert(stem.clone()) {
+                stem = format!("{base}_{n}");
+                n += 1;
+            }
+            let (request, todos) = scaffold_operation(&spec, operation, &name);
+            OperationScaffold {
+                stem,
+                request,
+                todos,
+            }
+        })
+        .collect())
+}
+
+/// `text` as a file stem: runs of characters other than
+/// `[A-Za-z0-9_-]` become one `_`, trimmed from the ends.
+fn file_stem(text: &str) -> String {
+    let mut stem = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            stem.push(c);
+        } else if !stem.ends_with('_') {
+            stem.push('_');
+        }
+    }
+    let stem = stem.trim_matches('_');
+    if stem.is_empty() {
+        "operation".to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+/// Read an OpenAPI document, JSON or YAML.
+fn load_spec(spec_path: &Path) -> Result<serde_json::Value, TarnError> {
     let content = std::fs::read_to_string(spec_path).map_err(|e| {
         TarnError::Validation(format!(
             "tarn scaffold --from-openapi could not read {}: {e}",
@@ -29,7 +105,7 @@ pub fn scaffold_from_openapi(
     // to YAML → serde_yaml::Value → serde_json::Value via round-trip
     // serialization. Using the serde_yaml/serde_json bridge keeps us
     // one parser.
-    let spec: serde_json::Value = serde_json::from_str(&content).or_else(|_| {
+    serde_json::from_str(&content).or_else(|_| {
         let y: serde_yaml::Value = serde_yaml::from_str(&content).map_err(|e| {
             TarnError::Validation(format!(
                 "tarn scaffold --from-openapi failed to parse {}: {e}",
@@ -42,13 +118,57 @@ pub fn scaffold_from_openapi(
                 spec_path.display()
             ))
         })
-    })?;
+    })
+}
 
-    let (path, verb, op) = locate_operation(&spec, op_id)
-        .ok_or_else(|| TarnError::Validation(format!("operation '{op_id}' not found in spec")))?;
+/// An operation of the spec: `paths.<path>.<verb>`.
+struct Operation<'a> {
+    path: String,
+    verb: &'static str,
+    op: &'a serde_json::Value,
+}
 
-    let method = verb.to_ascii_uppercase();
-    let (templated_url, path_params) = template_path_params(&path);
+impl Operation<'_> {
+    fn id(&self) -> Option<&str> {
+        self.op.get("operationId").and_then(|v| v.as_str())
+    }
+}
+
+/// Every operation under `paths:`: paths sorted, and each path's
+/// verbs in OpenAPI's order (get, put, post, delete, ...).
+fn operations(spec: &serde_json::Value) -> Vec<Operation<'_>> {
+    let Some(paths) = spec.get("paths").and_then(|p| p.as_object()) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (path, path_item) in paths {
+        let Some(map) = path_item.as_object() else {
+            continue;
+        };
+        for verb in [
+            "get", "put", "post", "delete", "options", "head", "patch", "trace",
+        ] {
+            if let Some(op) = map.get(verb) {
+                found.push(Operation {
+                    path: path.clone(),
+                    verb,
+                    op,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The scaffold of one operation; `name` is the file's top-level name.
+fn scaffold_operation(
+    spec: &serde_json::Value,
+    operation: &Operation<'_>,
+    name: &str,
+) -> (ScaffoldRequest, Vec<Todo>) {
+    let op = operation.op;
+    let method = operation.verb.to_ascii_uppercase();
+    let (templated_url, path_params) = template_path_params(&operation.path);
     let full_url = format!("{{{{ env.base_url }}}}{templated_url}");
 
     // Headers: seed Content-Type when the operation declares a JSON
@@ -75,19 +195,18 @@ pub fn scaffold_from_openapi(
             if is_json {
                 headers.insert("Content-Type".into(), "application/json".into());
             }
-            schema.and_then(|s| minimal_example_from_schema(&s, &spec))
+            schema.and_then(|s| minimal_example_from_schema(&s, spec))
         });
     let body_shape = body.map(BodyShape::Json);
 
     // Response captures + shape keys.
-    let (captures, shape_keys) = infer_response_metadata(op, &spec);
+    let (captures, shape_keys) = infer_response_metadata(op, spec);
 
     // Step + file names.
     let path_summary = summary_path(&templated_url);
     let step_name = format!("{method} {path_summary}");
-    let file_name = op_id.to_string();
 
-    let mut request = ScaffoldRequest::new(file_name, step_name);
+    let mut request = ScaffoldRequest::new(name, step_name);
     request.method = method;
     request.url = full_url;
     request.headers = headers;
@@ -100,39 +219,7 @@ pub fn scaffold_from_openapi(
         TodoCategory::Body,
         "body was synthesized from the OpenAPI schema's `required` keys — fill in realistic values",
     )];
-    Ok((request, todos))
-}
-
-/// Walk `paths:` and return the first `(path, verb, operation)` whose
-/// `operationId` matches `op_id`. We iterate in insertion order so
-/// determinism holds even when the spec has duplicate ids (we pick
-/// the first, matching OpenAPI's "operationIds MUST be unique"
-/// guidance — pointless to disambiguate in the happy case).
-fn locate_operation<'a>(
-    spec: &'a serde_json::Value,
-    op_id: &str,
-) -> Option<(String, String, &'a serde_json::Value)> {
-    let paths = spec.get("paths")?.as_object()?;
-    for (path, path_item) in paths {
-        let Some(map) = path_item.as_object() else {
-            continue;
-        };
-        for verb in &[
-            "get", "put", "post", "delete", "options", "head", "patch", "trace",
-        ] {
-            if let Some(op) = map.get(*verb) {
-                if op
-                    .get("operationId")
-                    .and_then(|v| v.as_str())
-                    .map(|id| id == op_id)
-                    .unwrap_or(false)
-                {
-                    return Some((path.clone(), (*verb).to_string(), op));
-                }
-            }
-        }
-    }
-    None
+    (request, todos)
 }
 
 /// Rewrite OpenAPI-style `{id}` segments into Tarn `{{ test.id }}`
@@ -329,6 +416,84 @@ mod tests {
         f.write_all(json.as_bytes()).unwrap();
         f.flush().unwrap();
         f
+    }
+
+    #[test]
+    fn scaffold_all_takes_every_operation_by_path_then_verb_with_unique_stems() {
+        let spec = write_temp_spec(
+            r#"{
+              "openapi": "3.0.0",
+              "paths": {
+                "/b": { "get": { "operationId": "listB" }, "post": { "operationId": "listB" } },
+                "/a b": { "delete": {} },
+                "/a_b": { "delete": {} },
+                "/c/{id}": { "patch": { "operationId": "patch c!" } },
+                "/x": "not an operation map"
+              }
+            }"#,
+        );
+        let all = scaffold_all_from_openapi(spec.path()).unwrap();
+        let summary: Vec<(&str, &str, &str, &str)> = all
+            .iter()
+            .map(|o| {
+                (
+                    o.stem.as_str(),
+                    o.request.file_name.as_str(),
+                    o.request.method.as_str(),
+                    o.request.url.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "delete_a_b",
+                    "DELETE /a b",
+                    "DELETE",
+                    "{{ env.base_url }}/a b"
+                ),
+                (
+                    "delete_a_b_2",
+                    "DELETE /a_b",
+                    "DELETE",
+                    "{{ env.base_url }}/a_b"
+                ),
+                ("listB", "listB", "GET", "{{ env.base_url }}/b"),
+                ("listB_2", "listB", "POST", "{{ env.base_url }}/b"),
+                (
+                    "patch_c",
+                    "patch c!",
+                    "PATCH",
+                    "{{ env.base_url }}/c/{{ test.id }}"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn scaffold_all_needs_an_operation() {
+        for spec in [r#"{"openapi": "3.0.0"}"#, r#"{"paths": {"/a": {}}}"#] {
+            let file = write_temp_spec(spec);
+            let err = scaffold_all_from_openapi(file.path())
+                .err()
+                .expect("no operations is an error")
+                .to_string();
+            assert!(err.contains("has no operations under `paths:`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn file_stem_keeps_safe_characters() {
+        for (text, stem) in [
+            ("getUser", "getUser"),
+            ("get_/users/{id}", "get_users_id"),
+            ("a--b__c", "a--b__c"),
+            ("  !!  ", "operation"),
+            ("über", "ber"),
+        ] {
+            assert_eq!(file_stem(text), stem, "{text}");
+        }
     }
 
     fn sample_spec() -> &'static str {

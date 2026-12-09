@@ -4664,13 +4664,15 @@ fn import_hurl_command(path: &str, output: Option<&str>, force: bool) -> i32 {
 /// `tarn scaffold` options.
 #[derive(clap::Args, Debug)]
 struct ScaffoldArgs {
-    /// Path to an OpenAPI 3.x spec (JSON or YAML). Requires
-    /// `--op-id`.
+    /// Path to an OpenAPI 3.x spec (JSON or YAML)
+    ///
+    /// With `--op-id`, scaffolds that operation. Without it, scaffolds
+    /// every operation into the directory `--out` names, one
+    /// `<operationId>.tarn.yaml` each.
     #[arg(long = "from-openapi", value_name = "FILE")]
     from_openapi: Option<String>,
 
-    /// OpenAPI `operationId` to scaffold. Required when
-    /// `--from-openapi` is set.
+    /// OpenAPI `operationId` to scaffold (with `--from-openapi`)
     #[arg(long = "op-id", value_name = "ID")]
     op_id: Option<String>,
 
@@ -4695,6 +4697,9 @@ struct ScaffoldArgs {
     from_recorded: Option<String>,
 
     /// Write the scaffold to this path. Defaults to stdout.
+    ///
+    /// For `--from-openapi` without `--op-id`, the directory to write
+    /// one file per operation into (required).
     #[arg(long, value_name = "PATH")]
     out: Option<String>,
 
@@ -4753,11 +4758,15 @@ fn scaffold_command(args: &ScaffoldArgs) -> i32 {
         return 2;
     }
 
+    if op_id.is_some() && !openapi_set {
+        eprintln!("Error: --op-id needs --from-openapi");
+        return 2;
+    }
+
     let input = if openapi_set {
         let spec = from_openapi.unwrap();
         let Some(op_id) = op_id else {
-            eprintln!("Error: --from-openapi requires --op-id");
-            return 2;
+            return scaffold_openapi_suite(Path::new(spec), args);
         };
         tarn::scaffold::ScaffoldInput::OpenApi {
             spec_path: PathBuf::from(spec),
@@ -4863,6 +4872,111 @@ fn scaffold_command(args: &ScaffoldArgs) -> i32 {
             eprintln!("Error: failed to write to stdout: {}", e);
             return 2;
         }
+    }
+    0
+}
+
+/// `tarn scaffold --from-openapi SPEC --out DIR`: one file per
+/// operation. Nothing is written when any file would overwrite one
+/// that exists, unless `--force`.
+fn scaffold_openapi_suite(spec: &Path, args: &ScaffoldArgs) -> i32 {
+    let Some(out) = args.out.as_deref() else {
+        eprintln!(
+            "Error: --from-openapi without --op-id scaffolds every operation, one file each: \
+             pass --out DIR (or --op-id ID for one operation)"
+        );
+        return 2;
+    };
+    if args.name.is_some() {
+        eprintln!("Error: --name names one scaffold; use it with --op-id");
+        return 2;
+    }
+    let format = args.format.to_ascii_lowercase();
+    if format != "yaml" && format != "json" {
+        eprintln!(
+            "Error: unknown scaffold format '{}'. Use 'yaml' or 'json'.",
+            args.format
+        );
+        return 2;
+    }
+    let dir = Path::new(out);
+    if dir.is_file() {
+        eprintln!(
+            "Error: {} is a file; --out names a directory when scaffolding every operation",
+            dir.display()
+        );
+        return 2;
+    }
+    let files = match tarn::scaffold::generate_openapi_suite(spec) {
+        Ok(files) => files,
+        Err(e) => {
+            eprintln!("Error: {}", e);
+            return 2;
+        }
+    };
+    if !args.force {
+        let existing: Vec<String> = files
+            .iter()
+            .map(|file| dir.join(&file.file_name))
+            .filter(|path| path.exists())
+            .map(|path| path.display().to_string())
+            .collect();
+        if !existing.is_empty() {
+            eprintln!(
+                "Error: {} already exist{} (pass --force to overwrite): {}",
+                if existing.len() == 1 {
+                    "a file"
+                } else {
+                    "files"
+                },
+                if existing.len() == 1 { "s" } else { "" },
+                existing.join(", ")
+            );
+            return 2;
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("Error: failed to create {}: {}", dir.display(), e);
+        return 2;
+    }
+    let mut written = Vec::with_capacity(files.len());
+    for file in &files {
+        let path = dir.join(&file.file_name);
+        if let Err(e) = std::fs::write(&path, file.result.yaml.as_bytes()) {
+            eprintln!("Error: failed to write {}: {}", path.display(), e);
+            return 2;
+        }
+        written.push(path);
+    }
+
+    let payload = if format == "json" {
+        let files: Vec<serde_json::Value> = files
+            .iter()
+            .zip(&written)
+            .map(|(file, path)| {
+                let mut entry = build_scaffold_json(&file.result);
+                entry["path"] = serde_json::Value::String(path.display().to_string());
+                entry
+            })
+            .collect();
+        let mut text = serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "source_mode": "openapi",
+            "files": files,
+        }))
+        .expect("scaffold JSON always serializes");
+        text.push('\n');
+        text
+    } else {
+        written
+            .iter()
+            .map(|path| format!("{}\n", path.display()))
+            .collect()
+    };
+    use std::io::Write as _;
+    if let Err(e) = std::io::stdout().lock().write_all(payload.as_bytes()) {
+        eprintln!("Error: failed to write to stdout: {}", e);
+        return 2;
     }
     0
 }

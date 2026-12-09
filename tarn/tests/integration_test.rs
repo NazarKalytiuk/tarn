@@ -11691,3 +11691,108 @@ steps:
     assert!(stderr.contains("/echo/q?api_key=***"), "{stderr}");
     assert!(!stderr.contains("s3cr3t"), "{stderr}");
 }
+
+#[test]
+fn scaffold_from_openapi_without_an_op_id_writes_a_file_per_operation() {
+    let dir = TempDir::new().unwrap();
+    let spec = dir.path().join("spec.yaml");
+    fs::write(
+        &spec,
+        r#"openapi: 3.0.3
+info: { title: Demo, version: "1" }
+paths:
+  /users:
+    get:
+      operationId: listUsers
+      responses: { "200": { description: ok } }
+    post:
+      operationId: createUser
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [name], properties: { name: { type: string } } }
+      responses: { "201": { description: created } }
+  /users/{id}:
+    delete:
+      responses: { "204": { description: gone } }
+"#,
+    )
+    .unwrap();
+    let out = dir.path().join("tests");
+    let scaffold = |extra: &[&str]| {
+        let mut args = vec![
+            "scaffold".to_string(),
+            "--from-openapi".to_string(),
+            spec.display().to_string(),
+        ];
+        args.extend(extra.iter().map(|a| a.to_string()));
+        tarn().args(&args).output().unwrap()
+    };
+
+    let missing_out = scaffold(&[]);
+    assert_eq!(missing_out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&missing_out.stderr).contains("pass --out DIR"));
+    let named = scaffold(&["--out", &out.display().to_string(), "--name", "x"]);
+    assert_eq!(named.status.code(), Some(2));
+    assert!(!out.exists(), "nothing is written on a usage error");
+
+    let written = scaffold(&["--out", &out.display().to_string()]);
+    assert_eq!(written.status.code(), Some(0), "{written:?}");
+    let names = ["listUsers", "createUser", "delete_users_id"];
+    let listed: Vec<String> = String::from_utf8_lossy(&written.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(
+        listed,
+        names
+            .iter()
+            .map(|n| out.join(format!("{n}.tarn.yaml")).display().to_string())
+            .collect::<Vec<_>>()
+    );
+    let create = fs::read_to_string(out.join("createUser.tarn.yaml")).unwrap();
+    assert!(create.contains("method: POST"), "{create}");
+    tarn()
+        .args(["validate", &out.display().to_string()])
+        .assert()
+        .success();
+
+    // A second run would overwrite: refused, every file kept, until --force.
+    fs::write(out.join("listUsers.tarn.yaml"), "edited").unwrap();
+    let again = scaffold(&["--out", &out.display().to_string()]);
+    assert_eq!(again.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&again.stderr).contains("pass --force to overwrite"));
+    assert_eq!(
+        fs::read_to_string(out.join("listUsers.tarn.yaml")).unwrap(),
+        "edited"
+    );
+    let forced = scaffold(&[
+        "--out",
+        &out.display().to_string(),
+        "--force",
+        "--format",
+        "json",
+    ]);
+    assert_eq!(forced.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&forced.stdout).unwrap();
+    let files = report["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(report["source_mode"], json!("openapi"));
+    assert!(files[0]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("listUsers.tarn.yaml"));
+    assert_ne!(
+        fs::read_to_string(out.join("listUsers.tarn.yaml")).unwrap(),
+        "edited"
+    );
+
+    let op_id_alone = tarn()
+        .args([
+            "scaffold", "--op-id", "x", "--method", "GET", "--url", "http://x",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(op_id_alone.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&op_id_alone.stderr).contains("--op-id needs --from-openapi"));
+}

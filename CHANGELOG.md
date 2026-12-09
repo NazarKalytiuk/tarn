@@ -68,6 +68,7 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 - `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
+- `tarn scaffold --from-openapi SPEC --out DIR` without `--op-id` scaffolds every operation of the spec, one `<operationId>.tarn.yaml` each (method and path when an operation has no `operationId`). It writes nothing if a file would be overwritten, unless `--force`; `--format json` lists each file's metadata.
 - `auth: { api_key: { header | query, value } }` sends an API key in a header or a query parameter and masks it in every report (and in `tarn bench` output), whatever the redaction settings.
 - Transforms (`| to_int`, ...) work on `env.*` values and built-ins, not only captures, and a JSON body value that is exactly one template keeps the type the transform gives: `limit: "{{ env.page_size | to_int }}"` sends a number. New `to_float` and `to_bool` transforms; the VS Code grammar highlights them and `urlencode`.
 - `{{ '{{' }}` writes a literal `{{`: a quoted string inside `{{ }}` is that text.
