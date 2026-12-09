@@ -3,6 +3,7 @@ import * as path from "path";
 import type { NdjsonEvent, TarnBackend } from "../backend/TarnBackend";
 import type { WorkspaceIndex, ParsedFile } from "../workspace/WorkspaceIndex";
 import { applyReport } from "./ResultMapper";
+import { isIntentionalSkip } from "../util/schemaGuards";
 import { readConfig } from "../config";
 import { getOutputChannel } from "../outputChannel";
 import { RunHistoryStore } from "../views/RunHistoryView";
@@ -283,7 +284,10 @@ export function handleNdjsonEvent(
       run.appendOutput(
         `[tarn]   ${statusSigil(event.status)} ${event.test} / ${event.step} (${event.duration_ms}ms)\r\n`,
       );
-      if (event.status === "PASSED") {
+      if (event.status === "PASSED" && isIntentionalSkip(event.failure_category)) {
+        run.skipped(item);
+        streamed.add(stepId);
+      } else if (event.status === "PASSED") {
         run.passed(item, event.duration_ms);
         streamed.add(stepId);
       } else {

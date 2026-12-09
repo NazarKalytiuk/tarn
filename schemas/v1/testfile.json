@@ -200,6 +200,16 @@
           "description": "Steps run after this test's steps, whether they passed, failed or were cut short by fail_fast_within_test. They see the setup captures and this test's captures, and every one of them runs even after one fails. A failure fails the test. Supports include directives.",
           "items": { "$ref": "#/$defs/StepOrInclude" }
         },
+        "skip": {
+          "type": ["boolean", "string"],
+          "description": "`true`, or the reason, to not run this test: each of its steps is reported skipped (`failure_category: skipped_by_mark`, passing) and its teardown does not run.",
+          "examples": [true, "flaky upstream, see #42"]
+        },
+        "only": {
+          "type": "boolean",
+          "description": "When true, only this file's tests marked `only` run; the others are reported skipped. `tarn run --forbid-only` refuses a run with such a test, for CI.",
+          "default": false
+        },
         "serial_only": {
           "type": "boolean",
           "description": "When true, this test must never run concurrently with other work under --parallel. Because Tarn's parallelism unit is the file, this escalates the whole file to the serial bucket to preserve per-file isolation (setup, teardown, cookie jars, captures).",

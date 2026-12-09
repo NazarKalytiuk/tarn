@@ -337,6 +337,7 @@ fn failure_category_as_str(cat: crate::assert::types::FailureCategory) -> &'stat
         SkippedDueToFailFast => "skipped_due_to_fail_fast",
         SkippedByCondition => "skipped_by_condition",
         SkippedByPolicy => "skipped_by_policy",
+        SkippedByMark => "skipped_by_mark",
         CommandFailed => "command_failed",
     }
 }

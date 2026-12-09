@@ -29,28 +29,19 @@ pub fn render_with_options(result: &RunResult, opts: RenderOptions) -> String {
 
 /// Render the trailing summary line (with a leading newline) for a run result.
 pub fn render_summary(result: &RunResult) -> String {
-    let passed = result.passed_steps();
+    let skipped = result.skipped_steps();
+    let passed = result.passed_steps() - skipped;
     let failed = result.failed_steps();
     let duration = result.duration_ms;
 
-    let mut out = String::from("\n");
-    if failed == 0 {
-        out.push_str(&format!(
-            " {} {} passed ({}ms)\n",
-            "Results:".bold(),
-            passed.to_string().green(),
-            duration
-        ));
-    } else {
-        out.push_str(&format!(
-            " {} {} passed, {} failed ({}ms)\n",
-            "Results:".bold(),
-            passed.to_string().green(),
-            failed.to_string().red(),
-            duration
-        ));
+    let mut counts = format!("{} passed", passed.to_string().green());
+    if failed > 0 {
+        counts.push_str(&format!(", {} failed", failed.to_string().red()));
     }
-    out
+    if skipped > 0 {
+        counts.push_str(&format!(", {} skipped", skipped.to_string().dimmed()));
+    }
+    format!("\n {} {} ({}ms)\n", "Results:".bold(), counts, duration)
 }
 
 /// Render the file header line (the `TARN Running <path>` banner plus file name).
@@ -209,7 +200,19 @@ fn render_step_into(
     redacted_values: &[String],
 ) {
     let prefix = progress_prefix(step);
-    if step.passed {
+    if let Some(reason) = step.skip_reason().filter(|_| step.passed) {
+        // An intentional skip (`if:` / `unless:`, `skip:` / `only:`, a
+        // `command:` step without `--allow-exec`) did not run, so it
+        // must not read as a pass.
+        output.push_str(&format!(
+            "   {} {}{} (skipped)\n",
+            "⊘".dimmed(),
+            prefix,
+            step.name.dimmed(),
+        ));
+        render_step_description_into(output, step);
+        output.push_str(&format!("     {} {}\n", "└─".dimmed(), reason.dimmed()));
+    } else if step.passed {
         output.push_str(&format!(
             "   {} {}{} ({}ms)\n",
             "✓".green(),

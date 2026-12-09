@@ -87,6 +87,8 @@ mod tests {
                     tags: Vec::new(),
                     steps,
                     teardown: Vec::new(),
+                    skip: None,
+                    only: false,
                     serial_only: false,
                 },
             );

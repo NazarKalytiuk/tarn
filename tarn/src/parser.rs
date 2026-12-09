@@ -49,6 +49,8 @@ const TEST_GROUP_FIELDS: &[(&str, &str)] = &[
     ("tags", "tags"),
     ("steps", "steps"),
     ("teardown", "teardown"),
+    ("skip", "skip"),
+    ("only", "only"),
     ("serial_only", "serial_only"),
 ];
 const STEP_FIELDS: &[(&str, &str)] = &[
@@ -2442,6 +2444,41 @@ steps:
         .unwrap_err();
         assert!(matches!(err, TarnError::Validation(_)));
         assert!(err.to_string().contains("body_file"));
+    }
+
+    #[test]
+    fn skip_takes_a_flag_or_a_reason_and_only_a_flag() {
+        let tf = parse_yaml(
+            r#"
+name: marks
+tests:
+  a:
+    skip: true
+    steps: [{ name: s, request: { method: GET, url: "http://x" } }]
+  b:
+    skip: "flaky upstream"
+    steps: [{ name: s, request: { method: GET, url: "http://x" } }]
+  c:
+    skip: false
+    only: true
+    steps: [{ name: s, request: { method: GET, url: "http://x" } }]
+"#,
+        )
+        .unwrap();
+        assert_eq!(tf.tests["a"].skip.as_deref(), Some(""));
+        assert_eq!(tf.tests["b"].skip.as_deref(), Some("flaky upstream"));
+        assert_eq!(tf.tests["c"].skip, None);
+        assert!(tf.tests["c"].only && !tf.tests["a"].only);
+
+        let err = parse_yaml(
+            "name: m\ntests:\n  a:\n    skip: 3\n    steps: [{ name: s, request: { method: GET, url: \"http://x\" } }]\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("skip must be true, false or the reason the test is skipped"),
+            "{err}"
+        );
     }
 
     #[test]

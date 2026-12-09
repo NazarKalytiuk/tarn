@@ -129,6 +129,7 @@ When stdout is not a TTY and no `--format` is set, tarn auto-selects `llm` so pi
 - `--select FILE[::TEST[::STEP]]` narrows a run to specific files, tests, or steps. Repeatable — multiple selectors union. ANDs with `--tag`. `STEP` accepts either a step name or a 0-based integer index. Step-level selection runs ONLY that step with no prior steps, so any captures produced by earlier steps will be unset — prefer test-level selectors for chained flows and reserve step-level selection for isolated smoke checks.
 - `--test-filter NAME` / `--step-filter NAME-OR-INDEX` apply a wildcard selector across every discovered file — shorter than `--select` when you want the same filter everywhere.
 - A filter (`--tag`, `--select`, `--test-filter`, `--step-filter`) that matches no test fails the run with exit code 2 and `no tests matched ...` on stderr; check names with `tarn list`. Pass `--pass-with-no-tests` only when an empty run is expected.
+- A named test marked `skip: true` (or `skip: "reason"`) does not run; `only: true` on some tests of a file runs just those. Their steps report `failure_category: skipped_by_mark` with `passed: true`. `--forbid-only` makes a run with any `only:` exit 2, for CI.
 - `--ndjson` streams one JSON event per line on stdout: `file_started`, `step_started` and `step_finished` as each step starts and ends (with `phase: setup|test|test_teardown|teardown`), `test_finished`, `file_finished`, and a final `done` event carrying the aggregated summary. Failing `step_finished` events include `failure_category`, `error_code`, and `assertion_failures`. In parallel mode each file's events are emitted atomically on `file_finished` to avoid interleaving across files. `--ndjson` composes with `--format json=path` to write a final report to a file while streaming events on stdout. It collides with any other structured format that would also write to stdout — pick one stdout consumer.
 
 ## Writing Tests
@@ -433,6 +434,7 @@ See `references/json-output.md` for the full schema.
 | `skipped_due_to_failed_capture` | Downstream step skipped because a capture it needed failed earlier | Fix the root cause; skips are suppressed noise, not new failures |
 | `skipped_due_to_fail_fast` | Downstream step skipped after an earlier failure in the same test | Fix the first failing step |
 | `skipped_by_condition` | Step-level `if:` / `unless:` evaluated to skip | Intentional; `passed: true`, never flips exit code |
+| `skipped_by_mark` | The step's test is marked `skip:`, or another test of the file is marked `only:` | Intentional; `passed: true`. Remove the mark to run it; never leave `only:` in a commit (`tarn run --forbid-only` catches it) |
 | `skipped_by_policy` | Shell `command:` step skipped because the run was not granted `--allow-exec` | Intentional security default; pass `--allow-exec` (CLI) or set `allow_exec: true` in `tarn.config.yaml` once the file is trusted |
 | `command_failed` | Shell `command:` step exited non-zero, was killed, or its `stdout_regex` capture missed | Inspect the failure message for the exit code / signal / regex pattern; rerun the script manually to reproduce |
 

@@ -566,3 +566,74 @@ describe("applyReport", () => {
     expect(teardown.location?.range.start.line).toBe(11);
   });
 });
+
+describe("applyReport skips", () => {
+  it("marks steps skipped on purpose, and a test whose steps all were, as skipped", () => {
+    const uri = Uri.file("/fake/tests/users.tarn.yaml");
+    const calls: string[] = [];
+    const run = {
+      started: () => undefined,
+      passed: (item: { id: string }) => calls.push(`passed ${item.id}`),
+      skipped: (item: { id: string }) => calls.push(`skipped ${item.id}`),
+      failed: (item: { id: string }) => calls.push(`failed ${item.id}`),
+    };
+    const step = (name: string, failure_category?: string): StepResult => ({
+      name,
+      status: "PASSED",
+      duration_ms: 0,
+      ...(failure_category ? { failure_category } : {}),
+    } as StepResult);
+    const items = new Map<string, never>();
+    for (const id of [
+      ids.test(uri as never, "marked"),
+      ids.step(uri as never, "marked", 0),
+      ids.step(uri as never, "marked", 1),
+      ids.test(uri as never, "mixed"),
+      ids.step(uri as never, "mixed", 0),
+      ids.step(uri as never, "mixed", 1),
+    ]) {
+      items.set(id, { id } as never);
+    }
+    applyReport(
+      {
+        files: [
+          {
+            file: uri.fsPath,
+            name: "users",
+            status: "PASSED",
+            duration_ms: 1,
+            summary: { total: 4, passed: 4, failed: 0 },
+            setup: [],
+            tests: [
+              {
+                name: "marked",
+                status: "PASSED",
+                duration_ms: 0,
+                steps: [step("a", "skipped_by_mark"), step("b", "skipped_by_mark")],
+              },
+              {
+                name: "mixed",
+                status: "PASSED",
+                duration_ms: 1,
+                steps: [step("c"), step("d", "skipped_by_condition")],
+              },
+            ],
+          },
+        ],
+      } as never,
+      {
+        run: run as never,
+        parsedByPath: new Map([[uri.fsPath, fakeParsed() as never]]),
+        testItemsById: items,
+      },
+    );
+    expect(calls).toEqual([
+      `skipped ${ids.step(uri as never, "marked", 0)}`,
+      `skipped ${ids.step(uri as never, "marked", 1)}`,
+      `skipped ${ids.test(uri as never, "marked")}`,
+      `passed ${ids.step(uri as never, "mixed", 0)}`,
+      `skipped ${ids.step(uri as never, "mixed", 1)}`,
+      `passed ${ids.test(uri as never, "mixed")}`,
+    ]);
+  });
+});

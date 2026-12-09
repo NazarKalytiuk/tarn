@@ -44,6 +44,10 @@ pub enum FailureCategory {
     /// and the report carries a one-line note pointing the user at
     /// `--allow-exec` / `tarn.config.yaml: allow_exec: true`.
     SkippedByPolicy,
+    /// The step's test was not run because it is marked `skip:`, or
+    /// because another test of its file is marked `only:`. Reported with
+    /// `passed: true`: the author chose the skip.
+    SkippedByMark,
     /// A `command:` step exited non-zero, was terminated by a signal,
     /// or its stdout regex capture missed without `optional: true`.
     /// Distinct from `AssertionFailed` because the failure is rooted
@@ -277,7 +281,9 @@ impl StepResult {
     /// capture, `fail_fast_within_test`) made it moot.
     pub fn skip_reason(&self) -> Option<&str> {
         match self.error_category? {
-            FailureCategory::SkippedByCondition | FailureCategory::SkippedByPolicy => Some(
+            FailureCategory::SkippedByCondition
+            | FailureCategory::SkippedByPolicy
+            | FailureCategory::SkippedByMark => Some(
                 self.assertion_results
                     .first()
                     .map_or("skipped", |a| a.actual.as_str()),
@@ -343,6 +349,8 @@ impl StepResult {
             // legitimately skipped because the run was not granted
             // `--allow-exec`. No error code, `passed: true`.
             Some(FailureCategory::SkippedByPolicy) => None,
+            // So is a test marked `skip:` or left out by `only:`.
+            Some(FailureCategory::SkippedByMark) => None,
             Some(FailureCategory::CommandFailed) => Some(ErrorCode::CommandFailed),
             Some(FailureCategory::ParseError) => {
                 if lower.contains("interpolation") {
@@ -522,6 +530,17 @@ impl RunResult {
 
     pub fn failed_steps(&self) -> usize {
         self.file_results.iter().map(|f| f.failed_steps()).sum()
+    }
+
+    /// Steps that did not run by intent (`if:` / `unless:`, `skip:` /
+    /// `only:`, a `command:` step without `--allow-exec`). They count as
+    /// passed in [`Self::passed_steps`].
+    pub fn skipped_steps(&self) -> usize {
+        self.file_results
+            .iter()
+            .flat_map(FileResult::all_steps)
+            .filter(|s| s.passed && s.skip_reason().is_some())
+            .count()
     }
 }
 

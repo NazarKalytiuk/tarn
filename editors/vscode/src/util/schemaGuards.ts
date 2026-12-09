@@ -15,8 +15,24 @@ export const failureCategory = z.enum([
   "skipped_due_to_fail_fast",
   "skipped_by_condition",
   "skipped_by_policy",
+  "skipped_by_mark",
   "command_failed",
 ]);
+
+/**
+ * Categories of a step that did not run by intent: an `if:` / `unless:`
+ * skip, a test marked `skip:` or left out by `only:`, a `command:` step
+ * without `--allow-exec`. Such a step is reported `PASSED`.
+ */
+const INTENTIONAL_SKIPS: ReadonlySet<string> = new Set([
+  "skipped_by_condition",
+  "skipped_by_policy",
+  "skipped_by_mark",
+]);
+
+export function isIntentionalSkip(category: string | undefined): boolean {
+  return category !== undefined && INTENTIONAL_SKIPS.has(category);
+}
 
 export const errorCode = z.enum([
   "assertion_mismatch",
