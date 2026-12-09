@@ -39,106 +39,270 @@
         <section class="page__hero">
           <span class="badge">Reference</span>
           <h1>MCP Tools Reference</h1>
-          <p class="lead">Available tools exposed by <code class="ic">tarn-mcp</code>. Designed for AI agents to call directly without scraping CLI output.</p>
+          <p class="lead">The 15 tools <code class="ic">tarn-mcp</code> exposes, with every parameter, rendered from the server's own <code class="ic">tools/list</code>. Every tool also accepts <code class="ic">cwd</code>.</p>
         </section>
 
         <div class="page__layout">
           <article class="page__content">
+            <!-- generated:mcp-tools:start -->
             <h2 id="tarn-run">tarn_run</h2>
-            <p>Execute tests and return a structured JSON report.</p>
+            <p>Run API tests defined in .tarn.yaml files. Writes artifacts under .tarn/runs/&lt;run_id&gt;/ and returns a compact agent report by default plus paths to the full artifacts so agents do not need to keep large JSON blobs in context.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
-                  <tr>
-                    <th>Parameter</th>
-                    <th>Type</th>
-                    <th>Required</th>
-                    <th>Description</th>
-                  </tr>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to .tarn.yaml file or directory</td></tr>
-                  <tr><td><code>tag</code></td><td>string</td><td>No</td><td>Filter by tag (comma-separated)</td></tr>
+                  <tr><td><code>allow_exec</code></td><td>boolean</td><td>No</td><td>Authorize <code>command:</code> steps to spawn child processes. False by default — every shell command in the file is otherwise reported as failure_category: skipped_by_policy. Mirrors the CLI <code>--allow-exec</code> flag and tarn.config.yaml allow_exec; pass true only after confirming the test file you're about to run is trusted to execute its embedded scripts.</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. tarn.config.yaml, tarn.env.yaml, and relative paths are resolved against this directory. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
                   <tr><td><code>env</code></td><td>string</td><td>No</td><td>Environment name (loads tarn.env.{name}.yaml)</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to a .tarn.yaml test file or directory containing test files. Relative paths resolve against <code>cwd</code>. Defaults to the project's <code>test_dir</code>.</td></tr>
+                  <tr><td><code>report_mode</code></td><td>string</td><td>No</td><td>Which slice of the run to return inline. <code>agent</code> (default) is the compact root-cause-first payload; <code>summary</code> and <code>failures</code> return the <code>summary.json</code> / <code>failures.json</code> artifacts; <code>full</code> returns the verbose JSON report. The run still writes every artifact regardless of the chosen mode. One of <code>full</code>, <code>summary</code>, <code>failures</code>, <code>agent</code>.</td></tr>
+                  <tr><td><code>select</code></td><td>string | array</td><td>No</td><td>Run only these: <code>FILE[::TEST[::STEP]]</code> selectors (as <code>tarn run --select</code>; STEP is a name or 0-based index; FILE matches by path suffix). A string or an array; combined with <code>tag</code> by AND.</td></tr>
+                  <tr><td><code>tag</code></td><td>string</td><td>No</td><td>Filter tests by tag (comma-separated; all must match, <code>!tag</code> excludes)</td></tr>
                   <tr><td><code>vars</code></td><td>object</td><td>No</td><td>Variable overrides as key-value pairs</td></tr>
                 </tbody>
               </table>
             </div>
-            <p><strong>Returns:</strong> A structured JSON report matching the <a href="./json-report.html">JSON Report schema</a>.</p>
-
             <h2 id="tarn-validate">tarn_validate</h2>
-            <p>Validate .tarn.yaml files without executing them. Checks YAML syntax, schema and built-in calls, and reports every problem of a file at once.</p>
+            <p>Validate .tarn.yaml test files without executing them. Checks YAML syntax, schema and built-in calls, and reports every problem of a file at once: <code>errors</code> lists each with its line and column, <code>error</code> repeats the first.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
-                  <tr>
-                    <th>Parameter</th>
-                    <th>Type</th>
-                    <th>Required</th>
-                    <th>Description</th>
-                  </tr>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>path</code></td><td>string</td><td>Yes</td><td>Path to .tarn.yaml file or directory</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to a .tarn.yaml file or directory. Relative paths resolve against <code>cwd</code>. Defaults to the project's <code>test_dir</code>.</td></tr>
                 </tbody>
               </table>
             </div>
-            <p><strong>Returns:</strong> <code>{ valid, files: [{ file, valid, error?, errors? }] }</code>. <code>errors</code> lists every problem as <code>{ code, message, line, column }</code> (1-based); <code>error</code> repeats the first as <code>file:line:column: message</code>.</p>
-
+            <h2 id="tarn-lint">tarn_lint</h2>
+            <p>Lint .tarn.yaml files for likely mistakes (rules TL001–TL008, as <code>tarn lint</code>): returns <code>findings</code> with rule_id, severity, file, line, column, step_path, message and hint, and <code>errors</code> for files that could not be parsed, so were not linted.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>allow_absolute_urls</code></td><td>boolean</td><td>No</td><td>Do not report absolute URLs (TL008), for suites that test third-party services.</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to a .tarn.yaml file or directory. Relative paths resolve against <code>cwd</code>. Defaults to the project's <code>test_dir</code>.</td></tr>
+                  <tr><td><code>severity</code></td><td>string</td><td>No</td><td>Lowest severity to report. Defaults to <code>warning</code>. One of <code>error</code>, <code>warning</code>, <code>info</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
             <h2 id="tarn-list">tarn_list</h2>
-            <p>List all available tests. Returns file names, test names, and step counts.</p>
+            <p>List all available tests in .tarn.yaml files. Returns file names, test names, and step counts.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
-                  <tr>
-                    <th>Parameter</th>
-                    <th>Type</th>
-                    <th>Required</th>
-                    <th>Description</th>
-                  </tr>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to directory (defaults to current directory)</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to a .tarn.yaml file or directory. Relative paths resolve against <code>cwd</code>. Defaults to the project's <code>test_dir</code>.</td></tr>
                 </tbody>
               </table>
             </div>
-
             <h2 id="tarn-fix-plan">tarn_fix_plan</h2>
-            <p>Analyze a failed report and return a prioritized remediation plan with next actions per failed step.</p>
+            <p>Analyze a Tarn JSON report and return a prioritized fix plan with next actions, evidence, and remediation hints. Plans from <code>run_id</code> (a run on disk, e.g. "last"), from a <code>report</code> returned by <code>tarn_run</code> (any <code>report_mode</code>), or, with neither, runs the tests first with the same inputs as <code>tarn_run</code>.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
-                  <tr>
-                    <th>Parameter</th>
-                    <th>Type</th>
-                    <th>Required</th>
-                    <th>Description</th>
-                  </tr>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Optional: run tests first, then plan</td></tr>
-                  <tr><td><code>tag</code></td><td>string</td><td>No</td><td>Tag filter when <code>path</code> is provided</td></tr>
-                  <tr><td><code>env</code></td><td>string</td><td>No</td><td>Environment name when <code>path</code> is provided</td></tr>
-                  <tr><td><code>vars</code></td><td>object</td><td>No</td><td>Variable overrides when <code>path</code> is provided</td></tr>
-                  <tr><td><code>report</code></td><td>object</td><td>No</td><td>Pass a report directly (skip running)</td></tr>
-                  <tr><td><code>max_items</code></td><td>integer</td><td>No</td><td>Limit the number of failing steps in the plan</td></tr>
+                  <tr><td><code>allow_exec</code></td><td>boolean</td><td>No</td><td>Authorize <code>command:</code> steps when <code>path</code> is provided (as <code>tarn_run</code>'s <code>allow_exec</code>).</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root used when <code>path</code> is provided. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>env</code></td><td>string</td><td>No</td><td>Environment name used when <code>path</code> is provided</td></tr>
+                  <tr><td><code>max_items</code></td><td>integer</td><td>No</td><td>Limit the number of failing steps included in the plan</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Optional .tarn.yaml path or directory to run before planning. Relative paths resolve against <code>cwd</code>.</td></tr>
+                  <tr><td><code>report</code></td><td>object</td><td>No</td><td>The <code>report</code> of a tarn_run response, in any report_mode; one without <code>files</code> is read from its run on disk</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Plan from this run's report on disk: a run id or an alias (<code>last</code>, <code>prev</code>). Wins over <code>report</code>.</td></tr>
+                  <tr><td><code>tag</code></td><td>string</td><td>No</td><td>Tag filter used when <code>path</code> is provided</td></tr>
+                  <tr><td><code>vars</code></td><td>object</td><td>No</td><td>Variable overrides used when <code>path</code> is provided</td></tr>
                 </tbody>
               </table>
             </div>
-            <p><strong>Returns:</strong> Prioritized list of remediation steps, each with evidence and hints.</p>
+            <h2 id="tarn-last-failures">tarn_last_failures</h2>
+            <p>Return the grouped failures for a specific run as structured JSON. Reads the persisted <code>failures.json</code> rather than re-running the tests. Useful for agents that want a failures-only view without loading the full report.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Run identifier or alias (<code>last</code>, <code>prev</code>, <code>@latest</code>, or a literal run id such as <code>20260101-120000-000000-a1b2c3</code>). Defaults to <code>last</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-get-run-artifacts">tarn_get_run_artifacts</h2>
+            <p>Return artifact paths plus existence flags for a specific run. Does not load any artifact payload — just tells the agent what is on disk for the given run.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Run identifier or alias. Defaults to <code>last</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-rerun-failed">tarn_rerun_failed</h2>
+            <p>Rerun only the failing <code>(file, test)</code> pairs from a prior run. Response shape matches <code>tarn_run</code> (run_id, artifacts, report) so agents can loop run → inspect → rerun without switching tool surfaces.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>allow_exec</code></td><td>boolean</td><td>No</td><td>Authorize <code>command:</code> steps to spawn child processes during the rerun. Same gate semantics as <code>tarn_run</code>.</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>env</code></td><td>string</td><td>No</td><td>Environment name to resolve for the rerun (loads tarn.env.{name}.yaml).</td></tr>
+                  <tr><td><code>env_name</code></td><td>string</td><td>No</td><td>Older spelling of <code>env</code>, still accepted.</td></tr>
+                  <tr><td><code>report_mode</code></td><td>string</td><td>No</td><td>Which slice of the rerun's report to return inline. Defaults to <code>agent</code>. One of <code>full</code>, <code>summary</code>, <code>failures</code>, <code>agent</code>.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Source run identifier or alias to seed the selection from. Defaults to <code>last</code> (the workspace-level <code>.tarn/failures.json</code> pointer).</td></tr>
+                  <tr><td><code>vars</code></td><td>object</td><td>No</td><td>Variable overrides as key-value pairs.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-report">tarn_report</h2>
+            <p>Render the concise report for a persisted run: a tiny JSON envelope with totals, exit code, and grouped failures. No HTTP, no test execution — purely reads <code>summary.json</code> + <code>failures.json</code>.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Run identifier or alias. Defaults to <code>last</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-inspect">tarn_inspect</h2>
+            <p>Inspect a prior run's archived report at run, file, test, or step granularity. Optional <code>filter_category</code> narrows the view to one FailureCategory. Response includes artifact paths for the run that seeded the view.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>filter_category</code></td><td>string</td><td>No</td><td>Narrow the run-level view to steps whose <code>failure_category</code> matches this value.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Run identifier or alias (<code>last</code>, <code>prev</code>, etc.). Defaults to <code>last</code>.</td></tr>
+                  <tr><td><code>target</code></td><td>string</td><td>No</td><td>Address of the entity to inspect: <code>FILE</code>, <code>FILE::TEST</code>, or <code>FILE::TEST::STEP</code>. Omit for the run-level view.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-impact">tarn_impact</h2>
+            <p>Map a change (files / endpoints / openapi ops / <code>git diff</code>) to the <code>.tarn.yaml</code> tests it most likely affects, with confidence tiers and run hints. Read-only: no HTTP and no test execution. Equivalent to: tarn impact --format json.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>diff</code></td><td>boolean</td><td>No</td><td>When true, run <code>git diff --name-only HEAD</code> under <code>cwd</code> and feed the result in as changed files.</td></tr>
+                  <tr><td><code>endpoints</code></td><td>array</td><td>No</td><td>Endpoints touched by the change. Each entry is either a <code>METHOD:/path</code> string or a <code>{method, path}</code> object.</td></tr>
+                  <tr><td><code>files</code></td><td>array</td><td>No</td><td>Changed source files as plain strings.</td></tr>
+                  <tr><td><code>min_confidence</code></td><td>string</td><td>No</td><td>Drop matches below this tier before returning. One of <code>low</code>, <code>medium</code>, <code>high</code>.</td></tr>
+                  <tr><td><code>no_default_excludes</code></td><td>boolean</td><td>No</td><td>Disable the default discovery ignore rules (e.g. <code>.git</code>, <code>node_modules</code>).</td></tr>
+                  <tr><td><code>openapi_ops</code></td><td>array</td><td>No</td><td>OpenAPI <code>operationId</code>s whose behaviour changed.</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Restrict test discovery to this subpath (file or directory). Relative paths resolve against <code>cwd</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-scaffold">tarn_scaffold</h2>
+            <p>Generate a minimal <code>.tarn.yaml</code> skeleton from one of four input modes (OpenAPI operation id, raw curl, method+url, or a recorded fixture). Returns the rendered YAML plus structured metadata (TODOs, inferred request, validation). Optional <code>out</code> writes the file to disk. Equivalent to: tarn scaffold --from-openapi / --from-curl / --method+--url / --from-recorded.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>curl</code></td><td>object</td><td>No</td><td>Payload for mode=curl. Provide either <code>command</code> (inline) or <code>file</code> (path to read).</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>explicit</code></td><td>object</td><td>No</td><td>Payload for mode=explicit.</td></tr>
+                  <tr><td><code>force</code></td><td>boolean</td><td>No</td><td>Allow overwriting an existing <code>out</code> path.</td></tr>
+                  <tr><td><code>format</code></td><td>string</td><td>No</td><td>When <code>out</code> is set, write YAML (default) or the JSON metadata block. One of <code>yaml</code>, <code>json</code>.</td></tr>
+                  <tr><td><code>mode</code></td><td>string</td><td>Yes</td><td>Input mode. Must match the payload object provided. One of <code>openapi</code>, <code>curl</code>, <code>explicit</code>, <code>recorded</code>.</td></tr>
+                  <tr><td><code>name</code></td><td>string</td><td>No</td><td>Override the inferred top-level <code>name:</code> field.</td></tr>
+                  <tr><td><code>openapi</code></td><td>object</td><td>No</td><td>Payload for mode=openapi.</td></tr>
+                  <tr><td><code>out</code></td><td>string</td><td>No</td><td>Write the scaffold to this path (relative paths resolve against <code>cwd</code>). Refuses to overwrite unless <code>force=true</code>.</td></tr>
+                  <tr><td><code>recorded</code></td><td>object</td><td>No</td><td>Payload for mode=recorded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-run-agent">tarn_run_agent</h2>
+            <p>Run a suite with <code>report_mode=agent</code> pre-selected, surfacing the compact AgentReport plus artifact paths. Preferred entry point when the caller will iterate on failures. Equivalent to: tarn run --agent.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>allow_exec</code></td><td>boolean</td><td>No</td><td>Authorize <code>command:</code> steps to spawn child processes. Same gate semantics as <code>tarn_run</code> — false by default.</td></tr>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>env</code></td><td>string</td><td>No</td><td>Environment name (loads tarn.env.{name}.yaml).</td></tr>
+                  <tr><td><code>env_name</code></td><td>string</td><td>No</td><td>Older spelling of <code>env</code>, still accepted.</td></tr>
+                  <tr><td><code>no_default_excludes</code></td><td>boolean</td><td>No</td><td>Disable the default discovery ignore rules.</td></tr>
+                  <tr><td><code>path</code></td><td>string</td><td>No</td><td>Path to a <code>.tarn.yaml</code> file or directory. Relative paths resolve against <code>cwd</code>. Defaults to the project's <code>test_dir</code>.</td></tr>
+                  <tr><td><code>select</code></td><td>array</td><td>No</td><td>Explicit <code>FILE[::TEST[::STEP]]</code> selectors. Combine with <code>test_filter</code>/<code>step_filter</code> if desired.</td></tr>
+                  <tr><td><code>step_filter</code></td><td>string</td><td>No</td><td>Run only this step (name or zero-based index) within the filtered tests.</td></tr>
+                  <tr><td><code>tag</code></td><td>string</td><td>No</td><td>Comma-separated tag filter; <code>!tag</code> excludes.</td></tr>
+                  <tr><td><code>test_filter</code></td><td>string</td><td>No</td><td>Run only this named test across every discovered file (wildcard selector).</td></tr>
+                  <tr><td><code>vars</code></td><td>object</td><td>No</td><td>Variable overrides as key-value pairs.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-last-root-causes">tarn_last_root_causes</h2>
+            <p>Return only the root-cause failure groups for a run, without the wider failures envelope. The fastest failures-first read for an agent planning a fix. Equivalent to: tarn failures --format json (groups only).</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Run identifier or alias (<code>last</code>, <code>prev</code>, <code>@latest</code>, or a literal id). Defaults to <code>last</code>.</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <h2 id="tarn-pack-context">tarn_pack_context</h2>
+            <p>Assemble a remediation bundle from a prior run's artifacts: failing entries enriched with YAML snippets, request/response excerpts, captures lineage, and rerun hints. Supports truncation budgets for context-limited agents. Equivalent to: tarn pack-context.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>cwd</code></td><td>string</td><td>No</td><td>Absolute path to the project root. Defaults to the workspace root captured during MCP <code>initialize</code>, or the server process's current directory.</td></tr>
+                  <tr><td><code>failed</code></td><td>boolean</td><td>No</td><td>Pack only failing entries. Defaults to true.</td></tr>
+                  <tr><td><code>files</code></td><td>array</td><td>No</td><td>Narrow entries to these files (path suffix match).</td></tr>
+                  <tr><td><code>format</code></td><td>string</td><td>No</td><td>Output shape: JSON bundle (default) or markdown. One of <code>json</code>, <code>markdown</code>.</td></tr>
+                  <tr><td><code>max_chars</code></td><td>integer</td><td>No</td><td>Soft budget for the rendered output. Past it, lower-priority sections are trimmed first and a truncation note is appended.</td></tr>
+                  <tr><td><code>run_id</code></td><td>string</td><td>No</td><td>Run identifier or alias. Defaults to the workspace-level <code>.tarn/</code> pointer.</td></tr>
+                  <tr><td><code>tests</code></td><td>array</td><td>No</td><td>Narrow entries to these test names (exact match).</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <!-- generated:mcp-tools:end -->
 
             <h2 id="recommended-loop">Recommended agent loop</h2>
             <ol>
-              <li>Call <code class="ic">tarn_list</code> to discover available tests</li>
               <li>Call <code class="ic">tarn_validate</code> after generating or editing YAML</li>
-              <li>Call <code class="ic">tarn_run</code> and inspect <code class="ic">failure_category</code> first</li>
-              <li>Optionally call <code class="ic">tarn_fix_plan</code> for structured remediation</li>
-              <li>Fix assertions/captures against the real response payload</li>
-              <li>Rerun until summary status is <code>"PASSED"</code></li>
+              <li>Call <code class="ic">tarn_run</code>; stop if <code class="ic">report.status</code> is <code>"passed"</code></li>
+              <li>Read <code class="ic">report.root_causes[]</code>: category, message, cascaded steps, next actions</li>
+              <li>Call <code class="ic">tarn_inspect</code> with <code class="ic">target: "FILE::TEST::STEP"</code> for one step's full request and response</li>
+              <li>Fix the YAML or the application, then call <code class="ic">tarn_rerun_failed</code> and repeat</li>
             </ol>
 
             <h2 id="setup">Setup</h2>
-            <p>Drop a <code class="ic">.mcp.json</code> at the repository root:</p>
+            <p>For Claude Code, commit a <code class="ic">.mcp.json</code> at the repository root (other clients register the same stdio server in their own MCP config):</p>
             <div class="code-block">
               <div class="code-block__header">
                 <span class="code-block__dot code-block__dot--red"></span>
@@ -160,10 +324,23 @@
           <aside class="page__sidebar">
             <div class="sidebar-card">
               <h3>On this page</h3>
+              <!-- generated:mcp-tools-nav:start -->
               <a class="sidebar-link" href="#tarn-run"><strong>tarn_run</strong></a>
               <a class="sidebar-link" href="#tarn-validate"><strong>tarn_validate</strong></a>
+              <a class="sidebar-link" href="#tarn-lint"><strong>tarn_lint</strong></a>
               <a class="sidebar-link" href="#tarn-list"><strong>tarn_list</strong></a>
               <a class="sidebar-link" href="#tarn-fix-plan"><strong>tarn_fix_plan</strong></a>
+              <a class="sidebar-link" href="#tarn-last-failures"><strong>tarn_last_failures</strong></a>
+              <a class="sidebar-link" href="#tarn-get-run-artifacts"><strong>tarn_get_run_artifacts</strong></a>
+              <a class="sidebar-link" href="#tarn-rerun-failed"><strong>tarn_rerun_failed</strong></a>
+              <a class="sidebar-link" href="#tarn-report"><strong>tarn_report</strong></a>
+              <a class="sidebar-link" href="#tarn-inspect"><strong>tarn_inspect</strong></a>
+              <a class="sidebar-link" href="#tarn-impact"><strong>tarn_impact</strong></a>
+              <a class="sidebar-link" href="#tarn-scaffold"><strong>tarn_scaffold</strong></a>
+              <a class="sidebar-link" href="#tarn-run-agent"><strong>tarn_run_agent</strong></a>
+              <a class="sidebar-link" href="#tarn-last-root-causes"><strong>tarn_last_root_causes</strong></a>
+              <a class="sidebar-link" href="#tarn-pack-context"><strong>tarn_pack_context</strong></a>
+              <!-- generated:mcp-tools-nav:end -->
               <a class="sidebar-link" href="#recommended-loop"><strong>Agent loop</strong></a>
               <a class="sidebar-link" href="#setup"><strong>Setup</strong></a>
             </div>

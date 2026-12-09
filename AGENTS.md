@@ -188,7 +188,7 @@ Steps skipped as `skipped_due_to_failed_capture` resolve with their root cause; 
 - Hover with inline JSONPath evaluation against the step's last recorded response.
 - Schema-aware completion: env keys, captures in scope, builtins, nested schema keys.
 - Go-to-definition / references / rename for env keys (workspace-wide) and captures (per-test).
-- Code lens above every test and step emitting stable `tarn.runTest` / `tarn.runStep` commands. The server emits the commands; the client is responsible for dispatching `tarn run --select FILE::TEST::STEP_INDEX`.
+- Code lens above every test and step emitting stable `tarn.runTest` / `tarn.runStep` commands. A client runs `tarn run --select FILE::TEST::STEP_INDEX` itself or sends the command back via `workspace/executeCommand`, and the server runs it.
 - Whole-document formatting, shared with the `tarn fmt` CLI via `tarn::format::format_document`.
 - Code actions: **extract env var**, **capture this field**, **scaffold assert from recorded response**.
 - **Quick fix** (`CodeActionKind::QUICKFIX`) backed by the same `tarn::fix_plan` engine the MCP `tarn_fix_plan` tool uses.

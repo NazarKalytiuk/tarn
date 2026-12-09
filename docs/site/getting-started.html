@@ -185,7 +185,7 @@
 <span class="prompt">$</span> tarn run <span class="flag">--only-failed</span>
 <span class="prompt">$</span> tarn run <span class="flag">--watch</span></pre>
             </div>
-            <p>Use <code class="ic">tarn validate --format json</code> to get machine-readable parse diagnostics, <code class="ic">tarn run --ndjson</code> to stream one event per line (<code class="ic">file_started</code>, <code class="ic">step_finished</code>, <code class="ic">test_finished</code>, <code class="ic">file_finished</code>, <code class="ic">done</code>), and <code class="ic">tarn run --select FILE[::TEST[::STEP]]</code> (repeatable, ANDs with <code class="ic">--tag</code>) to scope a single run. <code class="ic">tarn run --only-failed</code> replays the last run's failures. <code class="ic">tarn env --json</code> dumps the resolved environment for inspection.</p>
+            <p>Use <code class="ic">tarn validate --format json</code> to get machine-readable parse diagnostics, <code class="ic">tarn run --ndjson</code> to stream one event per line (<code class="ic">file_started</code>, <code class="ic">step_finished</code>, <code class="ic">test_finished</code>, <code class="ic">file_finished</code>, <code class="ic">done</code>), and <code class="ic">tarn run --select FILE[::TEST[::STEP]]</code> (repeatable, ANDs with <code class="ic">--tag</code>) to scope a single run. <code class="ic">tarn run --only-failed</code> prints only the failed tests and steps; to run only the last run's failing tests again, use <code class="ic">tarn rerun --failed</code>. <code class="ic">tarn env --json</code> lists the project's named environments.</p>
 
             <h2>Run the local demo path</h2>
             <div class="code-block">
