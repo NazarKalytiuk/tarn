@@ -569,7 +569,18 @@
           "description": "URL-encoded form body sent as application/x-www-form-urlencoded"
         },
         "graphql": { "$ref": "#/$defs/GraphqlRequest" },
-        "multipart": { "$ref": "#/$defs/MultipartBody" }
+        "multipart": { "$ref": "#/$defs/MultipartBody" },
+        "query": {
+          "type": "object",
+          "description": "Query parameters appended to `url`. Keys and values may use templates; after they are resolved, both are percent-encoded, so spaces, `&`, `=`, `/` and non-ASCII text are sent safely. A list repeats the key once per item. Added after any query already in `url`.",
+          "additionalProperties": {
+            "oneOf": [
+              { "$ref": "#/$defs/QueryScalar" },
+              { "type": "array", "items": { "$ref": "#/$defs/QueryScalar" } }
+            ]
+          },
+          "examples": [{ "q": "{{ capture.name }}", "page": 2, "tag": ["new", "sale"] }]
+        }
       },
       "not": { "anyOf": [{ "required": ["body", "body_file"] }, { "required": ["body", "body-file"] }] },
       "additionalProperties": false
@@ -624,6 +635,10 @@
         }
       },
       "additionalProperties": false
+    },
+    "QueryScalar": {
+      "type": ["string", "number", "boolean"],
+      "description": "One query parameter value."
     },
     "MultipartBody": {
       "type": "object",

@@ -653,6 +653,42 @@ pub struct Request {
 
     /// Multipart form data for file uploads
     pub multipart: Option<MultipartBody>,
+
+    /// Query parameters appended to `url`, templates resolved and then
+    /// percent-encoded. A list repeats the key once per item.
+    #[serde(default)]
+    pub query: IndexMap<String, QueryValues>,
+}
+
+/// The values of one `query:` parameter: one for a string, number or
+/// boolean, one per item for a list of them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueryValues(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for QueryValues {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        fn scalar(value: &serde_yaml::Value) -> Option<String> {
+            match value {
+                serde_yaml::Value::String(s) => Some(s.clone()),
+                serde_yaml::Value::Number(n) => Some(n.to_string()),
+                serde_yaml::Value::Bool(b) => Some(b.to_string()),
+                _ => None,
+            }
+        }
+        let value = serde_yaml::Value::deserialize(deserializer)?;
+        let values = match &value {
+            serde_yaml::Value::Sequence(items) => items.iter().map(scalar).collect(),
+            other => scalar(other).map(|one| vec![one]),
+        };
+        values.map(QueryValues).ok_or_else(|| {
+            serde::de::Error::custom(
+                "a query value must be a string, number or boolean, or a list of them",
+            )
+        })
+    }
 }
 
 /// First-class auth helper for common bearer/basic cases.

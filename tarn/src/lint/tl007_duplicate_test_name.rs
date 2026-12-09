@@ -124,6 +124,7 @@ mod tests {
                 form: None,
                 graphql: None,
                 multipart: None,
+                query: Default::default(),
             }),
             command: None,
             capture: std::collections::HashMap::new(),

@@ -155,6 +155,7 @@ A skipped step reports as `failure_category: skipped_by_condition` with `passed:
 | `auth` | object | No | Auth helper (bearer or basic) |
 | `body` | any | No | Request body, sent as JSON. A string under a non-JSON `Content-Type` header (`application/xml`, `text/plain`) is sent as its text, templates resolved |
 | `body_file` | string | No | File used as the body, relative to the test file. JSON (interpolated) without a Content-Type or with a JSON one; under any other Content-Type its bytes are sent as they are, never interpolated |
+| `query` | object | No | Query parameters appended to `url`, percent-encoded after templates resolve. Values: string, number, boolean or a list of them (repeats the key) |
 | `form` | object | No | URL-encoded form body |
 | `graphql` | object | No | GraphQL query/mutation |
 | `multipart` | object | No | Multipart form data |

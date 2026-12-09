@@ -1876,6 +1876,10 @@ fn quote(expr: &str) -> String {
 /// request: URL, headers, JSON body, form fields and multipart parts.
 pub(crate) fn unresolved_request_refs(request: &PreparedRequest) -> Vec<String> {
     let mut raw = interpolation::find_unresolved(&request.url);
+    for (key, value) in &request.query {
+        raw.extend(interpolation::find_unresolved(key));
+        raw.extend(interpolation::find_unresolved(value));
+    }
     for v in request.headers.values() {
         raw.extend(interpolation::find_unresolved(v));
     }
@@ -2298,7 +2302,11 @@ fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
 }
 
 pub(crate) struct PreparedRequest {
+    /// The URL with the `query:` parameters appended, encoded.
     pub(crate) url: String,
+    /// The `query:` parameters with templates resolved, before encoding,
+    /// so an unresolved one is still recognisable.
+    pub(crate) query: Vec<(String, String)>,
     pub(crate) headers: HashMap<String, String>,
     /// The body as reports show it: the JSON body, the form fields, or the
     /// text of a verbatim `body`. `None` for a verbatim `body_file`.
@@ -2654,7 +2662,19 @@ pub(crate) fn prepare_request(
     let mut verbatim: Option<VerbatimBody> = None;
 
     let request_spec = step.request();
-    let url = interpolation::interpolate(&request_spec.url, &ctx);
+    let ctx_ref = &ctx;
+    let query: Vec<(String, String)> = request_spec
+        .query
+        .iter()
+        .flat_map(|(key, values)| {
+            let key = interpolation::interpolate(key, ctx_ref);
+            values
+                .0
+                .iter()
+                .map(move |value| (key.clone(), interpolation::interpolate(value, ctx_ref)))
+        })
+        .collect();
+    let url = http::append_query(&interpolation::interpolate(&request_spec.url, &ctx), &query);
 
     let mut merged_headers = test_file
         .defaults
@@ -2784,6 +2804,7 @@ pub(crate) fn prepare_request(
 
     PreparedRequest {
         url,
+        query,
         headers,
         body,
         verbatim,
@@ -5220,6 +5241,42 @@ steps:
             None,
             dir,
         )
+    }
+
+    #[test]
+    fn query_params_are_resolved_encoded_and_appended() {
+        let request = prepare_first_step(
+            r#"
+name: query
+steps:
+  - name: search
+    request:
+      method: GET
+      url: "https://api.example.com/users?sort=asc#list"
+      query:
+        q: "{{ env.who }} & co/ü"
+        page: "{{ capture.n }}"
+        tag: [a b, c]
+"#,
+            Path::new("."),
+        );
+        assert_eq!(
+            request.url,
+            "https://api.example.com/users?sort=asc&q=Jane%20%26%20co%2F%C3%BC&page=5&tag=a%20b&tag=c#list"
+        );
+        assert!(unresolved_request_refs(&request).is_empty());
+    }
+
+    #[test]
+    fn an_unresolved_template_in_a_query_param_is_still_found() {
+        let request = prepare_first_step(
+            "name: q\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: http://x/\n      query:\n        \"{{ env.key_name }}\": \"{{ capture.missing }}\"\n",
+            Path::new("."),
+        );
+        assert_eq!(
+            unresolved_request_refs(&request),
+            vec!["env.key_name".to_string(), "capture.missing".to_string()]
+        );
     }
 
     #[test]

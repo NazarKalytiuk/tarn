@@ -224,6 +224,7 @@ tests:
 - Steps within a test are sequential and share captures
 - Each test group is independent
 - Captures preserve JSON types (numbers stay numbers, not strings)
+- Put query parameters in `request.query:` (`q: "{{ capture.term }}"`, `tag: [a, b]`): they are percent-encoded after templates resolve. Templates written directly in `url` are not encoded; use `{{ capture.x | urlencode }}` for a path segment
 - `body` and `body_file` are JSON unless the request sets a non-JSON `Content-Type`: then a string `body` is sent as its text (XML, plain text, templates resolved) and a `body_file` as its bytes (images, archives; never interpolated)
 - Automatic cookie jar is on by default; disable with `cookies: "off"` or set `cookies: "per-test"` to clear the default jar between named tests within a file. Setup and teardown still share the file-level jar, and named cookie jars (multi-user scenarios) are untouched. The `--cookie-jar-per-test` CLI flag is equivalent at the command line and overrides the file setting except when the file sets `cookies: "off"` — that always wins.
 
