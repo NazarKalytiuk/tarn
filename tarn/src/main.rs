@@ -37,30 +37,7 @@ enum Commands {
     Run(RunArgs),
 
     /// Validate test files without running
-    Validate {
-        /// Test files, directories or glob patterns (default: the
-        /// project's test directory)
-        #[arg(value_name = "PATH")]
-        paths: Vec<String>,
-
-        /// Output format: human (default) or json
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Also search directories that are skipped by default (see `run --help`)
-        #[arg(long = "no-default-excludes")]
-        no_default_excludes: bool,
-
-        /// Check `{{ env.* }}` references against this environment
-        ///
-        /// As for `run`: loads tarn.env.{name}.yaml.
-        #[arg(long = "env")]
-        env_name: Option<String>,
-
-        /// Set a variable for the `{{ env.* }}` check, as for `run` (repeatable)
-        #[arg(long = "var", value_name = "KEY=VALUE")]
-        vars: Vec<String>,
-    },
+    Validate(ValidateArgs),
 
     /// Lint test files for reliability smells and correctness errors
     ///
@@ -74,91 +51,19 @@ enum Commands {
     /// Exit codes: 0 when no findings reach the severity threshold,
     /// 1 when findings exist at or above the threshold, 2 on I/O or
     /// parse error.
-    Lint {
-        /// Test files, directories or glob patterns (default: the
-        /// project's test directory)
-        #[arg(value_name = "PATH")]
-        paths: Vec<String>,
-
-        /// Output format: human (default) or json
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Minimum severity to report: error, warning (default), or info
-        #[arg(long, default_value = "warning")]
-        severity: String,
-
-        /// Do not report hard-coded absolute URLs (TL008)
-        ///
-        /// For tests that call third-party services on purpose.
-        #[arg(long = "lint-allow-absolute-urls")]
-        lint_allow_absolute_urls: bool,
-
-        /// Also search directories that are skipped by default (see `run --help`)
-        #[arg(long = "no-default-excludes")]
-        no_default_excludes: bool,
-    },
+    Lint(LintArgs),
 
     /// Format Tarn test files into canonical YAML
-    Fmt {
-        /// Test files, directories or glob patterns (default: the
-        /// project's test directory)
-        #[arg(value_name = "PATH")]
-        paths: Vec<String>,
-
-        /// Check whether files are already formatted without writing changes
-        #[arg(long)]
-        check: bool,
-    },
+    Fmt(FmtArgs),
 
     /// List all tests (dry run)
-    List {
-        /// Test files, directories or glob patterns (default: the
-        /// project's test directory)
-        #[arg(value_name = "PATH")]
-        paths: Vec<String>,
-
-        /// Filter by tag
-        #[arg(long)]
-        tag: Option<String>,
-
-        /// A test file to list; the same as passing it as PATH
-        #[arg(long)]
-        file: Option<PathBuf>,
-
-        /// Output format: human (default) or json
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Also search directories that are skipped by default (see `run --help`)
-        #[arg(long = "no-default-excludes")]
-        no_default_excludes: bool,
-    },
+    List(ListArgs),
 
     /// List project-defined named environments
-    Env {
-        /// Output format: human or json
-        #[arg(long, default_value = "human", value_parser = ["human", "json"])]
-        format: String,
-
-        /// The same as `--format json`
-        #[arg(long, hide = true)]
-        json: bool,
-    },
+    Env(EnvArgs),
 
     /// Convert common-case .hurl files into Tarn YAML
-    ImportHurl {
-        /// Source .hurl file
-        path: String,
-
-        /// Output path for the generated .tarn.yaml file
-        #[arg(short, long)]
-        output: Option<String>,
-
-        /// Overwrite the output file if it exists
-        #[arg(long)]
-        force: bool,
-    },
+    ImportHurl(ImportHurlArgs),
 
     /// Initialize a new Tarn project
     ///
@@ -175,31 +80,16 @@ enum Commands {
     Bench(BenchArgs),
 
     /// Update tarn to the latest version
-    Update {
-        /// Check for updates without installing
-        #[arg(long)]
-        check: bool,
-    },
+    Update(UpdateArgs),
 
     /// Generate shell completions
-    Completions {
-        /// Shell to generate completions for
-        #[arg(value_enum)]
-        shell: Shell,
-    },
+    Completions(CompletionsArgs),
 
     /// Re-render a prior JSON report in the LLM-friendly format
     ///
     /// For `tarn run --format json > run.json && tarn summary run.json`:
     /// a large report is written once and summarized on demand.
-    Summary {
-        /// A JSON report (`tarn run --format json`, `.tarn/last-run.json`), or `-` for stdin
-        path: String,
-
-        /// Output format: compact or llm
-        #[arg(long, default_value = "llm")]
-        format: String,
-    },
+    Summary(SummaryArgs),
 
     /// Group a prior run's failures by root cause and suppress cascade noise.
     ///
@@ -207,25 +97,7 @@ enum Commands {
     /// arguments it defaults to `.tarn/failures.json` (the latest run);
     /// `--run <run_id>` reads the per-run archive under
     /// `.tarn/runs/<run_id>/failures.json`.
-    Failures {
-        /// Run id to read (default: the latest run)
-        ///
-        /// Runs are archived under `.tarn/runs/`.
-        #[arg(long)]
-        run: Option<String>,
-
-        /// Output format: `human` (default) or `json`.
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Expand cascade lists instead of summarizing them as `└─ cascades: N skipped`.
-        #[arg(long = "include-cascades")]
-        include_cascades: bool,
-
-        /// Disable ANSI color output.
-        #[arg(long = "no-color")]
-        no_color: bool,
-    },
+    Failures(FailuresArgs),
 
     /// Rerun the failing subset of a prior run
     ///
@@ -257,37 +129,7 @@ enum Commands {
     /// parse error. Pass `--fail-on-failure` to make the command
     /// return 1 when the inspected entity is failing (useful in CI
     /// smoke tests that want a non-zero code without grepping output).
-    Inspect {
-        /// Run id, or `last`, `latest`, `@latest`, `prev` (the same as `--run`)
-        run_id: Option<String>,
-
-        /// `FILE`, `FILE::TEST` or `FILE::TEST::STEP` to drill into (default: the whole run)
-        target: Option<String>,
-
-        /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
-        ///
-        /// With `--run`, the only positional argument is the TARGET:
-        /// `tarn inspect --run last tests/users.tarn.yaml::create`.
-        #[arg(long)]
-        run: Option<String>,
-
-        /// Output format: `human` (default) or `json`.
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Show only failures of this category, e.g. `assertion_failed`
-        ///
-        /// Applies to the run-level list; ignored for a file, test or
-        /// step target.
-        #[arg(long = "filter-category", value_name = "CATEGORY")]
-        filter_category: Option<String>,
-
-        /// Exit 1 when the inspected run, file, test or step failed
-        ///
-        /// Off by default: `tarn inspect` exits 0 whatever it shows.
-        #[arg(long = "fail-on-failure")]
-        fail_on_failure: bool,
-    },
+    Inspect(InspectArgs),
 
     /// Concise re-render of a prior run's persisted artifacts
     ///
@@ -302,20 +144,7 @@ enum Commands {
     /// (`schema_version` 1). Exit codes: 0 on a clean run, 1 when the
     /// loaded artifact has failures, 2 on missing / malformed
     /// artifacts or an unknown `--run <id>`.
-    Report {
-        /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
-        #[arg(long)]
-        run: Option<String>,
-
-        /// Output format: `concise` (default) or `json`.
-        #[arg(long, default_value = "concise")]
-        format: String,
-
-        /// Disable ANSI color output. Honored automatically when
-        /// stdout is not a TTY.
-        #[arg(long = "no-color")]
-        no_color: bool,
-    },
+    Report(ReportArgs),
 
     /// List the project's archived runs, newest first
     ///
@@ -325,15 +154,7 @@ enum Commands {
     /// `summary.json` plus `report`, the absolute path of its
     /// `report.json`. Exit codes: 0, or 2 on an unknown format or an
     /// unreadable archive.
-    Runs {
-        /// Show at most this many runs
-        #[arg(long)]
-        limit: Option<usize>,
-
-        /// Output format: `human` (default) or `json`
-        #[arg(long, default_value = "human")]
-        format: String,
-    },
+    Runs(RunsArgs),
 
     /// Compare two runs' summary + failure sets
     ///
@@ -347,29 +168,7 @@ enum Commands {
     /// Exit codes: 0 on success, 2 on unknown run id / parse error.
     /// The command never returns a "regressed" code — inspect the
     /// JSON or grep the human output for `new:` to decide.
-    Diff {
-        /// Baseline run id (or alias: `last`, `prev`).
-        run_a: String,
-        /// Comparison run id (or alias: `last`, `prev`).
-        run_b: String,
-
-        /// Output format: `human` (default) or `json`.
-        #[arg(long, default_value = "human")]
-        format: String,
-
-        /// Only consider failures whose root cause file matches.
-        #[arg(long, value_name = "PATH")]
-        file: Option<String>,
-
-        /// Only consider failures whose root cause test matches.
-        #[arg(long, value_name = "NAME")]
-        test: Option<String>,
-
-        /// Only consider failures in this category
-        /// (e.g. `assertion_failed`).
-        #[arg(long = "filter-category", value_name = "CATEGORY")]
-        filter_category: Option<String>,
-    },
+    Diff(DiffArgs),
 
     /// Pack a minimum remediation bundle for agents
     ///
@@ -394,37 +193,7 @@ enum Commands {
     ///
     /// Exit codes: 0 on success, 2 on unknown run id / missing
     /// artifacts / parse error.
-    PackContext {
-        /// Pack only failing entries (on by default)
-        ///
-        /// Pass `--failed=false` to include every failure regardless of
-        /// the narrow selection.
-        #[arg(long, default_value_t = true)]
-        failed: bool,
-
-        /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
-        #[arg(long)]
-        run: Option<String>,
-
-        /// Restrict to failures in the given file (repeatable).
-        #[arg(long, value_name = "PATH")]
-        file: Vec<String>,
-
-        /// Restrict to failures in the given test name (repeatable).
-        #[arg(long, value_name = "NAME")]
-        test: Vec<String>,
-
-        /// Output format: `json` (default) or `markdown`.
-        #[arg(long, default_value = "json")]
-        format: String,
-
-        /// Maximum output length, in characters
-        ///
-        /// Past it, lower-priority sections are trimmed first and a
-        /// truncation note is appended.
-        #[arg(long = "max-chars", default_value_t = tarn::report::pack_context::DEFAULT_MAX_CHARS)]
-        max_chars: usize,
-    },
+    PackContext(PackContextArgs),
 
     /// Map a change to the Tarn targets it most likely affects
     ///
@@ -455,6 +224,282 @@ enum Commands {
     Scaffold(ScaffoldArgs),
 }
 
+#[derive(clap::Args)]
+struct ValidateArgs {
+    /// Test files, directories or glob patterns (default: the
+    /// project's test directory)
+    #[arg(value_name = "PATH")]
+    paths: Vec<String>,
+
+    /// Output format: human (default) or json
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Also search directories that are skipped by default (see `run --help`)
+    #[arg(long = "no-default-excludes")]
+    no_default_excludes: bool,
+
+    /// Check `{{ env.* }}` references against this environment
+    ///
+    /// As for `run`: loads tarn.env.{name}.yaml.
+    #[arg(long = "env")]
+    env_name: Option<String>,
+
+    /// Set a variable for the `{{ env.* }}` check, as for `run` (repeatable)
+    #[arg(long = "var", value_name = "KEY=VALUE")]
+    vars: Vec<String>,
+}
+
+#[derive(clap::Args)]
+struct LintArgs {
+    /// Test files, directories or glob patterns (default: the
+    /// project's test directory)
+    #[arg(value_name = "PATH")]
+    paths: Vec<String>,
+
+    /// Output format: human (default) or json
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Minimum severity to report: error, warning (default), or info
+    #[arg(long, default_value = "warning")]
+    severity: String,
+
+    /// Do not report hard-coded absolute URLs (TL008)
+    ///
+    /// For tests that call third-party services on purpose.
+    #[arg(long = "lint-allow-absolute-urls")]
+    lint_allow_absolute_urls: bool,
+
+    /// Also search directories that are skipped by default (see `run --help`)
+    #[arg(long = "no-default-excludes")]
+    no_default_excludes: bool,
+}
+
+#[derive(clap::Args)]
+struct FmtArgs {
+    /// Test files, directories or glob patterns (default: the
+    /// project's test directory)
+    #[arg(value_name = "PATH")]
+    paths: Vec<String>,
+
+    /// Check whether files are already formatted without writing changes
+    #[arg(long)]
+    check: bool,
+}
+
+#[derive(clap::Args)]
+struct ListArgs {
+    /// Test files, directories or glob patterns (default: the
+    /// project's test directory)
+    #[arg(value_name = "PATH")]
+    paths: Vec<String>,
+
+    /// Filter by tag
+    #[arg(long)]
+    tag: Option<String>,
+
+    /// A test file to list; the same as passing it as PATH
+    #[arg(long)]
+    file: Option<PathBuf>,
+
+    /// Output format: human (default) or json
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Also search directories that are skipped by default (see `run --help`)
+    #[arg(long = "no-default-excludes")]
+    no_default_excludes: bool,
+}
+
+#[derive(clap::Args)]
+struct EnvArgs {
+    /// Output format: human or json
+    #[arg(long, default_value = "human", value_parser = ["human", "json"])]
+    format: String,
+
+    /// The same as `--format json`
+    #[arg(long, hide = true)]
+    json: bool,
+}
+
+#[derive(clap::Args)]
+struct ImportHurlArgs {
+    /// Source .hurl file
+    path: String,
+
+    /// Output path for the generated .tarn.yaml file
+    #[arg(short, long)]
+    output: Option<String>,
+
+    /// Overwrite the output file if it exists
+    #[arg(long)]
+    force: bool,
+}
+
+#[derive(clap::Args)]
+struct UpdateArgs {
+    /// Check for updates without installing
+    #[arg(long)]
+    check: bool,
+}
+
+#[derive(clap::Args)]
+struct CompletionsArgs {
+    /// Shell to generate completions for
+    #[arg(value_enum)]
+    shell: Shell,
+}
+
+#[derive(clap::Args)]
+struct SummaryArgs {
+    /// A JSON report (`tarn run --format json`, `.tarn/last-run.json`), or `-` for stdin
+    path: String,
+
+    /// Output format: compact or llm
+    #[arg(long, default_value = "llm")]
+    format: String,
+}
+
+#[derive(clap::Args)]
+struct FailuresArgs {
+    /// Run id to read (default: the latest run)
+    ///
+    /// Runs are archived under `.tarn/runs/`.
+    #[arg(long)]
+    run: Option<String>,
+
+    /// Output format: `human` (default) or `json`.
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Expand cascade lists instead of summarizing them as `└─ cascades: N skipped`.
+    #[arg(long = "include-cascades")]
+    include_cascades: bool,
+
+    /// Disable ANSI color output.
+    #[arg(long = "no-color")]
+    no_color: bool,
+}
+
+#[derive(clap::Args)]
+struct InspectArgs {
+    /// Run id, or `last`, `latest`, `@latest`, `prev` (the same as `--run`)
+    run_id: Option<String>,
+
+    /// `FILE`, `FILE::TEST` or `FILE::TEST::STEP` to drill into (default: the whole run)
+    target: Option<String>,
+
+    /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
+    ///
+    /// With `--run`, the only positional argument is the TARGET:
+    /// `tarn inspect --run last tests/users.tarn.yaml::create`.
+    #[arg(long)]
+    run: Option<String>,
+
+    /// Output format: `human` (default) or `json`.
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Show only failures of this category, e.g. `assertion_failed`
+    ///
+    /// Applies to the run-level list; ignored for a file, test or
+    /// step target.
+    #[arg(long = "filter-category", value_name = "CATEGORY")]
+    filter_category: Option<String>,
+
+    /// Exit 1 when the inspected run, file, test or step failed
+    ///
+    /// Off by default: `tarn inspect` exits 0 whatever it shows.
+    #[arg(long = "fail-on-failure")]
+    fail_on_failure: bool,
+}
+
+#[derive(clap::Args)]
+struct ReportArgs {
+    /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
+    #[arg(long)]
+    run: Option<String>,
+
+    /// Output format: `concise` (default) or `json`.
+    #[arg(long, default_value = "concise")]
+    format: String,
+
+    /// Disable ANSI color output. Honored automatically when
+    /// stdout is not a TTY.
+    #[arg(long = "no-color")]
+    no_color: bool,
+}
+
+#[derive(clap::Args)]
+struct RunsArgs {
+    /// Show at most this many runs
+    #[arg(long)]
+    limit: Option<usize>,
+
+    /// Output format: `human` (default) or `json`
+    #[arg(long, default_value = "human")]
+    format: String,
+}
+
+#[derive(clap::Args)]
+struct DiffArgs {
+    /// Baseline run id (or alias: `last`, `prev`).
+    run_a: String,
+    /// Comparison run id (or alias: `last`, `prev`).
+    run_b: String,
+
+    /// Output format: `human` (default) or `json`.
+    #[arg(long, default_value = "human")]
+    format: String,
+
+    /// Only consider failures whose root cause file matches.
+    #[arg(long, value_name = "PATH")]
+    file: Option<String>,
+
+    /// Only consider failures whose root cause test matches.
+    #[arg(long, value_name = "NAME")]
+    test: Option<String>,
+
+    /// Only consider failures in this category
+    /// (e.g. `assertion_failed`).
+    #[arg(long = "filter-category", value_name = "CATEGORY")]
+    filter_category: Option<String>,
+}
+
+#[derive(clap::Args)]
+struct PackContextArgs {
+    /// Pack only failing entries (on by default)
+    ///
+    /// Pass `--failed=false` to include every failure regardless of
+    /// the narrow selection.
+    #[arg(long, default_value_t = true)]
+    failed: bool,
+
+    /// Run id, or `last`, `latest`, `@latest`, `prev` (default: the latest run)
+    #[arg(long)]
+    run: Option<String>,
+
+    /// Restrict to failures in the given file (repeatable).
+    #[arg(long, value_name = "PATH")]
+    file: Vec<String>,
+
+    /// Restrict to failures in the given test name (repeatable).
+    #[arg(long, value_name = "NAME")]
+    test: Vec<String>,
+
+    /// Output format: `json` (default) or `markdown`.
+    #[arg(long, default_value = "json")]
+    format: String,
+
+    /// Maximum output length, in characters
+    ///
+    /// Past it, lower-priority sections are trimmed first and a
+    /// truncation note is appended.
+    #[arg(long = "max-chars", default_value_t = tarn::report::pack_context::DEFAULT_MAX_CHARS)]
+    max_chars: usize,
+}
+
 fn main() {
     let cli = Cli::parse();
     if let Some(dir) = &cli.directory {
@@ -467,71 +512,71 @@ fn main() {
     let exit_code = match cli.command {
         Commands::Run(args) => run_command(&args, None),
         Commands::Bench(args) => bench_command(&args),
-        Commands::Validate {
+        Commands::Validate(ValidateArgs {
             paths,
             format,
             no_default_excludes,
             env_name,
             vars,
-        } => validate_command(
+        }) => validate_command(
             &paths,
             &format,
             no_default_excludes,
             env_name.as_deref(),
             &vars,
         ),
-        Commands::Lint {
+        Commands::Lint(LintArgs {
             paths,
             format,
             severity,
             lint_allow_absolute_urls,
             no_default_excludes,
-        } => lint_command(
+        }) => lint_command(
             &paths,
             &format,
             &severity,
             lint_allow_absolute_urls,
             no_default_excludes,
         ),
-        Commands::Fmt { paths, check } => fmt_command(&paths, check),
-        Commands::List {
+        Commands::Fmt(FmtArgs { paths, check }) => fmt_command(&paths, check),
+        Commands::List(ListArgs {
             mut paths,
             tag,
             file,
             format,
             no_default_excludes,
-        } => {
+        }) => {
             paths.extend(file.map(|f| f.display().to_string()));
             list_command(tag.as_deref(), &paths, &format, no_default_excludes)
         }
-        Commands::Env { format, json } => env_command(json || format == "json"),
-        Commands::ImportHurl {
+        Commands::Env(EnvArgs { format, json }) => env_command(json || format == "json"),
+        Commands::ImportHurl(ImportHurlArgs {
             path,
             output,
             force,
-        } => import_hurl_command(&path, output.as_deref(), force),
+        }) => import_hurl_command(&path, output.as_deref(), force),
         Commands::Init(args) => init_command(&args),
-        Commands::Update { check } => update_command(check),
-        Commands::Completions { shell } => {
+        Commands::Update(UpdateArgs { check }) => update_command(check),
+        Commands::Completions(CompletionsArgs { shell }) => {
             generate(shell, &mut Cli::command(), "tarn", &mut std::io::stdout());
             0
         }
-        Commands::Summary { path, format } => summary_command(&path, &format),
-        Commands::Failures {
+        Commands::Summary(SummaryArgs { path, format }) => summary_command(&path, &format),
+        Commands::Failures(FailuresArgs {
             run,
             format,
             include_cascades,
             no_color,
-        } => failures_command(run.as_deref(), &format, include_cascades, no_color),
+        }) => failures_command(run.as_deref(), &format, include_cascades, no_color),
         Commands::Rerun(args) => rerun_command(&args),
-        Commands::Inspect {
+        Commands::Inspect(InspectArgs {
             run_id,
             target,
             run,
             format,
             filter_category,
             fail_on_failure,
-        } => match inspect_selection(run, run_id, target) {
+        }) => match inspect_selection(run, run_id, target) {
             Ok((run_id, target)) => inspect_command(
                 &run_id,
                 target.as_deref(),
@@ -544,20 +589,20 @@ fn main() {
                 2
             }
         },
-        Commands::Report {
+        Commands::Report(ReportArgs {
             run,
             format,
             no_color,
-        } => report_command(run.as_deref(), &format, no_color),
-        Commands::Runs { limit, format } => runs_command(limit, &format),
-        Commands::Diff {
+        }) => report_command(run.as_deref(), &format, no_color),
+        Commands::Runs(RunsArgs { limit, format }) => runs_command(limit, &format),
+        Commands::Diff(DiffArgs {
             run_a,
             run_b,
             format,
             file,
             test,
             filter_category,
-        } => diff_command(
+        }) => diff_command(
             &run_a,
             &run_b,
             &format,
@@ -565,14 +610,14 @@ fn main() {
             test.as_deref(),
             filter_category.as_deref(),
         ),
-        Commands::PackContext {
+        Commands::PackContext(PackContextArgs {
             failed,
             run,
             file,
             test,
             format,
             max_chars,
-        } => pack_context_command(failed, run.as_deref(), &file, &test, &format, max_chars),
+        }) => pack_context_command(failed, run.as_deref(), &file, &test, &format, max_chars),
         Commands::Impact(args) => impact_command(&args),
         Commands::Scaffold(args) => scaffold_command(&args),
     };
@@ -580,9 +625,26 @@ fn main() {
     process::exit(exit_code);
 }
 
-/// Flags shared by `tarn run` and `tarn rerun`.
+/// Flags shared by `tarn run` and `tarn rerun`, in groups: one clap
+/// `Args` per help heading keeps each generated parser function small
+/// (a debug build of a single 35-flag group needed a 300 KB stack frame).
 #[derive(clap::Args, Debug, Clone)]
 struct RunFlags {
+    #[command(flatten)]
+    selection: SelectionFlags,
+    #[command(flatten)]
+    environment: EnvironmentFlags,
+    #[command(flatten)]
+    output: OutputFlags,
+    #[command(flatten)]
+    execution: ExecutionFlags,
+    #[command(flatten)]
+    artifacts: ArtifactsFlags,
+}
+
+/// Which tests run.
+#[derive(clap::Args, Debug, Clone)]
+struct SelectionFlags {
     /// Run only tests with these tags (comma-separated, all must match)
     ///
     /// `!tag` excludes: `--tag smoke,!slow`.
@@ -643,7 +705,11 @@ struct RunFlags {
     /// debugging; with this flag the run exits 2 naming each such test.
     #[arg(long = "forbid-only", help_heading = "Selection")]
     forbid_only: bool,
+}
 
+/// Where `{{ env.* }}` values come from.
+#[derive(clap::Args, Debug, Clone)]
+struct EnvironmentFlags {
     /// Environment name (loads tarn.env.{name}.yaml)
     #[arg(long = "env", help_heading = "Environment")]
     env_name: Option<String>,
@@ -651,7 +717,11 @@ struct RunFlags {
     /// Set an environment variable, overriding every file (repeatable)
     #[arg(long = "var", value_name = "KEY=VALUE", help_heading = "Environment")]
     vars: Vec<String>,
+}
 
+/// What the run prints.
+#[derive(clap::Args, Debug, Clone)]
+struct OutputFlags {
     /// Output format(s): human, json, junit, tap, html, curl, curl-all, compact, llm, or FORMAT=PATH
     ///
     /// When omitted, tarn picks `human` on a terminal and `llm` when
@@ -715,7 +785,11 @@ struct RunFlags {
     /// config and test files; it never removes a header from them.
     #[arg(long = "redact-header", value_name = "NAME", help_heading = "Output")]
     redact_header: Vec<String>,
+}
 
+/// How requests are sent.
+#[derive(clap::Args, Debug, Clone)]
+struct ExecutionFlags {
     /// Print the requests, interpolated, without sending them
     #[arg(long, help_heading = "Execution")]
     dry_run: bool,
@@ -790,7 +864,11 @@ struct RunFlags {
 
     #[command(flatten)]
     transport: TransportArgs,
+}
 
+/// What the run writes to disk.
+#[derive(clap::Args, Debug, Clone)]
+struct ArtifactsFlags {
     /// Write the JSON report here instead of .tarn/last-run.json
     ///
     /// Every run overwrites the file, so tools can always read the
@@ -903,19 +981,19 @@ fn no_tests_matched(
         return None;
     }
     let mut filters = Vec::new();
-    if let Some(tag) = &flags.tag {
+    if let Some(tag) = &flags.selection.tag {
         filters.push(format!("--tag {}", tag));
     }
-    if let Some(tags) = &flags.exclude_tag {
+    if let Some(tags) = &flags.selection.exclude_tag {
         filters.push(format!("--exclude-tag {}", tags));
     }
-    for select in &flags.select {
+    for select in &flags.selection.select {
         filters.push(format!("--select {}", select));
     }
-    if let Some(test) = &flags.test_filter {
+    if let Some(test) = &flags.selection.test_filter {
         filters.push(format!("--test-filter {}", test));
     }
-    if let Some(step) = &flags.step_filter {
+    if let Some(step) = &flags.selection.step_filter {
         filters.push(format!("--step-filter {}", step));
     }
     let described = if filters.is_empty() {
@@ -936,41 +1014,41 @@ fn run_command(
 ) -> i32 {
     let flags = &args.flags;
     let paths = args.paths.as_slice();
-    let format_specs = flags.format.as_slice();
-    let json_mode = flags.json_mode.as_str();
-    let vars = flags.vars.as_slice();
-    let env_name = flags.env_name.as_deref();
-    let tag = flags.tag.as_deref();
-    let select = flags.select.as_slice();
-    let test_filter = flags.test_filter.as_deref();
-    let step_filter = flags.step_filter.as_deref();
-    let verbose = flags.verbose;
-    let verbose_responses = flags.verbose_responses;
-    let max_body = flags.max_body;
-    let quiet = flags.quiet;
-    let only_failed = flags.only_failed || quiet;
-    let no_progress = flags.no_progress || quiet;
-    let ndjson = flags.ndjson;
-    let dry_run = flags.dry_run;
+    let format_specs = flags.output.format.as_slice();
+    let json_mode = flags.output.json_mode.as_str();
+    let vars = flags.environment.vars.as_slice();
+    let env_name = flags.environment.env_name.as_deref();
+    let tag = flags.selection.tag.as_deref();
+    let select = flags.selection.select.as_slice();
+    let test_filter = flags.selection.test_filter.as_deref();
+    let step_filter = flags.selection.step_filter.as_deref();
+    let verbose = flags.output.verbose;
+    let verbose_responses = flags.output.verbose_responses;
+    let max_body = flags.output.max_body;
+    let quiet = flags.output.quiet;
+    let only_failed = flags.output.only_failed || quiet;
+    let no_progress = flags.output.no_progress || quiet;
+    let ndjson = flags.output.ndjson;
+    let dry_run = flags.execution.dry_run;
     let watch = args.watch;
-    let parallel = flags.parallel;
-    let jobs = flags.jobs;
-    let no_parallel_warning = flags.no_parallel_warning;
-    let cookie_jar_path = flags.cookie_jar.as_deref();
-    let cookie_jar_per_test = flags.cookie_jar_per_test;
-    let cli_http_transport = flags.transport.to_config();
+    let parallel = flags.execution.parallel;
+    let jobs = flags.execution.jobs;
+    let no_parallel_warning = flags.execution.no_parallel_warning;
+    let cookie_jar_path = flags.execution.cookie_jar.as_deref();
+    let cookie_jar_per_test = flags.execution.cookie_jar_per_test;
+    let cli_http_transport = flags.execution.transport.to_config();
     let overrides = FileOverrides {
-        redact_headers: flags.redact_header.clone(),
-        headers: flags.headers.clone(),
-        timeout_ms: flags.timeout,
+        redact_headers: flags.output.redact_header.clone(),
+        headers: flags.execution.headers.clone(),
+        timeout_ms: flags.execution.timeout,
     };
     let no_default_excludes = args.no_default_excludes;
-    let report_json_path = flags.report_json.as_deref();
-    let no_last_run_json = flags.no_last_run_json;
-    let no_fixtures = flags.no_fixtures;
-    let fixture_retention = flags.fixture_retention;
+    let report_json_path = flags.artifacts.report_json.as_deref();
+    let no_last_run_json = flags.artifacts.no_last_run_json;
+    let no_fixtures = flags.artifacts.no_fixtures;
+    let fixture_retention = flags.artifacts.fixture_retention;
     let agent = args.agent;
-    let allow_exec_cli = flags.allow_exec;
+    let allow_exec_cli = flags.execution.allow_exec;
     // The project (config, env files) is found from the first input.
     let project = match Project::discover(paths.first().map(Path::new).unwrap_or(Path::new("."))) {
         Ok(project) => project,
@@ -982,6 +1060,7 @@ fn run_command(
     let mut tag_filter = tag.map(runner::parse_tag_filter).unwrap_or_default();
     tag_filter.extend(
         flags
+            .selection
             .exclude_tag
             .as_deref()
             .map(runner::parse_tag_filter)
@@ -1137,7 +1216,7 @@ fn run_command(
         return 2;
     }
 
-    if flags.forbid_only {
+    if flags.selection.forbid_only {
         let focused = runner::tests_marked_only(&files);
         if !focused.is_empty() {
             for (file, test) in &focused {
@@ -1149,7 +1228,7 @@ fn run_command(
         }
     }
 
-    if !flags.pass_with_no_tests {
+    if !flags.selection.pass_with_no_tests {
         if let Some(message) = no_tests_matched(&files, &tag_filter, &selectors, flags) {
             eprintln!("Error: {}", message);
             return 2;
@@ -1185,7 +1264,7 @@ fn run_command(
         cookie_jar_per_test,
         // `tarn.config.yaml` can also turn this on; each file's project
         // applies it (`Project::run_options`).
-        fail_fast_within_test: flags.fail_fast_within_test,
+        fail_fast_within_test: flags.execution.fail_fast_within_test,
         verbose_responses,
         max_body_bytes: max_body,
         fixtures: fixture_config,
@@ -1359,7 +1438,7 @@ fn run_command(
                 parallel: effective_parallel,
                 jobs,
                 agent,
-                bail: flags.bail,
+                bail: flags.execution.bail,
             },
             &state_ctx,
         );
@@ -2782,16 +2861,20 @@ fn inherit_source_run_context(
         return flags;
     };
     let source_vars = source_run_vars(&state.last_run.args);
-    let inherit_env = flags.env_name.is_none() && state.env.name.is_some();
+    let inherit_env = flags.environment.env_name.is_none() && state.env.name.is_some();
     if inherit_env {
-        flags.env_name = state.env.name.clone();
+        flags.environment.env_name = state.env.name.clone();
     }
     if !source_vars.is_empty() {
-        flags.vars = source_vars.iter().cloned().chain(flags.vars).collect();
+        flags.environment.vars = source_vars
+            .iter()
+            .cloned()
+            .chain(flags.environment.vars)
+            .collect();
     }
     if inherit_env || !source_vars.is_empty() {
         let mut parts = Vec::new();
-        if let (true, Some(name)) = (inherit_env, flags.env_name.as_deref()) {
+        if let (true, Some(name)) = (inherit_env, flags.environment.env_name.as_deref()) {
             parts.push(format!("--env {}", name));
         }
         if !source_vars.is_empty() {
@@ -2811,8 +2894,8 @@ fn inherit_source_run_context(
 fn source_run_vars(args: &[String]) -> Vec<String> {
     let argv = std::iter::once("tarn".to_string()).chain(args.iter().cloned());
     match Cli::try_parse_from(argv).map(|cli| cli.command) {
-        Ok(Commands::Run(run)) => run.flags.vars,
-        Ok(Commands::Rerun(rerun)) => rerun.flags.vars,
+        Ok(Commands::Run(run)) => run.flags.environment.vars,
+        Ok(Commands::Rerun(rerun)) => rerun.flags.environment.vars,
         _ => Vec::new(),
     }
 }
@@ -5769,8 +5852,8 @@ steps:
         .expect("flag should parse");
         match cli.command {
             Commands::Run(args) => {
-                assert!(args.flags.parallel);
-                assert!(args.flags.no_parallel_warning);
+                assert!(args.flags.execution.parallel);
+                assert!(args.flags.execution.no_parallel_warning);
             }
             _ => panic!("Expected Run command"),
         }
@@ -5782,7 +5865,7 @@ steps:
         let cli = Cli::try_parse_from(["tarn", "run", "tests", "--parallel"]).unwrap();
         match cli.command {
             Commands::Run(args) => {
-                assert!(!args.flags.no_parallel_warning);
+                assert!(!args.flags.execution.no_parallel_warning);
             }
             _ => panic!("Expected Run command"),
         }
@@ -5809,11 +5892,11 @@ steps:
         };
         assert_eq!(run.paths, vec!["tests"]);
         assert!(run.watch);
-        assert_eq!(run.flags.env_name.as_deref(), Some("staging"));
-        assert_eq!(run.flags.vars, vec!["a=1"]);
-        assert!(run.flags.pass_with_no_tests);
+        assert_eq!(run.flags.environment.env_name.as_deref(), Some("staging"));
+        assert_eq!(run.flags.environment.vars, vec!["a=1"]);
+        assert!(run.flags.selection.pass_with_no_tests);
         assert_eq!(
-            run.flags.transport.to_config().http_version,
+            run.flags.execution.transport.to_config().http_version,
             Some(HttpVersionPreference::Http2)
         );
 
@@ -5833,8 +5916,8 @@ steps:
         };
         assert!(rerun.failed);
         assert_eq!(rerun.run.as_deref(), Some("r1"));
-        assert_eq!(rerun.flags.env_name.as_deref(), Some("staging"));
-        assert!(rerun.flags.transport.insecure);
+        assert_eq!(rerun.flags.environment.env_name.as_deref(), Some("staging"));
+        assert!(rerun.flags.execution.transport.insecure);
         // `--watch` is run-only.
         assert!(Cli::try_parse_from(["tarn", "rerun", "--failed", "--watch"]).is_err());
     }
