@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `tarn run --watch` on Linux ran files again after every run: the watcher reports a file being opened for reading, and tarn reads the test files on each run. Reads no longer count as changes.
 - Dependencies updated past the RustSEC advisories `cargo audit` reports, among them rustls, rustls-webpki, webpki-roots, h2, quinn-proto, url and serde_json; `zip` (used by `tarn update` on Windows) goes from 2 to 9.
 - `tarn` on GitHub Actions Windows runners: the action pasted its own path (`D:\a\...`) into a bash script, which ate the backslashes, so the install step failed with exit code 127.
 - The Zed extension downloaded `tarn-lsp` from the newest release created, which after a Tarn Studio release is a Studio release without `tarn-<os>-<arch>` assets; the server then failed to start. It now follows `releases/latest`, which Studio releases do not take.

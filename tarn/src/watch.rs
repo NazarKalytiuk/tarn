@@ -1,4 +1,5 @@
-use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -41,6 +42,7 @@ pub fn run_watch_loop(
         };
         let mut targets: Vec<String> = Vec::new();
         let mut take = |event: notify::Result<notify::Event>| match event {
+            Ok(event) if !changes_content(&event.kind) => {}
             Ok(event) => {
                 let changed_paths: Vec<PathBuf> = event
                     .paths
@@ -211,6 +213,18 @@ fn rerun_targets(
     }
 
     impacted
+}
+
+/// Whether an event can mean a file's content changed. On Linux the
+/// watcher also reports a file being opened or closed after reading
+/// (inotify `IN_OPEN` / `IN_CLOSE_NOWRITE`); tarn reads the files itself
+/// on every run, so those would set off a run after each run. Closing a
+/// file that was open for writing is a change.
+fn changes_content(kind: &EventKind) -> bool {
+    match kind {
+        EventKind::Access(access) => matches!(access, AccessKind::Close(AccessMode::Write)),
+        _ => true,
+    }
 }
 
 fn is_global_rerun_trigger(path: &Path) -> bool {
@@ -402,6 +416,28 @@ mod tests {
         let targets = state.apply(&[new], &|| Err("tests/: permission denied".into()));
         assert!(targets.is_empty());
         assert_eq!(state.files, [display(&old)]);
+    }
+
+    #[test]
+    fn reading_a_file_is_not_a_change() {
+        use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
+        for read in [
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Any),
+        ] {
+            assert!(!changes_content(&read), "{read:?}");
+        }
+        for change in [
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Any,
+        ] {
+            assert!(changes_content(&change), "{change:?}");
+        }
     }
 
     #[test]
