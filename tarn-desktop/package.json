@@ -17,22 +17,22 @@
   "license": "MIT",
   "dependencies": {
     "@codemirror/lang-yaml": "^6.1.1",
-    "@codemirror/state": "^6.4.1",
-    "@codemirror/view": "^6.34.1",
-    "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-dialog": "^2",
-    "@tauri-apps/plugin-fs": "^2",
-    "@tauri-apps/plugin-opener": "^2",
-    "@tauri-apps/plugin-store": "^2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
+    "@tauri-apps/plugin-fs": "^2.8.0",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-store": "^2.5.1",
     "codemirror": "^6.0.1",
-    "solid-js": "^1.9.3"
+    "solid-js": "^1.9.20"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2",
-    "@tailwindcss/vite": "^4.0.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.0",
     "tailwindcss": "^4.0.0",
-    "typescript": "~5.6.2",
-    "vite": "^6.0.3",
+    "typescript": "~7.0.2",
+    "vite": "^8.4.2",
     "vite-plugin-solid": "^2.11.0"
   }
 }
