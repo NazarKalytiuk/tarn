@@ -63,5 +63,5 @@ tempfile = "3"
 pretty_assertions = "1"
 axum = "0.8"
 axum-server = { version = "0.7", features = ["tls-rustls"] }
-rcgen = "0.13"
+rcgen = "0.14"
 rustls = "0.23"
