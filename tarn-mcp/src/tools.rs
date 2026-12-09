@@ -707,32 +707,59 @@ pub fn tarn_validate(params: &Value) -> Result<Value, ToolError> {
 
     let files = expand_test_files(path_str, &cwd.path)?;
 
-    let mut results = Vec::new();
-    for file_path in &files {
-        let fp = Path::new(file_path);
-        match parser::parse_file(fp) {
-            Ok(_) => {
-                results.push(json!({
-                    "file": file_path,
-                    "valid": true,
-                }));
-            }
-            Err(e) => {
-                results.push(json!({
-                    "file": file_path,
-                    "valid": false,
-                    "error": e.to_string(),
-                }));
-            }
-        }
-    }
-
+    let results: Vec<Value> = files.iter().map(|file| validate_file_json(file)).collect();
     let all_valid = results.iter().all(|r| r["valid"] == true);
 
     Ok(json!({
         "valid": all_valid,
         "files": results,
     }))
+}
+
+/// One file's `tarn_validate` entry. `errors` lists every problem with
+/// its 1-based line and column (see `tarn::validation::validate_document`);
+/// `error` repeats the first as `file:line:column: message`.
+fn validate_file_json(file_path: &str) -> Value {
+    let path = Path::new(file_path);
+    let messages = match std::fs::read_to_string(path) {
+        Ok(source) => tarn::validation::validate_document(path, &source),
+        Err(e) => {
+            return json!({
+                "file": file_path,
+                "valid": false,
+                "error": format!("Failed to read {file_path}: {e}"),
+                "errors": [{ "code": "tarn_parse", "message": format!("Failed to read {file_path}: {e}") }],
+            })
+        }
+    };
+    let errors: Vec<Value> = messages
+        .iter()
+        .filter(|m| matches!(m.severity, tarn::validation::Severity::Error))
+        .map(|m| {
+            let mut entry = json!({ "code": m.code.as_str(), "message": m.message });
+            if let Some(location) = &m.location {
+                entry["line"] = json!(location.line);
+                entry["column"] = json!(location.column);
+            }
+            entry
+        })
+        .collect();
+    let Some(first) = errors.first() else {
+        return json!({ "file": file_path, "valid": true });
+    };
+    let error = match (first.get("line"), first.get("column")) {
+        (Some(line), Some(column)) => format!(
+            "{file_path}:{line}:{column}: {}",
+            first["message"].as_str().unwrap_or("")
+        ),
+        _ => format!("{file_path}: {}", first["message"].as_str().unwrap_or("")),
+    };
+    json!({
+        "file": file_path,
+        "valid": false,
+        "error": error,
+        "errors": errors,
+    })
 }
 
 /// List available tests from .tarn.yaml files.
@@ -2212,6 +2239,50 @@ pub fn tarn_pack_context(params: &Value) -> Result<Value, ToolError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tarn_validate_reports_every_error_with_its_position() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("bad.tarn.yaml");
+        std::fs::write(
+            &file,
+            "name: bad\nsteps:\n  - name: a\n    request:\n      methd: GET\n      url: http://x\n    delay: 1s\n    assert:\n      body:\n        \"$.a\": { equals: 1 }\n",
+        )
+        .unwrap();
+        let good = dir.path().join("good.tarn.yaml");
+        std::fs::write(
+            &good,
+            "name: good\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n",
+        )
+        .unwrap();
+
+        let result = tarn_validate(&json!({ "path": dir.path().display().to_string() })).unwrap();
+        assert_eq!(result["valid"], false);
+        let files = result["files"].as_array().unwrap();
+        let bad = files
+            .iter()
+            .find(|f| f["file"].as_str().unwrap().ends_with("bad.tarn.yaml"))
+            .unwrap();
+        let positions: Vec<(u64, u64)> = bad["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["line"].as_u64().unwrap(), e["column"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(positions, vec![(5, 7), (10, 18)]);
+        let error = bad["error"].as_str().unwrap();
+        assert!(
+            error.ends_with(
+                ":5:7: Unknown field 'methd' at root.steps[0].request. Did you mean 'method'?"
+            ),
+            "{error}"
+        );
+        let good = files
+            .iter()
+            .find(|f| f["file"].as_str().unwrap().ends_with("good.tarn.yaml"))
+            .unwrap();
+        assert_eq!(good, &json!({ "file": good["file"], "valid": true }));
+    }
 
     #[test]
     fn tarn_fix_plan_matches_golden_contract() {

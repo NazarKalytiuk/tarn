@@ -67,7 +67,7 @@
             <p><strong>Returns:</strong> A structured JSON report matching the <a href="./json-report.html">JSON Report schema</a>.</p>
 
             <h2 id="tarn-validate">tarn_validate</h2>
-            <p>Validate .tarn.yaml files without executing them. Checks YAML syntax and schema validity.</p>
+            <p>Validate .tarn.yaml files without executing them. Checks YAML syntax, schema and built-in calls, and reports every problem of a file at once.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
@@ -83,7 +83,7 @@
                 </tbody>
               </table>
             </div>
-            <p><strong>Returns:</strong> Validation results with any parse/schema errors.</p>
+            <p><strong>Returns:</strong> <code>{ valid, files: [{ file, valid, error?, errors? }] }</code>. <code>errors</code> lists every problem as <code>{ code, message, line, column }</code> (1-based); <code>error</code> repeats the first as <code>file:line:column: message</code>.</p>
 
             <h2 id="tarn-list">tarn_list</h2>
             <p>List all available tests. Returns file names, test names, and step counts.</p>

@@ -64,6 +64,110 @@ pub(crate) fn extract(content: &str, file: &str) -> Option<FileLocations> {
     cursor.walk_document()
 }
 
+/// 1-based `(line, column)` of every node in a YAML document, keyed by
+/// its logical path: `root` for the document, `<parent>.<key>` for a
+/// mapping entry (at its key) and `<parent>[<index>]` for a sequence
+/// item. These are the paths validation issues are reported at, e.g.
+/// `root.steps[0].request.url`.
+///
+/// Returns `None` if the YAML cannot be scanned.
+pub(crate) fn node_positions(content: &str) -> Option<HashMap<String, (usize, usize)>> {
+    let mut sink = EventSink { events: Vec::new() };
+    let mut parser = Parser::new_from_str(content);
+    parser.load(&mut sink, true).ok()?;
+
+    let mut walker = PositionWalker {
+        events: &sink.events,
+        pos: 0,
+        positions: HashMap::new(),
+    };
+    // Skip StreamStart and DocumentStart; an empty stream has no root.
+    while let Some((event, _)) = walker.events.get(walker.pos) {
+        if matches!(event, Event::StreamStart | Event::DocumentStart) {
+            walker.pos += 1;
+        } else {
+            break;
+        }
+    }
+    if let Some((event, _)) = walker.events.get(walker.pos) {
+        if !matches!(event, Event::StreamEnd | Event::DocumentEnd) {
+            walker.walk_node("root")?;
+        }
+    }
+    Some(walker.positions)
+}
+
+fn position_of(mark: &Marker) -> (usize, usize) {
+    // yaml-rust2 lines are 1-based, columns 0-based.
+    (mark.line(), mark.col() + 1)
+}
+
+struct PositionWalker<'a> {
+    events: &'a [(Event, Marker)],
+    pos: usize,
+    positions: HashMap<String, (usize, usize)>,
+}
+
+impl PositionWalker<'_> {
+    /// Record the node at the cursor under `path` (unless already
+    /// recorded at its key) and everything inside it.
+    fn walk_node(&mut self, path: &str) -> Option<()> {
+        let (event, mark) = self.events.get(self.pos)?;
+        self.pos += 1;
+        // A block mapping's start mark lies after its first key, so the
+        // mapping begins where that key does.
+        let start = match (event, self.events.get(self.pos)) {
+            (Event::MappingStart(..), Some((first, first_mark)))
+                if !matches!(first, Event::MappingEnd) =>
+            {
+                first_mark
+            }
+            _ => mark,
+        };
+        self.positions
+            .entry(path.to_string())
+            .or_insert_with(|| position_of(start));
+        match event {
+            Event::Scalar(..) | Event::Alias(_) => Some(()),
+            Event::SequenceStart(..) => {
+                let mut index = 0;
+                loop {
+                    if matches!(self.events.get(self.pos)?.0, Event::SequenceEnd) {
+                        self.pos += 1;
+                        return Some(());
+                    }
+                    self.walk_node(&format!("{path}[{index}]"))?;
+                    index += 1;
+                }
+            }
+            Event::MappingStart(..) => loop {
+                let (key_event, key_mark) = self.events.get(self.pos)?;
+                if matches!(key_event, Event::MappingEnd) {
+                    self.pos += 1;
+                    return Some(());
+                }
+                let child = match key_event {
+                    Event::Scalar(key, ..) => {
+                        self.pos += 1;
+                        let child = format!("{path}.{key}");
+                        self.positions
+                            .entry(child.clone())
+                            .or_insert_with(|| position_of(key_mark));
+                        child
+                    }
+                    // A complex key: walk it under a path nothing asks for.
+                    _ => {
+                        self.walk_node(&format!("{path}.?"))?;
+                        format!("{path}.?")
+                    }
+                };
+                self.walk_node(&child)?;
+            },
+            _ => None,
+        }
+    }
+}
+
 /// Collects every `(Event, Marker)` pair the parser emits so we can walk
 /// them recursively with random access. Event streams for Tarn files are
 /// tiny relative to test runtimes, so the allocation overhead is
@@ -486,6 +590,21 @@ impl<'a> Cursor<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_positions_cover_keys_and_sequence_items() {
+        let yaml = "name: x\nsteps:\n  - name: a\n    request:\n      url: http://x\n  - include: ./b.yaml\ntests:\n  t one:\n    steps: []\n";
+        let positions = node_positions(yaml).unwrap();
+        assert_eq!(positions["root"], (1, 1));
+        assert_eq!(positions["root.name"], (1, 1));
+        assert_eq!(positions["root.steps"], (2, 1));
+        assert_eq!(positions["root.steps[0]"], (3, 5));
+        assert_eq!(positions["root.steps[0].request.url"], (5, 7));
+        assert_eq!(positions["root.steps[1].include"], (6, 5));
+        assert_eq!(positions["root.tests.t one.steps"], (9, 5));
+        assert!(node_positions("a: [").is_none());
+        assert!(node_positions("").unwrap().is_empty());
+    }
 
     #[test]
     fn extract_simple_flat_steps() {

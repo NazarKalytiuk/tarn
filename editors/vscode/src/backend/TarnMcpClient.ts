@@ -677,12 +677,13 @@ export function spawnMcpClient(
  * Map the MCP `tarn_validate` payload shape to the CLI's
  * {@link ValidateReport} shape consumed by the rest of the extension.
  *
- * MCP tool output: `{ valid: bool, files: [{ file, valid, error? }] }`
- *   where `error` is a single string message (or absent on success).
+ * MCP tool output: `{ valid: bool, files: [{ file, valid, error?, errors? }] }`
+ *   where `errors` lists every problem with its line/column and `error`
+ *   repeats the first as a string (older servers send only `error`).
  * CLI JSON output: `{ files: [{ file, valid, errors: [{ message, line?, column? }] }] }`
  *
- * We translate the single `error` string into a `errors: [{ message }]`
- * array and drop location metadata (MCP does not emit line/column).
+ * `errors` is used when present; a lone `error` string becomes
+ * `errors: [{ message }]` with no location.
  * Exported for unit testing.
  */
 export function mapMcpValidateToReport(payload: unknown): ValidateReport | undefined {

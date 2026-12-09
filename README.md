@@ -1160,16 +1160,19 @@ output.
       "file": "tests/users.tarn.yaml",
       "valid": false,
       "errors": [
-        { "message": "found unexpected end of stream ...", "line": 14, "column": 7 }
-      ]
+        { "code": "tarn_validation", "message": "Unknown field 'methd' at root.steps[0].request. Did you mean 'method'?", "line": 5, "column": 7 },
+        { "code": "tarn_validation", "message": "unknown built-in function `$uuidd`; did you mean `$uuid`? at root.steps[0].request.url", "line": 6, "column": 22 }
+      ],
+      "warnings": []
     }
   ]
 }
 ```
 
-- `line` and `column` are populated for YAML syntax errors (derived from `serde_yaml`'s error location).
-- Parser semantic errors (unknown fields, shape mismatches) surface `message` only when the underlying error does not carry a location.
-- Exit code is `0` when every file is valid, `2` otherwise. The human format (`--format human`, the default) is unchanged.
+- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Misspelled built-in calls are reported alongside the other problems whenever the YAML parses.
+- `line` and `column` (1-based) point at the offending key or value. A problem in a step that comes from an `include:`, or after one in the same list, points at that step list. `line`/`column` are absent only when no node can be named: an unreadable file or an include that cannot be resolved.
+- `code` is `yaml_syntax`, `tarn_parse` or `tarn_validation`; `warnings` holds brittle-pattern findings for files that load.
+- Exit code is `0` when every file is valid, `2` otherwise. The human format prints one `file:line:column: message` line per problem.
 
 ### Environment Discovery (`tarn env --json`)
 

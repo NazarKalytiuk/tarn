@@ -47,7 +47,7 @@
       "name": "tarn_run"
     },
     {
-      "description": "Validate .tarn.yaml test files without executing them. Checks YAML syntax and schema validity.",
+      "description": "Validate .tarn.yaml test files without executing them. Checks YAML syntax, schema and built-in calls, and reports every problem of a file at once: `errors` lists each with its line and column, `error` repeats the first.",
       "inputSchema": {
         "properties": {
           "cwd": {
