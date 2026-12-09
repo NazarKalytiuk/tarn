@@ -274,13 +274,23 @@
                   </tr>
                   <tr>
                     <td>Substring</td>
-                    <td><code>content-type: { contains: "json" }</code></td>
+                    <td><code>content-type: contains "json"</code></td>
                     <td>Substring match</td>
                   </tr>
                   <tr>
                     <td>Regex</td>
-                    <td><code>x-request-id: { matches: "^[a-f0-9-]+$" }</code></td>
+                    <td><code>x-request-id: matches "^[a-f0-9-]+$"</code></td>
                     <td>Regex match</td>
+                  </tr>
+                  <tr>
+                    <td>Present</td>
+                    <td><code>etag: { exists: true }</code></td>
+                    <td>Header is present, with any value</td>
+                  </tr>
+                  <tr>
+                    <td>Absent</td>
+                    <td><code>x-powered-by: { exists: false }</code></td>
+                    <td>Header is not in the response</td>
                   </tr>
                 </tbody>
               </table>

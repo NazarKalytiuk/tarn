@@ -32,6 +32,8 @@ assert:
     content-type: "application/json"             # exact match
     x-request-id: 'matches "^[a-f0-9-]{36}$"'   # regex
     x-custom: 'contains "value"'                 # substring
+    etag: { exists: true }                       # present, any value
+    x-powered-by: { exists: false }              # absent
 ```
 
 ## Redirect Assertions

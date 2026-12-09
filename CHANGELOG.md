@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The site's assertion reference showed header assertions as `{ contains: "json" }` / `{ matches: "..." }`, which tarn rejects; it now shows the string forms `contains "json"` / `matches "..."`.
 - The VS Code extension showed no results for a run with a skipped step, a `command:` failure or a response-shape mismatch: it rejected any report whose failure category or error code it did not know, and it knew only some of them. `tarn summary` also lost the `skipped_by_policy` and `command_failed` categories of a stored report.
 - Docs: the Zed extension was described as published in Zed's registry; it is not, and the docs now explain installing it as a dev extension. They also no longer promise that `lsp.tarn-lsp.settings` reaches the server, which reads no settings.
 - Docs: the README's GitHub Action example used `@v1`, a tag that does not exist; it now pins the release tag (kept current by `scripts/versions.sh`). The VS Code dev container and remote docs installed the non-existent crate `tarn-cli`; they install `tarn`. The Codex and pi guides ran `cargo install --path .` on the workspace root, which fails; they use `cargo install tarn --locked` or `--path tarn`.
@@ -62,6 +63,7 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 - `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
+- Header assertions take `{ exists: false }` (the header is absent) and `{ exists: true }` (present with any value), and a number or boolean as the expected value. Results follow the order the headers are written in.
 - JSON Schema body assertions: `schema:` (inline) and `schema_file:` (a JSON or YAML file relative to the test file) check the value at a JSONPath against a schema. A failure lists the first five violations with where each is. A schema file is read before the request is sent, so a missing or broken one fails the step without sending it; `tarn validate` checks both forms. `$ref` to URLs or other files is not followed.
 - Parameterized tests: `cases:` (a list of parameter sets) or `matrix:` (every combination of some lists) on a named test runs it once per set, as tests named `TEST [k=v, ...]`. `{{ params.NAME }}` in the test is replaced with each value when the file loads, typed when it is the whole value. `--select FILE::TEST` runs every case; reports and `tarn list` give the written name in `case_of`. `tarn validate` reports a case that misses a parameter, cases with the same name, and malformed lists, at the case.
 - `skip: true` / `skip: "reason"` and `only: true` on a named test. A test that does not run sends nothing and skips its teardown; its steps are reported skipped with the reason (`failure_category: skipped_by_mark`, passing). `only:` works within its file. `tarn run --forbid-only` exits 2 when any test is marked `only`, for CI. `tarn list` shows the reason.

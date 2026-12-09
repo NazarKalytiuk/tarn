@@ -3327,6 +3327,47 @@ tests:
     }
 
     #[test]
+    fn header_assertions_take_values_and_exists_in_written_order() {
+        use crate::model::HeaderAssertion;
+        let tf = parse_yaml(
+            "name: h\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n    assert:\n      headers:\n        x-powered-by: { exists: false }\n        etag: { exists: true }\n        content-length: 15\n        content-type: contains \"json\"\n",
+        )
+        .unwrap();
+        let headers = tf.steps[0]
+            .assertions
+            .as_ref()
+            .unwrap()
+            .headers
+            .clone()
+            .unwrap();
+        let headers: Vec<(&str, &HeaderAssertion)> =
+            headers.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        assert_eq!(
+            headers,
+            [
+                ("x-powered-by", &HeaderAssertion::Exists(false)),
+                ("etag", &HeaderAssertion::Exists(true)),
+                ("content-length", &HeaderAssertion::Value("15".into())),
+                (
+                    "content-type",
+                    &HeaderAssertion::Value("contains \"json\"".into())
+                ),
+            ]
+        );
+        for bad in ["{ exists: maybe }", "{ exists: false, eq: 1 }", "[a]"] {
+            let err = parse_yaml(&format!(
+                "name: h\nsteps:\n  - name: a\n    request: {{ method: GET, url: http://x }}\n    assert:\n      headers:\n        x: {bad}\n"
+            ))
+            .unwrap_err()
+            .to_string();
+            assert!(
+                err.contains("a header assertion is a value, `contains \"text\"`, `matches \"regex\"`, or `{ exists: true }` / `{ exists: false }`"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
     fn a_body_assertion_takes_schema_or_schema_file_not_both() {
         let found = problem_positions(
             "name: s\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n    assert:\n      body:\n        \"$\": { schema: { type: object }, schema_file: ./s.json }\n        \"$.x\": { schema_file: 3 }\n",
