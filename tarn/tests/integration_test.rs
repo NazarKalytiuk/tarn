@@ -119,7 +119,7 @@ struct SelfSignedHttpsServer {
 
 impl SelfSignedHttpsServer {
     fn start() -> Self {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let cert_dir = TempDir::new().unwrap();
         let cert_path = cert_dir.path().join("cert.pem");
