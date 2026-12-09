@@ -941,6 +941,11 @@
           "description": "Length greater than or equal",
           "minimum": 0
         },
+        "length_lt": {
+          "type": "integer",
+          "description": "Length less than",
+          "minimum": 0
+        },
         "length_lte": {
           "type": "integer",
           "description": "Length less than or equal",

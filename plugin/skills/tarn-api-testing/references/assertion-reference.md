@@ -114,6 +114,7 @@ Multiple operators on the same JSONPath combine with AND logic.
 | `length` | `{ length: 5 }` | Exact length (string or array) |
 | `length_gt` | `{ length_gt: 0 }` | Length greater than |
 | `length_gte` | `{ length_gte: 1 }` | Length greater than or equal |
+| `length_lt` | `{ length_lt: 100 }` | Length less than |
 | `length_lte` | `{ length_lte: 100 }` | Length less than or equal |
 
 #### Array Operators
