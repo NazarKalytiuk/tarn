@@ -31,7 +31,7 @@ export function readConfig(scope?: vscode.Uri): TarnConfig {
     ]),
     defaultEnvironment: cfg.get<string | null>("defaultEnvironment", null),
     defaultTags: cfg.get<string[]>("defaultTags", []),
-    parallel: cfg.get<boolean>("parallel", true),
+    parallel: cfg.get<boolean>("parallel", false),
     jsonMode: cfg.get<"verbose" | "compact">("jsonMode", "verbose"),
     requestTimeoutMs: cfg.get<number>("requestTimeoutMs", 120000),
     showCodeLens: cfg.get<boolean>("showCodeLens", true),

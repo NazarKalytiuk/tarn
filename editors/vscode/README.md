@@ -57,7 +57,7 @@ All settings live under the `tarn.*` namespace. The most useful are:
 - `tarn.excludeGlobs` — excluded globs. Defaults to `["**/target/**","**/node_modules/**","**/.git/**"]`.
 - `tarn.defaultEnvironment` — environment passed as `--env` when nothing is picked.
 - `tarn.defaultTags` — default tag filter.
-- `tarn.parallel` — toggle `--parallel`.
+- `tarn.parallel` — pass `--parallel` (off by default, as in `tarn`; `parallel:` in `tarn.config.yaml` applies otherwise).
 - `tarn.jsonMode` — `verbose` or `compact`.
 - `tarn.showCodeLens` — toggle CodeLens actions.
 - `tarn.statusBar.enabled` — toggle the status bar entries.

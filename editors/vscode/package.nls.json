@@ -74,7 +74,7 @@
   "configuration.tarn.excludeGlobs.description": "Globs excluded from discovery.",
   "configuration.tarn.defaultEnvironment.description": "Default Tarn environment passed as --env. Overridden by the active environment selection.",
   "configuration.tarn.defaultTags.description": "Default tag filter applied to runs.",
-  "configuration.tarn.parallel.description": "Pass --parallel to tarn run.",
+  "configuration.tarn.parallel.description": "Pass --parallel to tarn run, running test files at the same time. Off by default, as in tarn: files that share state (the same account, records or cookies) can fail together. When off, `parallel:` in tarn.config.yaml still applies.",
   "configuration.tarn.jsonMode.description": "Controls --json-mode for tarn run.",
   "configuration.tarn.requestTimeoutMs.description": "Process-level watchdog (ms) for tarn invocations. Marked machine-overridable so a slow Remote SSH / WSL / Dev Container host can set a longer timeout without leaking that value back into the local workspace.",
   "configuration.tarn.showCodeLens.description": "Show Run and Dry Run CodeLens actions above each test and step.",
