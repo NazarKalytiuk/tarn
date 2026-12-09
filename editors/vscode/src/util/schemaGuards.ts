@@ -185,6 +185,23 @@ export function parseReport(raw: string): Report {
   return reportSchema.parse(json);
 }
 
+/**
+ * The `tarn-mcp` `tarn_run` reply for `report_mode: "full"`: the run's
+ * exit code and the same report `tarn run --format json` prints, in an
+ * envelope that also names the run and its artifacts.
+ */
+const mcpRunResponseSchema = z.object({
+  exit_code: z.number().int(),
+  report_mode: z.literal("full"),
+  report: reportSchema,
+});
+
+export type McpRunResponse = z.infer<typeof mcpRunResponseSchema>;
+
+export function parseMcpRunResponse(payload: unknown): McpRunResponse {
+  return mcpRunResponseSchema.parse(payload);
+}
+
 const validateErrorSchema = z.object({
   message: z.string(),
   line: z.number().int().nonnegative().optional(),

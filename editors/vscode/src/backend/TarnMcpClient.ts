@@ -4,6 +4,7 @@ import * as vscode from "vscode";
 import { getOutputChannel } from "../outputChannel";
 import { readConfig } from "../config";
 import {
+  parseMcpRunResponse,
   parseReport,
   type EnvReport,
   type StepPhase,
@@ -413,20 +414,20 @@ export class TarnMcpClient implements TarnBackend {
         options.tags && options.tags.length > 0
           ? options.tags.join(",")
           : undefined,
+      // The default `agent` report is a digest without per-step
+      // results; the Test Explorer needs the full one.
+      report_mode: "full",
     });
     try {
       const payload = await this.callToolWithToken<unknown>("tarn_run", params, options.token);
-      const jsonText = JSON.stringify(payload);
-      const report = parseReport(jsonText);
+      const { report, exit_code: exitCode } = parseMcpRunResponse(payload);
       if (options.streamNdjson && options.onEvent) {
         synthesizeNdjsonEvents(report, options.onEvent);
       }
-      const exitCode =
-        report.summary.status === "PASSED" ? 0 : 1;
       return {
         report,
         exitCode,
-        stdout: jsonText,
+        stdout: JSON.stringify(report),
         stderr: "",
         cancelled: options.token.isCancellationRequested,
       };

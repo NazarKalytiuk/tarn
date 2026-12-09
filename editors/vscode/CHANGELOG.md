@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `tarn.backend: "mcp"` ran nothing: it read the `tarn_run` reply as a report, but `tarn-mcp` wraps the report in an envelope (and sends a digest unless asked for the full one), so every run failed to parse. The backend now asks for the full report and reads it and the exit code from the envelope; a run that could not reach the server (exit code 3) is no longer shown as an ordinary failure. An end-to-end test against `tarn-mcp` runs in CI.
 - Syntax highlighting covers every body assertion operator, including `schema` / `schema_file`, `length_gt` / `length_gte` / `length_lte`, `is_uuid_v4` / `is_uuid_v7` and `exists_where` / `not_exists_where` / `contains_object`; a test keeps the list equal to tarn's.
 - Each case of a parameterized test (`cases:` / `matrix:`) shows in Test Explorer as a test of its own, anchored at the test in the file, with a Run CodeLens per case named by its parameters.
 - Steps skipped on purpose (`if:` / `unless:`, a test marked `skip:` or left out by `only:`, a `command:` step without `--allow-exec`) show as skipped in Test Explorer instead of passed, and so does a test whose steps were all skipped.
