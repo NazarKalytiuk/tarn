@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Requires VS Code 1.91 or later (was 1.90): `vscode-languageclient` 12 needs it.
+- Dependencies: `vscode-languageclient` 9 → 12, `mocha` 12, `vitest` 4, `ovsx` 1.
+
 ## 0.15.0 — Runs from the editor match the CLI; MCP backend and LSP client work
 
 - Dependencies: `zod` 3 → 4 (every 3.x release is affected by GHSA-mrhx-c7xc-m3w5) and `brace-expansion` under `vscode-languageclient` to a fixed release, so the runtime `npm audit` in CI passes again.
