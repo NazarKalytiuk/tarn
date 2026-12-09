@@ -22,7 +22,7 @@ steps:
       headers:
         Authorization: "Bearer {{ capture.access_token }}"
       body:
-        name: "Template User"
+        name: Template User
         email: "template.{{ $random_hex(4) }}@example.com"
     capture:
       user_id: "$.id"

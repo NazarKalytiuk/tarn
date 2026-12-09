@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- The files `tarn init` writes are in `tarn fmt` form, so `tarn fmt --check` in a new project's CI passes from the start.
 - `redaction.captures` now masks the captured value in a test's `captures` map of the JSON report (and in verbose compact output); before, only requests, responses and assertions were masked, so a redacted token was printed in full there.
 - `tarn-lsp` ran `tarn.runFile` / `runTest` / `runStep` / `runLastFailures` on its message loop, so hover, completion and diagnostics stopped for as long as a run waited on the network, and it ran the file on disk rather than the open buffer. Runs now go on a thread of their own and use the buffer, unsaved edits included. `docs/commands.json` no longer lists these, `tarn.diffLastPassing` and `tarn.getCaptureState` as stubs.
 - `tarn-lsp` rename and find-references walked the workspace once per session: a `.tarn.yaml` created, changed or deleted on disk afterwards (a `git checkout`, another editor) was missed, or a deleted file was still edited. Each query now brings the index up to date, re-reading only files whose size or mtime changed; open buffers still win over their files.

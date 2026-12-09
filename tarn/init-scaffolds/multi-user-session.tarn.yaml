@@ -5,7 +5,6 @@ tags: [cookies, multi-user]
 
 steps:
   - name: Login as Alice
-    cookies: "alice"
     request:
       method: POST
       url: "{{ env.base_url }}/auth/login"
@@ -14,9 +13,9 @@ steps:
         password: "{{ env.alice_password }}"
     assert:
       status: 200
+    cookies: alice
 
   - name: Login as Bob
-    cookies: "bob"
     request:
       method: POST
       url: "{{ env.base_url }}/auth/login"
@@ -25,19 +24,20 @@ steps:
         password: "{{ env.bob_password }}"
     assert:
       status: 200
+    cookies: bob
 
   - name: Alice sees her dashboard
-    cookies: "alice"
     request:
       method: GET
       url: "{{ env.base_url }}/dashboard"
     assert:
       status: 200
+    cookies: alice
 
   - name: Bob sees his dashboard
-    cookies: "bob"
     request:
       method: GET
       url: "{{ env.base_url }}/dashboard"
     assert:
       status: 200
+    cookies: bob

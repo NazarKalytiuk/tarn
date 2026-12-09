@@ -66,6 +66,21 @@ fn conformance_cases_pass() {
                     )
                 });
             }
+            "canonical" => {
+                let original = std::fs::read_to_string(&path).unwrap();
+                let formatted =
+                    tarn::parser::format_str(&original, &path).unwrap_or_else(|error| {
+                        panic!("Conformance case '{}' failed to format: {}", case.id, error)
+                    });
+                assert_eq!(
+                    formatted, original,
+                    "Conformance case '{}' is not in `tarn fmt` form",
+                    case.id
+                );
+                tarn::parser::parse_file(&path).unwrap_or_else(|error| {
+                    panic!("Conformance case '{}' failed to parse: {}", case.id, error)
+                });
+            }
             other => panic!("Unknown conformance mode '{}'", other),
         }
     }
