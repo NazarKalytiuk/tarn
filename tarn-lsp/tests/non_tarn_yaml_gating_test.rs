@@ -63,7 +63,7 @@ tests:
           method: GET
           url: \"{{ env.base_url }}/ping\"
         capture:
-          token: header(X-Token)
+          token: { header: X-Token }
         assert:
           status: 200
       - name: follow

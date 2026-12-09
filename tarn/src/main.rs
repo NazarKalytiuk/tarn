@@ -47,6 +47,16 @@ enum Commands {
         /// Include normally-ignored directories during discovery (see `run --no-default-excludes`).
         #[arg(long = "no-default-excludes")]
         no_default_excludes: bool,
+
+        /// Environment to check `{{ env.* }}` references against, as
+        /// for `run` (loads tarn.env.{name}.yaml)
+        #[arg(long = "env")]
+        env_name: Option<String>,
+
+        /// Variables to check `{{ env.* }}` references against, as for
+        /// `run` (key=value)
+        #[arg(long = "var", value_name = "KEY=VALUE")]
+        vars: Vec<String>,
     },
 
     /// Lint test files for reliability smells and correctness errors (NAZ-406).
@@ -512,7 +522,15 @@ fn main() {
             paths,
             format,
             no_default_excludes,
-        } => validate_command(&paths, &format, no_default_excludes),
+            env_name,
+            vars,
+        } => validate_command(
+            &paths,
+            &format,
+            no_default_excludes,
+            env_name.as_deref(),
+            &vars,
+        ),
         Commands::Lint {
             paths,
             format,
@@ -3717,7 +3735,20 @@ fn format_discovery_summary(
     Some(out.trim_end().to_string())
 }
 
-fn validate_command(paths: &[String], format: &str, no_default_excludes: bool) -> i32 {
+/// The environment `tarn validate` resolves to check `{{ env.* }}`
+/// references, as `tarn run` would with the same flags.
+struct EnvSelection<'a> {
+    name: Option<&'a str>,
+    vars: Vec<(String, String)>,
+}
+
+fn validate_command(
+    paths: &[String],
+    format: &str,
+    no_default_excludes: bool,
+    env_name: Option<&str>,
+    vars: &[String],
+) -> i32 {
     let json_format = match format.to_ascii_lowercase().as_str() {
         "human" => false,
         "json" => true,
@@ -3756,25 +3787,58 @@ fn validate_command(paths: &[String], format: &str, no_default_excludes: bool) -
         return 2;
     }
 
+    let env = EnvSelection {
+        name: env_name,
+        vars: match env::parse_cli_vars(vars) {
+            Ok(vars) => vars,
+            Err(e) => {
+                eprintln!("Error: {}", e);
+                return e.exit_code();
+            }
+        },
+    };
     if json_format {
-        validate_files_json(&files)
+        validate_files_json(&files, &env)
     } else {
-        validate_files_human(&files)
+        validate_files_human(&files, &env)
     }
 }
 
 /// Every diagnostic for one file (see `tarn::validation::validate_document`);
-/// a file that cannot be read is one error.
-fn validate_file(path: &Path) -> Vec<tarn::validation::ValidationMessage> {
-    match std::fs::read_to_string(path) {
-        Ok(source) => tarn::validation::validate_document(path, &source),
-        Err(e) => vec![tarn::validation::ValidationMessage {
-            severity: tarn::validation::Severity::Error,
-            code: tarn::validation::ValidationCode::TarnParse,
-            message: format!("Failed to read {}: {}", path.display(), e),
-            location: None,
-        }],
+/// a file that cannot be read is one error. A file that loads is also
+/// checked for `{{ env.* }}` references `env` does not define.
+fn validate_file(path: &Path, env: &EnvSelection) -> Vec<tarn::validation::ValidationMessage> {
+    use tarn::validation::{Severity, ValidationCode, ValidationMessage};
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(e) => {
+            return vec![ValidationMessage {
+                severity: Severity::Error,
+                code: ValidationCode::TarnParse,
+                message: format!("Failed to read {}: {}", path.display(), e),
+                location: None,
+            }]
+        }
+    };
+    let mut messages = tarn::validation::validate_document(path, &source);
+    if messages.iter().any(is_error) {
+        return messages;
     }
+    let Ok(test_file) = parser::parse_str(&source, path) else {
+        return messages;
+    };
+    match resolve_env_for_file(&test_file, path, env.name, &env.vars) {
+        Ok(resolved) => messages.extend(tarn::validation::undefined_env_warnings(
+            path, &source, &resolved,
+        )),
+        Err(e) => messages.push(ValidationMessage {
+            severity: Severity::Warning,
+            code: ValidationCode::UndefinedEnv,
+            message: format!("environment not checked: {e}"),
+            location: None,
+        }),
+    }
+    messages
 }
 
 fn is_error(message: &tarn::validation::ValidationMessage) -> bool {
@@ -3789,10 +3853,10 @@ fn located_message(file: &str, message: &tarn::validation::ValidationMessage) ->
     }
 }
 
-fn validate_files_human(files: &[String]) -> i32 {
+fn validate_files_human(files: &[String], env: &EnvSelection) -> i32 {
     let mut all_valid = true;
     for file_path in files {
-        let messages = validate_file(Path::new(file_path));
+        let messages = validate_file(Path::new(file_path), env);
         let (errors, warnings): (Vec<_>, Vec<_>) = messages.iter().partition(|m| is_error(m));
         if errors.is_empty() {
             println!("  ✓ {}", file_path);
@@ -3802,7 +3866,7 @@ fn validate_files_human(files: &[String]) -> i32 {
         for error in errors {
             println!("  ✗ {}", located_message(file_path, error));
         }
-        // Brittle-pattern warnings never fail validation (NAZ-342).
+        // Warnings (brittle patterns, undefined env) never fail validation.
         for warning in warnings {
             println!("    ⚠ warning: {}", located_message(file_path, warning));
         }
@@ -3825,11 +3889,11 @@ fn message_json(message: &tarn::validation::ValidationMessage) -> serde_json::Va
     serde_json::Value::Object(obj)
 }
 
-fn validate_files_json(files: &[String]) -> i32 {
+fn validate_files_json(files: &[String], env: &EnvSelection) -> i32 {
     let mut all_valid = true;
     let mut file_entries = Vec::with_capacity(files.len());
     for file_path in files {
-        let messages = validate_file(Path::new(file_path));
+        let messages = validate_file(Path::new(file_path), env);
         let (errors, warnings): (Vec<_>, Vec<_>) = messages.iter().partition(|m| is_error(m));
         let valid = errors.is_empty();
         all_valid &= valid;

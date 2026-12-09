@@ -9499,3 +9499,71 @@ fn validate_reports_every_problem_with_its_position() {
         ]
     );
 }
+
+// C2: validate warns about `{{ env.* }}` the environment lacks, and
+// takes --env / --var like run.
+#[test]
+fn validate_warns_about_undefined_env_and_accepts_env_and_var() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("tarn.config.yaml"),
+        "environments:\n  staging:\n    vars:\n      token: s3cret\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("tarn.env.yaml"), "base_url: http://x\n").unwrap();
+    let file = write_test_file(
+        &dir,
+        "env.tarn.yaml",
+        "name: env\nsteps:\n  - name: a\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/{{ env.token }}\"\n",
+    );
+
+    let output = tarn()
+        .args(["validate", &file, "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "a warning does not fail validation"
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let warnings = parsed["files"][0]["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0]["code"], "undefined_env");
+    assert_eq!(
+        (warnings[0]["line"].as_u64(), warnings[0]["column"].as_u64()),
+        (Some(6), Some(32))
+    );
+
+    for flags in [["--env", "staging"], ["--var", "token=t"]] {
+        let output = tarn()
+            .args(["validate", &file])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!stdout.contains("warning"), "{flags:?}: {stdout}");
+    }
+
+    let output = tarn()
+        .args(["validate", &file, "--var", "no-equals"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+}
+
+// C2: a quoted status code is reported with the fix.
+#[test]
+fn validate_rejects_a_quoted_status_code() {
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "status.tarn.yaml",
+        "name: s\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n    assert:\n      status: \"200\"\n",
+    );
+    let output = tarn().args(["validate", &file]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(":6:7: step 'a' assert.status: status \"200\" is a string, which never equals a status code; write the number: 200"), "{stdout}");
+}

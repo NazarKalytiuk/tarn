@@ -29,7 +29,7 @@ steps:
     assert:
       status: 201
       body:
-        "$.id": { is_uuid: true }
+        "$.id": { matches: "^usr_[0-9a-f]{32}$" }
         "$.createdAt": { is_date: true }
         "$.tags": { length: 2 }
 

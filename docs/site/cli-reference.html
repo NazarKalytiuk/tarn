@@ -117,6 +117,8 @@
                 <tbody>
                   <tr><td><code>[PATH...]</code></td><td>Files, directories or glob patterns to validate</td></tr>
                   <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>human (default) or json</td></tr>
+                  <tr><td><code>--env &lt;NAME&gt;</code></td><td>Environment to check <code>{{ env.* }}</code> references against, as for <code>run</code></td></tr>
+                  <tr><td><code>--var &lt;KEY=VALUE&gt;</code></td><td>Variables to check <code>{{ env.* }}</code> references against (repeatable)</td></tr>
                 </tbody>
               </table>
             </div>
@@ -130,8 +132,10 @@
               <pre><span class="prompt">$</span> tarn validate
 <span class="prompt">$</span> tarn validate tests/
 <span class="prompt">$</span> tarn validate <span class="flag">--format</span> <span class="value">json</span>
-<span class="prompt">$</span> tarn validate tests/users.tarn.yaml</pre>
+<span class="prompt">$</span> tarn validate tests/users.tarn.yaml
+<span class="prompt">$</span> tarn validate <span class="flag">--env</span> <span class="value">staging</span></pre>
             </div>
+            <p>Every problem of a file is reported in one run, each as <code class="ic">file:line:column: message</code>: unknown fields (with a suggestion, e.g. <code class="ic">equals</code> &rarr; <code class="ic">eq</code>), wrong value types, bad durations and status codes, misspelled built-ins, a <code class="ic">{{ capture.x }}</code> no earlier step sets, and invalid JSONPath or regex. A <code class="ic">{{ env.x }}</code> the resolved environment does not define is a warning (exit code stays 0), since validation often runs without the secrets a run gets; pass the same <code class="ic">--env</code> / <code class="ic">--var</code> as <code class="ic">run</code> to check it fully.</p>
 
             <h2 id="tarn-fmt">tarn fmt</h2>
             <p><strong>Purpose:</strong> Format test files into canonical YAML. Files that contain comments are skipped with a note on stderr, because the formatter cannot keep comments yet (the <code>yaml-language-server</code> schema directive is kept).</p>

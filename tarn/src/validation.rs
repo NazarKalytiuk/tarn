@@ -61,6 +61,10 @@ pub enum ValidationCode {
     /// unique-looking identifiers, etc.). Emitted as a warning so
     /// `tarn validate` still succeeds but editors can surface a squiggle.
     BrittlePattern,
+    /// A `{{ env.NAME }}` reference the resolved environment does not
+    /// define, or an environment that could not be resolved. A warning:
+    /// `tarn validate` often runs without the secrets a run gets.
+    UndefinedEnv,
 }
 
 impl ValidationCode {
@@ -71,6 +75,7 @@ impl ValidationCode {
             ValidationCode::TarnParse => "tarn_parse",
             ValidationCode::TarnValidation => "tarn_validation",
             ValidationCode::BrittlePattern => "brittle_pattern",
+            ValidationCode::UndefinedEnv => "undefined_env",
         }
     }
 }
@@ -112,7 +117,7 @@ pub fn validate_document(path: &Path, source: &str) -> Vec<ValidationMessage> {
         ),
     };
     messages.extend(
-        parser::builtin_call_problems(source, path)
+        parser::static_problems(source, path)
             .into_iter()
             .map(|problem| problem_to_message(path, problem)),
     );
@@ -121,6 +126,24 @@ pub fn validate_document(path: &Path, source: &str) -> Vec<ValidationMessage> {
         messages.extend(lint_brittle_patterns(&test_file));
     }
     messages
+}
+
+/// Warnings for every `{{ env.NAME }}` in the document that `env`, the
+/// environment a run of this file would resolve, does not define: the
+/// run would stop at that step.
+pub fn undefined_env_warnings(
+    path: &Path,
+    source: &str,
+    env: &std::collections::HashMap<String, String>,
+) -> Vec<ValidationMessage> {
+    parser::undefined_env_problems(source, path, |name| env.contains_key(name))
+        .into_iter()
+        .map(|problem| ValidationMessage {
+            severity: Severity::Warning,
+            code: ValidationCode::UndefinedEnv,
+            ..problem_to_message(path, problem)
+        })
+        .collect()
 }
 
 fn problem_to_message(path: &Path, problem: parser::Problem) -> ValidationMessage {
@@ -681,6 +704,53 @@ steps:
             msgs[0].message.contains("Found tab at line 3"),
             "{}",
             msgs[0].message
+        );
+    }
+
+    #[test]
+    fn env_references_the_environment_lacks_are_warned_at_the_reference() {
+        let source = "\
+name: \"{{ env.not_interpolated }}\"
+env:
+  base_url: \"{{ env.also_literal }}\"
+defaults:
+  headers:
+    Authorization: \"Bearer {{ env.token }}\"
+steps:
+  - name: a
+    request:
+      method: GET
+      url: \"{{ env.base_url }}/{{ env.missing }}\"
+    script: \"-- {{ env.in_script }}\"
+";
+        let env =
+            std::collections::HashMap::from([("base_url".to_string(), "http://x".to_string())]);
+        let warnings = undefined_env_warnings(Path::new(TEST_PATH), source, &env);
+        let found: Vec<_> = warnings
+            .iter()
+            .map(|w| {
+                let loc = w.location.as_ref().unwrap();
+                (w.severity, w.code, loc.line, loc.column, w.message.as_str())
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (
+                    Severity::Warning,
+                    ValidationCode::UndefinedEnv,
+                    6,
+                    28,
+                    "`{{ env.token }}` is not defined by the inline `env:`, the env files, the selected `--env` or `--var`"
+                ),
+                (
+                    Severity::Warning,
+                    ValidationCode::UndefinedEnv,
+                    11,
+                    32,
+                    "`{{ env.missing }}` is not defined by the inline `env:`, the env files, the selected `--env` or `--var`"
+                ),
+            ]
         );
     }
 
