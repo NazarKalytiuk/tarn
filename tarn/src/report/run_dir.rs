@@ -119,11 +119,7 @@ fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<Strin
             format!("no run archives at {}", runs_dir.display()),
         ));
     }
-    let mut names: Vec<String> = run_ids(workspace_root)?
-        .into_iter()
-        .filter(|id| is_finished(&runs_dir.join(id)))
-        .collect();
-    names.reverse();
+    let names = finished_run_ids(workspace_root)?;
     let available = names.len();
     names.into_iter().nth(offset).ok_or_else(|| {
         io::Error::new(
@@ -137,6 +133,18 @@ fn nth_run_id_from_end(workspace_root: &Path, offset: usize) -> io::Result<Strin
             ),
         )
     })
+}
+
+/// The id of every finished run under `.tarn/runs/`, newest first.
+/// Empty when there is no archive yet.
+pub fn finished_run_ids(workspace_root: &Path) -> io::Result<Vec<String>> {
+    let runs_dir = workspace_root.join(".tarn").join("runs");
+    let mut ids: Vec<String> = run_ids(workspace_root)?
+        .into_iter()
+        .filter(|id| is_finished(&runs_dir.join(id)))
+        .collect();
+    ids.reverse();
+    Ok(ids)
 }
 
 /// Every run id under `.tarn/runs/`, oldest first (the timestamp

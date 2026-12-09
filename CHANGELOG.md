@@ -72,6 +72,7 @@
 
 ### Added
 
+- `tarn runs` lists the project's archived runs, newest first, from anywhere in the project: id, start, status and counts; `--format json` gives each run's `summary.json` plus the absolute path of its `report.json`; `--limit N`.
 - Interrupting a run (SIGINT / SIGTERM, Ctrl-C) stops it gracefully instead of killing it: the step in flight finishes, steps not yet started are reported `skipped_due_to_interrupt` (`error_code: interrupted`), teardowns of started tests and files still run, the report is written, and the exit code is `130`. A second interrupt stops at once. Library callers pass an `Interrupt` in `RunOptions`.
 - `tarn run --ndjson`: the `done` event names the run's `run_id` and `report`, the absolute path of its archived `.tarn/runs/<run_id>/report.json`, so a consumer reads that run's report wherever the project root is.
 - MCP `tarn_lint`: the `tarn lint` rules (TL001–TL008) for agents, with the same finding shape as `tarn lint --format json`, a `severity` threshold, and the files that could not be parsed.

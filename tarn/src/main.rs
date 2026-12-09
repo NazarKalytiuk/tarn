@@ -317,6 +317,24 @@ enum Commands {
         no_color: bool,
     },
 
+    /// List the project's archived runs, newest first
+    ///
+    /// One line per finished run under `.tarn/runs/`: its id, when it
+    /// started, its status and counts. `--format json` emits
+    /// `{"schema_version": 1, "runs": [...]}`, each run its
+    /// `summary.json` plus `report`, the absolute path of its
+    /// `report.json`. Exit codes: 0, or 2 on an unknown format or an
+    /// unreadable archive.
+    Runs {
+        /// Show at most this many runs
+        #[arg(long)]
+        limit: Option<usize>,
+
+        /// Output format: `human` (default) or `json`
+        #[arg(long, default_value = "human")]
+        format: String,
+    },
+
     /// Compare two runs' summary + failure sets
     ///
     /// Loads `summary.json` + `failures.json` for both `run_a` and
@@ -531,6 +549,7 @@ fn main() {
             format,
             no_color,
         } => report_command(run.as_deref(), &format, no_color),
+        Commands::Runs { limit, format } => runs_command(limit, &format),
         Commands::Diff {
             run_a,
             run_b,
@@ -2069,6 +2088,105 @@ fn failures_command(
     } else {
         1
     }
+}
+
+/// `tarn runs`: the project's finished runs, newest first.
+fn runs_command(limit: Option<usize>, format: &str) -> i32 {
+    let json = match format.to_ascii_lowercase().as_str() {
+        "human" => false,
+        "json" => true,
+        other => {
+            eprintln!("Error: unknown runs format '{other}'. Use 'human' or 'json'.");
+            return 2;
+        }
+    };
+    let cwd = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("Error: failed to resolve current directory: {}", e);
+            return 2;
+        }
+    };
+    let workspace_root = config::find_project_root(&cwd).unwrap_or_else(|| cwd.clone());
+    let ids = match tarn::report::run_dir::finished_run_ids(&workspace_root) {
+        Ok(ids) => ids,
+        Err(e) => {
+            eprintln!(
+                "Error: cannot list {}/.tarn/runs: {}",
+                workspace_root.display(),
+                e
+            );
+            return 2;
+        }
+    };
+    let mut runs: Vec<(tarn::report::summary::SummaryDoc, PathBuf)> = Vec::new();
+    for id in ids.iter().take(limit.unwrap_or(usize::MAX)) {
+        let dir = tarn::report::run_dir::run_directory(&workspace_root, id);
+        let summary_path = dir.join("summary.json");
+        let summary = std::fs::read_to_string(&summary_path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| {
+                serde_json::from_str::<tarn::report::summary::SummaryDoc>(&text)
+                    .map_err(|e| e.to_string())
+            });
+        match summary {
+            Ok(summary) => runs.push((summary, dir.join("report.json"))),
+            Err(e) => eprintln!(
+                "Warning: skipping run {id}: cannot read {}: {e}",
+                summary_path.display()
+            ),
+        }
+    }
+
+    if json {
+        let runs: Vec<serde_json::Value> = runs
+            .iter()
+            .map(|(summary, report)| {
+                let mut run = serde_json::to_value(summary).expect("SummaryDoc serializes");
+                if let serde_json::Value::Object(fields) = &mut run {
+                    fields.remove("schema_version");
+                    fields.insert(
+                        "report".into(),
+                        serde_json::json!(report.display().to_string()),
+                    );
+                }
+                run
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({ "schema_version": 1, "runs": runs }))
+                .expect("runs serialize")
+        );
+        return 0;
+    }
+    if runs.is_empty() {
+        println!(
+            "No runs archived under {}/.tarn/runs.",
+            workspace_root.display()
+        );
+        return 0;
+    }
+    for (summary, _) in &runs {
+        let status = if summary.exit_code == 0 {
+            "PASSED"
+        } else {
+            "FAILED"
+        };
+        println!(
+            "{}  {}  {}  exit {}  {} files, {} tests, {} steps ({} failed)  {}ms",
+            summary.run_id.as_deref().unwrap_or("-"),
+            summary.started_at,
+            status,
+            summary.exit_code,
+            summary.totals.files,
+            summary.totals.tests,
+            summary.totals.steps,
+            summary.failed.steps,
+            summary.duration_ms
+        );
+    }
+    0
 }
 
 /// `tarn report [--run <id>] [--format concise|json]` (NAZ-404).
