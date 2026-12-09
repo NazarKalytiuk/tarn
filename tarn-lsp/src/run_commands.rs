@@ -23,6 +23,13 @@
 //!      without needing to compile the `tarn` binary into the test
 //!      harness.
 //!
+//! A run takes long — it waits on the network — so the server does not
+//! run it on its message loop: [`prepare`] reads the arguments and takes
+//! a snapshot of the open buffers ([`OpenBuffers`]) there, and the
+//! [`RunJob`] it returns runs on a thread of its own, which sends the
+//! response when the run ends. A file open in the editor runs as its
+//! buffer reads, unsaved edits included.
+//!
 //! Progress streaming uses a pluggable [`NotificationSink`] so integration
 //! tests can capture every `tarn/progress` notification and assert on the
 //! exact sequence. Production wiring passes a sink backed by the real
@@ -35,6 +42,7 @@
 //! (JSON serialise failures, unexpected IO) surface as
 //! [`lsp_server::ErrorCode::InternalError`].
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -48,6 +56,46 @@ use tarn::project::Project;
 use tarn::report::fixture_writer::FixtureWriteConfig;
 use tarn::report::progress::{ProgressReporter, ReportContext};
 use tarn::runner::{self, RunOptions};
+
+use crate::server::DocumentStore;
+
+/// The text of the documents open in the editor, by file path, as they
+/// were when a run was asked for: a run uses a file's buffer over the
+/// file on disk, so what runs is what the user sees. Included files and
+/// env files are read from disk.
+#[derive(Debug, Clone, Default)]
+pub struct OpenBuffers(HashMap<PathBuf, String>);
+
+impl OpenBuffers {
+    /// Copy the open `file://` documents out of `documents`.
+    pub fn snapshot(documents: &DocumentStore) -> Self {
+        Self(
+            documents
+                .iter()
+                .filter_map(|(uri, text)| {
+                    let path = uri.to_file_path().ok()?;
+                    Some((canonical(&path), text.to_owned()))
+                })
+                .collect(),
+        )
+    }
+
+    /// The buffer open for `path`, if any. Paths are compared after
+    /// resolving symlinks and `..`, so a relative path or one through a
+    /// symlinked directory finds the buffer of the same file.
+    pub fn get(&self, path: &Path) -> Option<&str> {
+        self.0.get(&canonical(path)).map(String::as_str)
+    }
+
+    /// Record `text` as the open buffer for `path`.
+    pub fn insert(&mut self, path: &Path, text: String) {
+        self.0.insert(canonical(path), text);
+    }
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
 
 /// Stable LSP command IDs advertised in [`crate::capabilities`] and
 /// dispatched by [`crate::server::dispatch_request`]. Pinned as
@@ -305,41 +353,57 @@ impl ProgressReporter for ProgressSinkReporter<'_> {
 /// Entry point for `tarn.runFile`.
 pub fn execute_run_file(
     args: &RunFileArgs,
+    buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
     let file_path = parse_file_arg(&args.file)?;
-    let run = run_file_internal(&file_path, None, args.env.as_deref(), sink)?;
+    let run = run_file_internal(&file_path, buffers, None, args.env.as_deref(), sink)?;
     finalize(sink, run)
 }
 
 /// Entry point for `tarn.runTest`.
 pub fn execute_run_test(
     args: &RunTestArgs,
+    buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
     let file_path = parse_file_arg(&args.file)?;
     let selector = runner::build_filter_selector(Some(&args.test), None)
         .map_err(|e| invalid_params(format!("tarn.runTest: {e}")))?;
-    let run = run_file_internal(&file_path, Some(vec![selector]), args.env.as_deref(), sink)?;
+    let run = run_file_internal(
+        &file_path,
+        buffers,
+        Some(vec![selector]),
+        args.env.as_deref(),
+        sink,
+    )?;
     finalize(sink, run)
 }
 
 /// Entry point for `tarn.runStep`.
 pub fn execute_run_step(
     args: &RunStepArgs,
+    buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
     let file_path = parse_file_arg(&args.file)?;
     let step_string = step_value_to_string(&args.step)?;
     let selector = runner::build_filter_selector(Some(&args.test), Some(&step_string))
         .map_err(|e| invalid_params(format!("tarn.runStep: {e}")))?;
-    let run = run_file_internal(&file_path, Some(vec![selector]), args.env.as_deref(), sink)?;
+    let run = run_file_internal(
+        &file_path,
+        buffers,
+        Some(vec![selector]),
+        args.env.as_deref(),
+        sink,
+    )?;
     finalize(sink, run)
 }
 
 /// Entry point for `tarn.runLastFailures`.
 pub fn execute_run_last_failures(
     args: &RunLastFailuresArgs,
+    buffers: &OpenBuffers,
     sink: &dyn NotificationSink,
 ) -> Result<RunOutcomeEnvelope, ResponseError> {
     let artifact_path = resolve_last_run_path(args.path.as_deref())
@@ -384,6 +448,7 @@ pub fn execute_run_last_failures(
             .map_err(|e| invalid_params(format!("tarn.runLastFailures: {e}")))?;
         let run = run_file_internal(
             &file_path,
+            buffers,
             Some(vec![selector]),
             env_override.as_deref(),
             sink,
@@ -413,12 +478,17 @@ pub fn execute_run_last_failures(
 /// Shared in-process execution wrapper used by every command.
 fn run_file_internal(
     file_path: &Path,
+    buffers: &OpenBuffers,
     selectors: Option<Vec<tarn::selector::Selector>>,
     env_name: Option<&str>,
     sink: &dyn NotificationSink,
 ) -> Result<RunResult, ResponseError> {
     let start = std::time::Instant::now();
-    let mut test_file: TestFile = parser::parse_file(file_path)
+    let parsed = match buffers.get(file_path) {
+        Some(text) => parser::parse_source(text, file_path),
+        None => parser::parse_file(file_path),
+    };
+    let mut test_file: TestFile = parsed
         .map_err(|e| invalid_params(format!("failed to parse `{}`: {}", file_path.display(), e)))?;
 
     // The same preparation as `tarn run`: the project is found by
@@ -618,57 +688,79 @@ fn internal_error(msg: impl Into<String>) -> ResponseError {
     }
 }
 
-/// Dispatch a `workspace/executeCommand` request to the matching
-/// run-from-gutter handler. Returns `Ok(None)` when the command ID does
-/// not belong to this module so the caller can route elsewhere.
-pub fn dispatch(
+/// A run command ready to run off the server's message loop: its
+/// arguments, read, and the open buffers as they were when it was asked
+/// for. See [`prepare`].
+#[derive(Debug)]
+pub struct RunJob {
+    command: RunCommand,
+    buffers: OpenBuffers,
+}
+
+#[derive(Debug)]
+enum RunCommand {
+    File(RunFileArgs),
+    Test(RunTestArgs),
+    Step(RunStepArgs),
+    LastFailures(RunLastFailuresArgs),
+}
+
+/// Read a `workspace/executeCommand` request for one of the run
+/// commands into a [`RunJob`], taking the open buffers from `documents`.
+/// `None` when `command` is not a run command, so the caller can route
+/// it elsewhere; `InvalidParams` when its arguments do not fit.
+pub fn prepare(
     command: &str,
     arguments: &[Value],
-    sink: &dyn NotificationSink,
-) -> Option<Result<Value, ResponseError>> {
-    let arg0 = match arguments.first() {
-        Some(v) => v.clone(),
-        None => {
-            return Some(Err(invalid_params(format!(
-                "{command} requires one argument object"
-            ))))
-        }
+    documents: &DocumentStore,
+) -> Option<Result<RunJob, ResponseError>> {
+    if ![
+        RUN_FILE_COMMAND,
+        RUN_TEST_COMMAND,
+        RUN_STEP_COMMAND,
+        RUN_LAST_FAILURES_COMMAND,
+    ]
+    .contains(&command)
+    {
+        return None;
+    }
+    let Some(arg0) = arguments.first() else {
+        return Some(Err(invalid_params(format!(
+            "{command} requires one argument object"
+        ))));
     };
-    let envelope_to_value = |env: RunOutcomeEnvelope| -> Result<Value, ResponseError> {
-        serde_json::to_value(env).map_err(|e| internal_error(format!("serialize envelope: {e}")))
+    fn read<T: serde::de::DeserializeOwned>(
+        command: &str,
+        arg0: &Value,
+    ) -> Result<T, ResponseError> {
+        serde_json::from_value(arg0.clone()).map_err(|e| invalid_params(format!("{command}: {e}")))
+    }
+    let parsed = match command {
+        RUN_FILE_COMMAND => read(command, arg0).map(RunCommand::File),
+        RUN_TEST_COMMAND => read(command, arg0).map(RunCommand::Test),
+        RUN_STEP_COMMAND => read(command, arg0).map(RunCommand::Step),
+        _ => read(command, arg0).map(RunCommand::LastFailures),
     };
-    let result = match command {
-        RUN_FILE_COMMAND => {
-            let args: RunFileArgs = match serde_json::from_value(arg0) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(invalid_params(format!("{command}: {e}")))),
-            };
-            execute_run_file(&args, sink).and_then(envelope_to_value)
-        }
-        RUN_TEST_COMMAND => {
-            let args: RunTestArgs = match serde_json::from_value(arg0) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(invalid_params(format!("{command}: {e}")))),
-            };
-            execute_run_test(&args, sink).and_then(envelope_to_value)
-        }
-        RUN_STEP_COMMAND => {
-            let args: RunStepArgs = match serde_json::from_value(arg0) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(invalid_params(format!("{command}: {e}")))),
-            };
-            execute_run_step(&args, sink).and_then(envelope_to_value)
-        }
-        RUN_LAST_FAILURES_COMMAND => {
-            let args: RunLastFailuresArgs = match serde_json::from_value(arg0) {
-                Ok(v) => v,
-                Err(e) => return Some(Err(invalid_params(format!("{command}: {e}")))),
-            };
-            execute_run_last_failures(&args, sink).and_then(envelope_to_value)
-        }
-        _ => return None,
-    };
-    Some(result)
+    Some(parsed.map(|command| RunJob {
+        command,
+        buffers: OpenBuffers::snapshot(documents),
+    }))
+}
+
+impl RunJob {
+    /// Run it, streaming `tarn/progress` notifications to `sink`, and
+    /// return the `{ schema_version, data }` envelope the client gets.
+    pub fn execute(self, sink: &dyn NotificationSink) -> Result<Value, ResponseError> {
+        let buffers = &self.buffers;
+        let envelope = match &self.command {
+            RunCommand::File(args) => execute_run_file(args, buffers, sink),
+            RunCommand::Test(args) => execute_run_test(args, buffers, sink),
+            RunCommand::Step(args) => execute_run_step(args, buffers, sink),
+            RunCommand::LastFailures(args) => execute_run_last_failures(args, buffers, sink),
+        }?;
+        serde_json::to_value(envelope)
+            .map_err(|e| internal_error(format!("serialize envelope: {e}")))
+    }
 }
 
 #[cfg(test)]
@@ -744,19 +836,65 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_returns_none_for_unknown_command() {
-        let sink = CapturingSink::new();
-        let res = dispatch("tarn.unknown", &[json!({})], &sink);
+    fn prepare_returns_none_for_unknown_command() {
+        let res = prepare("tarn.unknown", &[json!({})], &DocumentStore::new());
         assert!(res.is_none());
     }
 
     #[test]
-    fn dispatch_requires_argument_object() {
-        let sink = CapturingSink::new();
-        let res = dispatch(RUN_FILE_COMMAND, &[], &sink).expect("should dispatch");
+    fn prepare_requires_argument_object() {
+        let res = prepare(RUN_FILE_COMMAND, &[], &DocumentStore::new()).expect("a run command");
         let err = res.expect_err("missing args should error");
         assert_eq!(err.code, ErrorCode::InvalidParams as i32);
-        assert!(err.message.contains("requires one argument object"));
+        assert_eq!(err.message, "tarn.runFile requires one argument object");
+    }
+
+    #[test]
+    fn prepare_rejects_arguments_that_do_not_fit() {
+        let err = prepare(
+            RUN_TEST_COMMAND,
+            &[json!({ "file": "a.tarn.yaml" })],
+            &DocumentStore::new(),
+        )
+        .expect("a run command")
+        .expect_err("`test` is missing");
+        assert_eq!(err.code, ErrorCode::InvalidParams as i32);
+        assert!(
+            err.message
+                .starts_with("tarn.runTest: missing field `test`"),
+            "{}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn prepare_snapshots_the_open_file_buffers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tarn.yaml");
+        std::fs::write(&path, "on disk").unwrap();
+        let mut documents = DocumentStore::new();
+        documents.open(
+            lsp_types::Url::from_file_path(&path).unwrap(),
+            "in the buffer".into(),
+        );
+        documents.open(
+            lsp_types::Url::parse("untitled:Untitled-1").unwrap(),
+            "scratch".into(),
+        );
+        let job = prepare(RUN_FILE_COMMAND, &[json!({ "file": path })], &documents)
+            .unwrap()
+            .unwrap();
+        // Edits after the request do not change the run.
+        documents.change(
+            lsp_types::Url::from_file_path(&path).unwrap(),
+            "later".into(),
+        );
+        assert_eq!(job.buffers.get(&path), Some("in the buffer"));
+        assert_eq!(job.buffers.0.len(), 1, "only file:// documents");
+        // The same file through `..` finds the buffer.
+        let indirect = dir.path().join("sub").join("..").join("a.tarn.yaml");
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        assert_eq!(job.buffers.get(&indirect), Some("in the buffer"));
     }
 
     #[test]

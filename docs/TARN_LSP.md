@@ -248,7 +248,7 @@ The `selector` string is the exact argument to pass to `tarn run --select`. It i
 
 `codeLens/resolve` is **not** implemented — every lens is fully populated in the initial response. Clients that send a resolve request will get a JSON-RPC `MethodNotFound` error; well-behaved clients will never send one because the server advertises `resolveProvider: false` in its capabilities.
 
-**The server does not execute `tarn.runTest` / `tarn.runStep`.** These commands are handled by the client, which is expected to shell out to `tarn run --select <selector>` on its own side. Streaming NDJSON progress back through LSP notifications is deliberately deferred — a Phase L3 follow-up can revisit it if we decide the server should own execution as well.
+**Running.** A client can run the selector itself (`tarn run --select <selector>`), or send the lens command back to the server: `tarn.runFile`, `tarn.runTest`, `tarn.runStep` and `tarn.runLastFailures` run in-process, with the project's `tarn.config.yaml` applied, and stream a `tarn/progress` notification per step (see `docs/commands.json`). A run waits on the network, so it runs off the server's message loop: hover, completion and diagnostics keep working meanwhile, and the response comes when the run ends. A file open in the editor runs as its buffer reads, unsaved edits included; included files and env files are read from disk. A client that runs these commands itself names them in `clientCommands` (see [Client configuration](#client-configuration)).
 
 ### 9. Formatting (`textDocument/formatting`) — new in L3.1
 

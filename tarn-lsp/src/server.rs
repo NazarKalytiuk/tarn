@@ -321,8 +321,21 @@ fn main_loop(
                 // found" response until later tickets add more handlers.
                 let sink: Arc<dyn NotificationSink + Send + Sync> =
                     Arc::new(ConnectionSink::new(connection.sender.clone()));
-                let resp = dispatch_request(req, &mut state, sink);
-                connection.sender.send(Message::Response(resp))?;
+                match dispatch_request(req, &mut state, sink) {
+                    Dispatched::Now(resp) => connection.sender.send(Message::Response(resp))?,
+                    Dispatched::Background(work) => {
+                        // A run waits on the network; the loop goes on
+                        // serving the editor meanwhile, and the worker
+                        // answers when the run ends.
+                        let sender = connection.sender.clone();
+                        std::thread::spawn(move || {
+                            let resp = work();
+                            if sender.send(Message::Response(resp)).is_err() {
+                                eprintln!("tarn-lsp: a run finished after the client disconnected");
+                            }
+                        });
+                    }
+                }
             }
             Message::Response(_) => {
                 // We never send server-to-client requests today.
@@ -377,11 +390,75 @@ fn is_timeout(err: &crossbeam_channel::RecvTimeoutError) -> bool {
 /// which completes Phase L2. L3.1 adds `textDocument/formatting` via
 /// [`formatting::text_document_formatting`], the first Phase L3 editing
 /// feature.
+/// How [`dispatch_request`] answers a request.
+enum Dispatched {
+    /// The response, ready to send.
+    Now(Response),
+    /// Work too long for the message loop: run it on a thread of its
+    /// own and send the response it returns.
+    Background(Box<dyn FnOnce() -> Response + Send>),
+}
+
 fn dispatch_request(
     req: Request,
     state: &mut ServerState,
     sink: Arc<dyn NotificationSink + Send + Sync>,
+) -> Dispatched {
+    if req.method == ExecuteCommand::METHOD {
+        return dispatch_execute_command_request(req, state, sink);
+    }
+    Dispatched::Now(dispatch_request_now(req, state))
+}
+
+/// `workspace/executeCommand`: a run command runs in the background (see
+/// [`run_commands::prepare`]); every other command is answered now.
+fn dispatch_execute_command_request(
+    req: Request,
+    state: &mut ServerState,
+    sink: Arc<dyn NotificationSink + Send + Sync>,
+) -> Dispatched {
+    let id = req.id.clone();
+    let (req_id, params) = match req.extract::<ExecuteCommandParams>(ExecuteCommand::METHOD) {
+        Ok(extracted) => extracted,
+        Err(ExtractError::MethodMismatch(r)) => return Dispatched::Now(method_not_found(r)),
+        Err(ExtractError::JsonError { method, error }) => {
+            return Dispatched::Now(invalid_params(id, method, error))
+        }
+    };
+    match run_commands::prepare(&params.command, &params.arguments, &state.documents) {
+        Some(Ok(job)) => Dispatched::Background(Box::new(move || {
+            command_response(req_id, job.execute(sink.as_ref()))
+        })),
+        Some(Err(err)) => Dispatched::Now(command_response(req_id, Err(err))),
+        // NAZ-256 + NAZ-257: debug and diff commands (which need a
+        // NotificationSink and the SessionRegistry) first, then the
+        // central `commands::dispatch` registry for the stateless ones.
+        None => {
+            let outcome = dispatch_execute_command(state, params, sink);
+            Dispatched::Now(command_response(req_id, outcome))
+        }
+    }
+}
+
+fn command_response(
+    id: lsp_server::RequestId,
+    outcome: Result<serde_json::Value, lsp_server::ResponseError>,
 ) -> Response {
+    match outcome {
+        Ok(value) => Response {
+            id,
+            result: Some(value),
+            error: None,
+        },
+        Err(err) => Response {
+            id,
+            result: None,
+            error: Some(err),
+        },
+    }
+}
+
+fn dispatch_request_now(req: Request, state: &mut ServerState) -> Response {
     // Capture the id up-front: `Request::extract` takes `self` by value
     // so we can't read `req.id` after a failed extract.
     let id = req.id.clone();
@@ -511,64 +588,25 @@ fn dispatch_request(
                 Err(ExtractError::JsonError { method, error }) => invalid_params(id, method, error),
             }
         }
-        ExecuteCommand::METHOD => match req.extract::<ExecuteCommandParams>(ExecuteCommand::METHOD)
-        {
-            Ok((req_id, params)) => {
-                // NAZ-256 + NAZ-257: route `workspace/executeCommand`
-                // through a single dispatcher that checks NAZ-256's
-                // stateful handlers (run/debug/diff, which need a
-                // NotificationSink and SessionRegistry) first, then
-                // falls back to the central `commands::dispatch`
-                // registry for stateless commands (explainFailure,
-                // getFixture, clearFixtures, evaluateJsonpath).
-                let outcome = dispatch_execute_command(state, params, sink.as_ref(), sink.clone());
-                match outcome {
-                    Ok(value) => Response {
-                        id: req_id,
-                        result: Some(value),
-                        error: None,
-                    },
-                    Err(err) => Response {
-                        id: req_id,
-                        result: None,
-                        error: Some(err),
-                    },
-                }
-            }
-            Err(ExtractError::MethodMismatch(r)) => method_not_found(r),
-            Err(ExtractError::JsonError { method, error }) => invalid_params(id, method, error),
-        },
         _ => method_not_found(req),
     }
 }
 
-/// Route a `workspace/executeCommand` request through each command
-/// module in turn. The first module that recognises the command wins;
-/// if no module claims it the caller surfaces a `MethodNotFound` error.
-///
-/// Each branch returns the raw JSON value the client receives (already
-/// unwrapped from any `Option`) so the caller only has to map it into
-/// a `Response`. The `sink` arguments are split because
-/// `run_commands::dispatch` takes a shared reference while
-/// `debug_session::dispatch` needs an owning `Arc` — a session worker
-/// keeps the sink alive across threads.
+/// Route a `workspace/executeCommand` request other than a run command
+/// through each command module in turn. The first module that
+/// recognises the command wins; if none claims it the caller surfaces
+/// an error. A debug-session worker keeps `sink` alive across threads.
 fn dispatch_execute_command(
     state: &mut ServerState,
     params: lsp_types::ExecuteCommandParams,
-    sink_ref: &(dyn NotificationSink + Send + Sync),
-    sink_arc: Arc<dyn NotificationSink + Send + Sync>,
+    sink: Arc<dyn NotificationSink + Send + Sync>,
 ) -> Result<serde_json::Value, lsp_server::ResponseError> {
-    // run-from-gutter commands (NAZ-256 Req A)
-    if let Some(res) = run_commands::dispatch(&params.command, &params.arguments, sink_ref) {
-        return res;
-    }
-
     // debug-session commands (NAZ-256 Req B)
     if let Some(res) = debug_session::dispatch(
         &params.command,
         &params.arguments,
         &state.debug_sessions,
-        sink_arc,
+        sink,
     ) {
         return res;
     }

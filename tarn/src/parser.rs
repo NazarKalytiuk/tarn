@@ -183,13 +183,21 @@ const CAPTURE_EXT_FIELDS: &[(&str, &str)] = &[
 /// silently letting every response pass the gate.
 const CAPTURE_WHEN_FIELDS: &[(&str, &str)] = &[("status", "status")];
 
-/// Load a .tarn.yaml file to run or validate it: [`parse_str`] plus
-/// [`check_builtin_calls`].
+/// Load a .tarn.yaml file to run or validate it: [`parse_source`] on
+/// the file's text.
 pub fn parse_file(path: &Path) -> Result<TestFile, TarnError> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| TarnError::Parse(format!("Failed to read {}: {}", path.display(), e)))?;
-    let test_file = parse_str(&content, path)?;
-    check_builtin_calls(&content, path)?;
+    parse_source(&content, path)
+}
+
+/// Load `content`, the text of the test file at `path` (an editor's
+/// unsaved buffer, say), to run it: [`parse_str`] plus
+/// [`check_builtin_calls`]. Includes are read from disk, relative to
+/// `path`.
+pub fn parse_source(content: &str, path: &Path) -> Result<TestFile, TarnError> {
+    let test_file = parse_str(content, path)?;
+    check_builtin_calls(content, path)?;
     Ok(test_file)
 }
 
