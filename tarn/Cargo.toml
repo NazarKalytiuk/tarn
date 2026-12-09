@@ -35,7 +35,7 @@ chrono = { version = "0.4", features = ["serde"] }
 thiserror = "2"
 indexmap = { version = "2", features = ["serde"] }
 serde_urlencoded = "0.7"
-notify = { version = "7", default-features = false, features = ["macos_fsevent"] }
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 rayon = "1"
 mlua = { version = "0.10", features = ["lua54", "vendored", "serialize"] }
 flate2 = "1"
