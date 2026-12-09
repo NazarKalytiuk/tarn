@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// Project-level request defaults from tarn.config.yaml.
 #[derive(Debug, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields)]
 pub struct ProjectDefaults {
     #[serde(default)]
     pub headers: HashMap<String, String>,
@@ -23,6 +24,7 @@ pub struct ProjectDefaults {
 
 /// Named project environment profile.
 #[derive(Debug, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields)]
 pub struct NamedEnvironmentConfig {
     pub env_file: Option<String>,
     #[serde(default)]
@@ -31,6 +33,7 @@ pub struct NamedEnvironmentConfig {
 
 /// Project-level configuration from tarn.config.yaml.
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct TarnConfig {
     /// Directory to scan for .tarn.yaml test files
     #[serde(default = "default_test_dir")]
@@ -130,6 +133,7 @@ pub struct TarnConfig {
 
 /// Faker configuration from `tarn.config.yaml`.
 #[derive(Debug, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields)]
 pub struct FakerConfig {
     /// Optional 64-bit seed that makes randomness-backed built-ins
     /// deterministic. `TARN_FAKER_SEED` overrides this value.
@@ -337,6 +341,35 @@ mod tests {
         assert_eq!(config.request_defaults().timeout, Some(3000));
         assert_eq!(config.proxy, None); // default
         assert!(!config.insecure); // default
+    }
+
+    #[test]
+    fn misspelled_config_fields_are_rejected_at_any_level() {
+        for (yaml, unknown) in [
+            ("test_dirr: tests\n", "test_dirr"),
+            ("defaults:\n  timeuot: 5\n", "timeuot"),
+            ("environments:\n  staging:\n    var: { a: b }\n", "var"),
+            ("faker:\n  sed: 1\n", "sed"),
+        ] {
+            let dir = TempDir::new().unwrap();
+            std::fs::write(dir.path().join("tarn.config.yaml"), yaml).unwrap();
+            let err = load_config(dir.path()).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("unknown field `{unknown}`")),
+                "{yaml}: {err}"
+            );
+            assert!(err.contains("expected"), "lists the valid fields: {err}");
+        }
+        // Kebab-case spellings stay accepted.
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("tarn.config.yaml"),
+            "allow-exec: true\nno-proxy: localhost\ndefaults:\n  follow-redirects: false\n",
+        )
+        .unwrap();
+        let config = load_config(dir.path()).unwrap();
+        assert!(config.allow_exec);
+        assert_eq!(config.defaults.unwrap().follow_redirects, Some(false));
     }
 
     #[test]
