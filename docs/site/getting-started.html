@@ -45,34 +45,40 @@
         <div class="page__layout">
           <article class="page__content">
             <h2>Install</h2>
+            <p>Every channel ships <code class="ic">tarn</code> with <code class="ic">tarn-mcp</code> and <code class="ic">tarn-lsp</code>, except crates.io, where each is its own crate.</p>
             <div class="code-block">
               <div class="code-block__header">
                 <span class="code-block__dot code-block__dot--red"></span>
                 <span class="code-block__dot code-block__dot--yellow"></span>
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
-              <pre><span class="prompt">$</span> curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
-
-<span class="comment"># or from source</span>
-<span class="prompt">$</span> cargo install --git https://github.com/NazarKalytiuk/tarn.git --bin tarn</pre>
-            </div>
-
-            <div class="code-block">
-              <div class="code-block__header">
-                <span class="code-block__dot code-block__dot--red"></span>
-                <span class="code-block__dot code-block__dot--yellow"></span>
-                <span class="code-block__dot code-block__dot--green"></span>
-              </div>
-              <pre><span class="comment"># macOS / Linux</span>
+              <pre><span class="comment"># macOS / Linux: install script (to /usr/local/bin, or $TARN_INSTALL_DIR)</span>
 <span class="prompt">$</span> curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
 
-<span class="comment"># From source with cargo</span>
-<span class="prompt">$</span> cargo install --git https://github.com/NazarKalytiuk/tarn.git --bin tarn
+<span class="comment"># Homebrew (recent Homebrew may ask you to run: brew trust nazarkalytiuk/tarn)</span>
+<span class="prompt">$</span> brew tap nazarkalytiuk/tarn
+<span class="prompt">$</span> brew install nazarkalytiuk/tarn/tarn
 
-<span class="comment"># Also install companion tools</span>
-<span class="prompt">$</span> cargo install tarn-mcp
-<span class="prompt">$</span> cargo install tarn-lsp</pre>
+<span class="comment"># Cargo (from source)</span>
+<span class="prompt">$</span> cargo install tarn
+<span class="prompt">$</span> cargo install tarn-mcp tarn-lsp
+
+<span class="comment"># Docker (working directory /work)</span>
+<span class="prompt">$</span> docker run --rm -v "$PWD:/work" ghcr.io/nazarkalytiuk/tarn run</pre>
             </div>
+            <p><strong>Windows</strong> (PowerShell): the release zip holds <code class="ic">tarn.exe</code>, <code class="ic">tarn-mcp.exe</code> and <code class="ic">tarn-lsp.exe</code>. Open a new terminal afterwards for the <code class="ic">Path</code> change.</p>
+            <div class="code-block">
+              <div class="code-block__header">
+                <span class="code-block__dot code-block__dot--red"></span>
+                <span class="code-block__dot code-block__dot--yellow"></span>
+                <span class="code-block__dot code-block__dot--green"></span>
+              </div>
+              <pre>$dir = "$env:LOCALAPPDATA\Programs\tarn"
+Invoke-WebRequest https://github.com/NazarKalytiuk/tarn/releases/latest/download/tarn-windows-amd64.zip -OutFile "$env:TEMP\tarn.zip"
+Expand-Archive "$env:TEMP\tarn.zip" -DestinationPath $dir -Force
+[Environment]::SetEnvironmentVariable("Path", [Environment]::GetEnvironmentVariable("Path", "User") + ";$dir", "User")</pre>
+            </div>
+            <p>Binaries and <code class="ic">tarn-checksums.txt</code> are on the <a href="https://github.com/NazarKalytiuk/tarn/releases/latest" target="_blank" rel="noopener">releases page</a>.</p>
 
             <h2>Verify installation</h2>
             <div class="code-block">
