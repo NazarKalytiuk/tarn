@@ -864,14 +864,15 @@ pub fn rename_edit(
     )
     .unwrap_or_default();
 
-    // Refresh the workspace index so it contains the freshest copy
-    // of the current buffer before we walk it.
+    // Bring the workspace index up to date — files created, deleted or
+    // changed on disk since the last query, open buffers over their
+    // files — and make sure it holds the text being renamed in.
+    if let Err(err) = state.workspace_index.refresh(state.documents.iter()) {
+        eprintln!("tarn-lsp: workspace scan failed: {err}");
+    }
     state
         .workspace_index
         .insert_from_source(uri.clone(), source.clone());
-    if let Err(err) = state.workspace_index.ensure_scanned() {
-        eprintln!("tarn-lsp: workspace scan failed: {err}");
-    }
 
     // Collect env source files: inline env of the current buffer +
     // every file-backed env layer we can find. Stored in owned form

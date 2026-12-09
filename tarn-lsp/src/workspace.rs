@@ -8,27 +8,23 @@
 //!
 //! ## Design
 //!
-//! `WorkspaceIndex` is a *cache*, not a watcher. The lifecycle is:
+//! `WorkspaceIndex` is a *cache*, not a watcher. Every cross-file query
+//! (references, rename) first calls [`WorkspaceIndex::refresh`] with the
+//! open documents, which brings the cache up to date:
 //!
-//!   1. The first reference query (or any future cross-file feature) calls
-//!      [`WorkspaceIndex::ensure_scanned`], which performs a one-shot
-//!      recursive walk of the workspace root and caches the parsed
-//!      [`tarn::outline::Outline`] plus the raw source text for every
-//!      `.tarn.yaml` it finds.
-//!   2. The walk is bounded at [`WORKSPACE_FILE_LIMIT`] files. If we hit
+//!   1. The workspace root is walked again, so files created or deleted
+//!      since the last query are seen. Listing a tree is cheap; reading
+//!      files is not, so a file is read only when it is new or its size
+//!      or mtime changed (an edit by another tool, a `git checkout`).
+//!   2. A file open in the editor gets the open buffer's text instead —
+//!      unsaved edits are what a rename must see.
+//!   3. The walk is bounded at [`WORKSPACE_FILE_LIMIT`] files. If we hit
 //!      that limit we log a warning to stderr (`eprintln!`) and return the
 //!      partial result. The references handler still works — it just may
 //!      miss tail entries in pathologically large repositories.
-//!   3. The server's `didChange` / `didSave` / `didClose` notification
-//!      handlers call [`WorkspaceIndex::invalidate`] for the affected URL
-//!      so the next reference query will re-read the freshest content from
-//!      that file (either from the document store, if open, or from disk).
 //!
-//! There is intentionally **no** filesystem watcher, no background thread,
-//! and no eviction policy beyond the per-URL invalidation hook. The
-//! references feature is the first cross-file feature in `tarn-lsp`, and a
-//! future ticket can replace this with a smarter cache once we have real
-//! usage data. For NAZ-298 the cache is the simplest thing that works.
+//! There is intentionally **no** filesystem watcher and no background
+//! thread: the cost of staying current is paid by the query that needs it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +33,7 @@ use std::time::SystemTime;
 use lsp_types::Url;
 use tarn::outline::{outline_document, Outline};
 
-/// Maximum number of `.tarn.yaml` files [`WorkspaceIndex::ensure_scanned`]
+/// Maximum number of `.tarn.yaml` files [`WorkspaceIndex::refresh`]
 /// will walk in a single pass.
 ///
 /// This is a safety net so a stray `node_modules` symlink in a giant
@@ -51,10 +47,8 @@ pub const WORKSPACE_FILE_LIMIT: usize = 5000;
 /// One cached file. Pairs the raw source text with the best-effort
 /// outline so callers that need either one don't have to re-parse.
 ///
-/// `mtime` is captured for two reasons: (a) it lets future tickets add a
-/// staleness check without changing the public surface, and (b) it makes
-/// the cache shape consistent with file-system-watcher patterns from other
-/// LSP implementations, which means future swaps stay drop-in.
+/// `mtime` and `len` say whether the file changed on disk since it was
+/// read, so [`WorkspaceIndex::refresh`] re-reads only files that did.
 #[derive(Debug, Clone)]
 pub struct CachedFile {
     /// Raw UTF-8 source text of the file.
@@ -65,7 +59,12 @@ pub struct CachedFile {
     pub outline: Option<Outline>,
     /// Filesystem mtime at the time we read the file. Best-effort —
     /// platforms that fail to report mtime fall back to `UNIX_EPOCH`.
-    pub mtime: SystemTime,
+    /// `None` for text that came from an open buffer.
+    pub mtime: Option<SystemTime>,
+    /// File size in bytes when read from disk, checked with `mtime` to
+    /// tell whether the file changed (mtime alone can be too coarse).
+    /// `None` for text that came from an open buffer.
+    pub len: Option<u64>,
 }
 
 /// Errors the workspace walker can surface to its caller.
@@ -92,25 +91,18 @@ impl std::fmt::Display for WorkspaceError {
 
 impl std::error::Error for WorkspaceError {}
 
-/// Bounded cache of every `.tarn.yaml` file in the workspace.
-///
-/// The struct holds a single `HashMap<Url, CachedFile>` and a one-shot
-/// "have we walked yet?" flag — that flag is what makes
-/// [`WorkspaceIndex::ensure_scanned`] cheap on every request after the
-/// first. Tests construct an empty index, call `ensure_scanned` against a
-/// `tempfile::TempDir`, and then assert against `iter()` / `get()`.
+/// Bounded cache of every `.tarn.yaml` file in the workspace, kept
+/// current by [`WorkspaceIndex::refresh`]. Tests construct an index,
+/// call `refresh` against a `tempfile::TempDir`, and then assert against
+/// `iter()` / `get()`.
 #[derive(Debug, Default)]
 pub struct WorkspaceIndex {
     /// Configured workspace root, if the LSP client provided one. When
-    /// `None`, [`WorkspaceIndex::ensure_scanned`] is a no-op and the
+    /// `None`, [`WorkspaceIndex::refresh`] indexes only open documents and the
     /// references feature degrades gracefully to single-file behaviour.
     root: Option<Url>,
-    /// Per-URL cache populated by the walker.
+    /// Per-URL cache populated by [`WorkspaceIndex::refresh`].
     cache: HashMap<Url, CachedFile>,
-    /// Set to `true` after the first successful walk so subsequent
-    /// invocations of [`WorkspaceIndex::ensure_scanned`] short-circuit.
-    /// Cleared by [`WorkspaceIndex::reset`] (test-only today).
-    scanned: bool,
 }
 
 impl WorkspaceIndex {
@@ -130,12 +122,11 @@ impl WorkspaceIndex {
         }
     }
 
-    /// Replace the workspace root. Resets the cache so the next
-    /// `ensure_scanned` call walks the new tree.
+    /// Replace the workspace root and forget the old tree; the next
+    /// [`WorkspaceIndex::refresh`] walks the new one.
     pub fn set_root(&mut self, root: Option<Url>) {
         self.root = root;
         self.cache.clear();
-        self.scanned = false;
     }
 
     /// Workspace root URL the index was configured with, if any.
@@ -146,23 +137,10 @@ impl WorkspaceIndex {
     /// Drop the cached entry for `uri`.
     ///
     /// Called from the server's `didChange` / `didSave` / `didClose`
-    /// notification handlers so the next reference query re-reads the
-    /// fresh content (from the document store if the buffer is still
-    /// open, otherwise from disk via [`WorkspaceIndex::ensure_scanned`]).
+    /// notification handlers; the next [`WorkspaceIndex::refresh`] takes
+    /// the file's text again, from the open buffer or from disk.
     pub fn invalidate(&mut self, uri: &Url) {
         self.cache.remove(uri);
-        // We deliberately leave `scanned = true` so we don't redo the
-        // entire workspace walk just because one file changed. The next
-        // query that needs the invalidated file will re-read it through
-        // [`WorkspaceIndex::refresh_one`] (driven by the references
-        // handler).
-    }
-
-    /// Force the cache to forget what it has walked. Used by tests.
-    #[cfg(test)]
-    pub fn reset(&mut self) {
-        self.cache.clear();
-        self.scanned = false;
     }
 
     /// Look up a cached file by URL.
@@ -197,76 +175,105 @@ impl WorkspaceIndex {
             CachedFile {
                 source,
                 outline,
-                mtime: SystemTime::now(),
+                mtime: None,
+                len: None,
             },
         );
     }
 
-    /// Walk the workspace root once and populate the cache.
+    /// Bring the cache up to date with the workspace and `open`, the
+    /// documents open in the editor (URL and buffer text): every
+    /// `.tarn.yaml` under the root, walked again so new and deleted files
+    /// are seen, with an open file's buffer text and every other file's
+    /// text on disk (read again only when its size or mtime changed).
+    /// Open `.tarn.yaml` documents outside the root are included too.
     ///
-    /// Cheap to call repeatedly: subsequent invocations short-circuit on
-    /// the `scanned` flag. Returns `Ok(())` when the root was unset (the
-    /// references feature degrades gracefully) or after a successful
-    /// walk; only a missing/unreadable root surfaces as
-    /// [`WorkspaceError::RootUnreadable`].
-    pub fn ensure_scanned(&mut self) -> Result<(), WorkspaceError> {
-        if self.scanned {
-            return Ok(());
-        }
-        let Some(root) = self.root.clone() else {
-            // No workspace root configured (the LSP client is operating
-            // in single-file mode). Mark as scanned so we never retry,
-            // and let the references handler fall back to per-file
-            // behaviour.
-            self.scanned = true;
-            return Ok(());
-        };
-        let Ok(root_path) = root.to_file_path() else {
-            // Non-`file://` root. Mark scanned and degrade gracefully.
-            self.scanned = true;
-            return Ok(());
-        };
-        if !root_path.exists() {
-            return Err(WorkspaceError::RootUnreadable(
-                root_path.clone(),
-                std::io::Error::new(std::io::ErrorKind::NotFound, "workspace root not found"),
-            ));
-        }
-        let mut visited = 0usize;
-        let mut hit_cap = false;
-        walk_dir(&root_path, &mut |path| {
-            if visited >= WORKSPACE_FILE_LIMIT {
-                hit_cap = true;
-                return false;
+    /// Without a root (single-file mode) or with a non-`file://` root,
+    /// only the open documents are indexed. A root that does not exist
+    /// is [`WorkspaceError::RootUnreadable`]; one unreadable file is a
+    /// warning on stderr.
+    pub fn refresh<'a>(
+        &mut self,
+        open: impl IntoIterator<Item = (&'a Url, &'a str)>,
+    ) -> Result<(), WorkspaceError> {
+        let open: HashMap<&Url, &str> = open
+            .into_iter()
+            .filter(|(url, _)| url.to_file_path().is_ok_and(|path| is_tarn_yaml(&path)))
+            .collect();
+        let mut keep: std::collections::HashSet<Url> =
+            open.keys().map(|url| (*url).clone()).collect();
+
+        if let Some(root_path) = self.root.as_ref().and_then(|root| root.to_file_path().ok()) {
+            if !root_path.exists() {
+                return Err(WorkspaceError::RootUnreadable(
+                    root_path.clone(),
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "workspace root not found"),
+                ));
             }
-            if !is_tarn_yaml(path) {
-                return true;
-            }
-            visited += 1;
-            // Per-file failures are warnings, never errors. The walker
-            // continues so one unreadable file does not break references
-            // for the rest of the workspace.
-            match read_and_cache(path) {
-                Ok((url, cached)) => {
-                    self.cache.insert(url, cached);
+            let mut visited = 0usize;
+            let mut hit_cap = false;
+            walk_dir(&root_path, &mut |path| {
+                if visited >= WORKSPACE_FILE_LIMIT {
+                    hit_cap = true;
+                    return false;
                 }
-                Err(err) => {
-                    eprintln!(
-                        "tarn-lsp: failed to read {} for workspace index: {}",
-                        path.display(),
-                        err
-                    );
+                if !is_tarn_yaml(path) {
+                    return true;
                 }
+                visited += 1;
+                let Ok(url) = Url::from_file_path(path) else {
+                    return true;
+                };
+                keep.insert(url.clone());
+                if open.contains_key(&url) {
+                    return true;
+                }
+                let on_disk = std::fs::metadata(path)
+                    .ok()
+                    .map(|m| (m.modified().ok(), m.len()));
+                let unchanged = matches!(
+                    (self.cache.get(&url), on_disk),
+                    (Some(cached), Some((mtime, len)))
+                        if cached.mtime.is_some() && cached.mtime == mtime && cached.len == Some(len)
+                );
+                if unchanged {
+                    return true;
+                }
+                // Per-file failures are warnings, never errors. The walker
+                // continues so one unreadable file does not break references
+                // for the rest of the workspace.
+                match read_and_cache(path) {
+                    Ok((url, cached)) => {
+                        self.cache.insert(url, cached);
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "tarn-lsp: failed to read {} for workspace index: {}",
+                            path.display(),
+                            err
+                        );
+                    }
+                }
+                true
+            });
+            if hit_cap {
+                eprintln!(
+                    "tarn-lsp: workspace walk stopped at {} files; references may be incomplete",
+                    WORKSPACE_FILE_LIMIT
+                );
             }
-            true
-        });
-        if hit_cap {
-            eprintln!(
-                "tarn-lsp: workspace walk stopped at {} files; references may be incomplete",
-                WORKSPACE_FILE_LIMIT
-            );
         }
-        self.scanned = true;
+
+        for (url, text) in open {
+            let current = self
+                .cache
+                .get(url)
+                .is_some_and(|cached| cached.mtime.is_none() && cached.source == text);
+            if !current {
+                self.insert_from_source(url.clone(), text.to_owned());
+            }
+        }
+        self.cache.retain(|url, _| keep.contains(url));
         Ok(())
     }
 }
@@ -274,7 +281,7 @@ impl WorkspaceIndex {
 /// Recursive directory walker.
 ///
 /// Calls `visit` once per *file* (not directory). The closure returns
-/// `false` to abort the walk early — used by [`WorkspaceIndex::ensure_scanned`]
+/// `false` to abort the walk early — used by [`WorkspaceIndex::refresh`]
 /// to stop scanning once it has hit the file cap.
 fn walk_dir(root: &Path, visit: &mut dyn FnMut(&Path) -> bool) {
     // Use std::fs::read_dir directly so the implementation has zero
@@ -325,10 +332,10 @@ fn is_tarn_yaml(path: &Path) -> bool {
 /// Read a file from disk, parse its outline, and pair it with a
 /// freshly-derived `Url`.
 fn read_and_cache(path: &Path) -> std::io::Result<(Url, CachedFile)> {
+    let metadata = std::fs::metadata(path)?;
     let source = std::fs::read_to_string(path)?;
-    let mtime = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let mtime = metadata.modified().ok();
+    let len = Some(metadata.len());
     let outline = outline_document(path, &source);
     let url = Url::from_file_path(path).map_err(|()| {
         std::io::Error::new(
@@ -342,6 +349,7 @@ fn read_and_cache(path: &Path) -> std::io::Result<(Url, CachedFile)> {
             source,
             outline,
             mtime,
+            len,
         },
     ))
 }
@@ -374,14 +382,14 @@ mod tests {
     const FIXTURE_B: &str = "name: b\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/b\"\n";
 
     #[test]
-    fn ensure_scanned_with_no_root_is_a_noop() {
+    fn refresh_with_no_root_is_a_noop() {
         let mut idx = WorkspaceIndex::new();
-        idx.ensure_scanned().expect("ensure_scanned");
+        scan(&mut idx).expect("refresh");
         assert!(idx.is_empty());
     }
 
     #[test]
-    fn ensure_scanned_caches_every_tarn_yaml_in_root() {
+    fn refresh_caches_every_tarn_yaml_in_root() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
         write(dir.path(), "beta.tarn.yaml", FIXTURE_B);
@@ -389,52 +397,131 @@ mod tests {
         write(dir.path(), "ignore.txt", "not a tarn file");
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
-        idx.ensure_scanned().expect("ensure_scanned");
+        scan(&mut idx).expect("refresh");
         assert_eq!(idx.len(), 2);
     }
 
     #[test]
-    fn ensure_scanned_recurses_into_subdirectories() {
+    fn refresh_recurses_into_subdirectories() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "top.tarn.yaml", FIXTURE_A);
         write(dir.path(), "nested/inner.tarn.yaml", FIXTURE_B);
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
-        idx.ensure_scanned().expect("ensure_scanned");
+        scan(&mut idx).expect("refresh");
         assert_eq!(idx.len(), 2);
     }
 
     #[test]
-    fn ensure_scanned_skips_node_modules_and_target() {
+    fn refresh_skips_node_modules_and_target() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "real.tarn.yaml", FIXTURE_A);
         write(dir.path(), "node_modules/lib.tarn.yaml", FIXTURE_B);
         write(dir.path(), "target/release/x.tarn.yaml", FIXTURE_B);
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
-        idx.ensure_scanned().expect("ensure_scanned");
+        scan(&mut idx).expect("refresh");
         assert_eq!(idx.len(), 1);
     }
 
+    /// `refresh` with no open documents.
+    fn scan(idx: &mut WorkspaceIndex) -> Result<(), WorkspaceError> {
+        idx.refresh(std::iter::empty())
+    }
+
     #[test]
-    fn ensure_scanned_short_circuits_on_repeat_calls() {
+    fn refresh_sees_files_created_and_deleted_since_the_last_one() {
         let dir = TempDir::new().unwrap();
         write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
-
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
-        idx.ensure_scanned().unwrap();
+        scan(&mut idx).unwrap();
         assert_eq!(idx.len(), 1);
 
-        // Add a second file *after* the first walk. Without `reset()`
-        // the second `ensure_scanned` should NOT pick it up — that's
-        // the whole point of the short-circuit.
-        write(dir.path(), "beta.tarn.yaml", FIXTURE_B);
-        idx.ensure_scanned().unwrap();
-        assert_eq!(idx.len(), 1);
+        let beta = write(dir.path(), "beta.tarn.yaml", FIXTURE_B);
+        scan(&mut idx).unwrap();
+        assert_eq!(idx.len(), 2, "a file created after the first walk");
 
-        idx.reset();
-        idx.ensure_scanned().unwrap();
-        assert_eq!(idx.len(), 2);
+        fs::remove_file(&beta).unwrap();
+        scan(&mut idx).unwrap();
+        assert_eq!(idx.len(), 1, "a deleted file leaves the index");
+        assert!(idx.get(&Url::from_file_path(&beta).unwrap()).is_none());
+    }
+
+    #[test]
+    fn refresh_rereads_a_file_changed_on_disk() {
+        let dir = TempDir::new().unwrap();
+        let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
+        let url = Url::from_file_path(&alpha).unwrap();
+        let mut idx = WorkspaceIndex::with_root(root_url(&dir));
+        scan(&mut idx).unwrap();
+        assert_eq!(idx.get(&url).unwrap().source, FIXTURE_A);
+
+        // A different length is a change even when the mtime is not
+        // (coarse filesystem clocks).
+        let changed = format!("{FIXTURE_A}# edited elsewhere\n");
+        fs::write(&alpha, &changed).unwrap();
+        scan(&mut idx).unwrap();
+        assert_eq!(idx.get(&url).unwrap().source, changed);
+    }
+
+    #[test]
+    fn refresh_keeps_an_unchanged_file_without_rereading_it() {
+        let dir = TempDir::new().unwrap();
+        let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
+        let url = Url::from_file_path(&alpha).unwrap();
+        let mut idx = WorkspaceIndex::with_root(root_url(&dir));
+        scan(&mut idx).unwrap();
+        // Doctor the cached text: if refresh re-read the unchanged file,
+        // the marker would be gone.
+        idx.cache.get_mut(&url).unwrap().source = "marker".to_owned();
+        scan(&mut idx).unwrap();
+        assert_eq!(idx.get(&url).unwrap().source, "marker");
+    }
+
+    #[test]
+    fn an_open_buffer_wins_over_its_file_until_it_is_closed() {
+        let dir = TempDir::new().unwrap();
+        let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
+        let url = Url::from_file_path(&alpha).unwrap();
+        let mut idx = WorkspaceIndex::with_root(root_url(&dir));
+        let unsaved = "name: unsaved\nsteps: []\n";
+        idx.refresh([(&url, unsaved)]).unwrap();
+        assert_eq!(idx.get(&url).unwrap().source, unsaved);
+        assert!(idx.get(&url).unwrap().outline.is_some());
+
+        // Closed without saving: the file on disk again.
+        scan(&mut idx).unwrap();
+        assert_eq!(idx.get(&url).unwrap().source, FIXTURE_A);
+    }
+
+    #[test]
+    fn open_tarn_documents_outside_the_root_are_indexed_others_are_not() {
+        let root = TempDir::new().unwrap();
+        let elsewhere = TempDir::new().unwrap();
+        let outside = Url::from_file_path(elsewhere.path().join("o.tarn.yaml")).unwrap();
+        let not_tarn = Url::from_file_path(elsewhere.path().join("notes.yaml")).unwrap();
+        let untitled = Url::parse("untitled:Untitled-1").unwrap();
+        let mut idx = WorkspaceIndex::with_root(root_url(&root));
+        idx.refresh([
+            (&outside, FIXTURE_A),
+            (&not_tarn, FIXTURE_B),
+            (&untitled, FIXTURE_B),
+        ])
+        .unwrap();
+        assert_eq!(idx.len(), 1);
+        assert_eq!(idx.get(&outside).unwrap().source, FIXTURE_A);
+
+        scan(&mut idx).unwrap();
+        assert!(idx.is_empty(), "closed, it is not in the workspace");
+    }
+
+    #[test]
+    fn without_a_root_only_open_documents_are_indexed() {
+        let dir = TempDir::new().unwrap();
+        let url = Url::from_file_path(dir.path().join("a.tarn.yaml")).unwrap();
+        let mut idx = WorkspaceIndex::new();
+        idx.refresh([(&url, FIXTURE_A)]).unwrap();
+        assert_eq!(idx.len(), 1);
     }
 
     #[test]
@@ -444,7 +531,7 @@ mod tests {
         write(dir.path(), "beta.tarn.yaml", FIXTURE_B);
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
-        idx.ensure_scanned().unwrap();
+        scan(&mut idx).unwrap();
         assert_eq!(idx.len(), 2);
 
         let alpha_url = Url::from_file_path(&alpha).unwrap();
@@ -459,7 +546,7 @@ mod tests {
         let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
-        idx.ensure_scanned().unwrap();
+        scan(&mut idx).unwrap();
         let alpha_url = Url::from_file_path(&alpha).unwrap();
 
         let new_source = "name: a-overridden\nsteps: []\n".to_owned();
@@ -481,7 +568,7 @@ mod tests {
             .join("does-not-exist");
         let bogus = Url::from_directory_path(&nonexistent).expect("path is absolute");
         let mut idx = WorkspaceIndex::with_root(bogus);
-        let result = idx.ensure_scanned();
+        let result = scan(&mut idx);
         assert!(matches!(result, Err(WorkspaceError::RootUnreadable(_, _))));
     }
 
@@ -492,12 +579,12 @@ mod tests {
         let dir2 = TempDir::new().unwrap();
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir1));
-        idx.ensure_scanned().unwrap();
+        scan(&mut idx).unwrap();
         assert_eq!(idx.len(), 1);
 
         idx.set_root(Some(root_url(&dir2)));
         assert_eq!(idx.len(), 0);
-        idx.ensure_scanned().unwrap();
+        scan(&mut idx).unwrap();
         assert_eq!(idx.len(), 0);
     }
 }

@@ -155,6 +155,51 @@ fn rename_env_key_edits_declaration_and_uses_across_two_files() {
 }
 
 #[test]
+fn rename_sees_files_created_changed_and_deleted_after_the_first_query() {
+    let dir = TempDir::new().unwrap();
+    let alpha_path = write(dir.path(), "alpha.tarn.yaml", ALPHA_FIXTURE);
+
+    let (server_conn, client_conn) = Connection::memory();
+    let server_thread = thread::spawn(move || {
+        tarn_lsp::run_with_connection(server_conn).expect("server loop failed");
+    });
+    handshake_with_root(&client_conn, &dir);
+
+    let alpha_uri = Url::from_file_path(&alpha_path).unwrap();
+    send_did_open(&client_conn, &alpha_uri, ALPHA_FIXTURE);
+    drain_publish_diagnostics_for(&client_conn, &alpha_uri);
+    let at = Position::new(9, 20);
+
+    // The first query walks the workspace: only alpha is there.
+    let edit = request_rename(&client_conn, &alpha_uri, at, "api_url").unwrap();
+    assert_eq!(edit.changes.unwrap().len(), 1);
+
+    // beta appears on disk (a `git checkout`, another editor) — no
+    // notification reaches the server for a file it does not have open.
+    let beta_path = write(dir.path(), "beta.tarn.yaml", BETA_FIXTURE);
+    let beta_uri = Url::from_file_path(&beta_path).unwrap();
+    let edit = request_rename(&client_conn, &alpha_uri, at, "api_url").unwrap();
+    let changes = edit.changes.unwrap();
+    assert_eq!(changes.get(&beta_uri).map(Vec::len), Some(2), "{changes:?}");
+
+    // beta changes on disk: one use site left.
+    let one_use = BETA_FIXTURE.replacen("{{ env.base_url }}", "http://fixed", 1);
+    assert_ne!(one_use, BETA_FIXTURE);
+    fs::write(&beta_path, &one_use).unwrap();
+    let edit = request_rename(&client_conn, &alpha_uri, at, "api_url").unwrap();
+    let changes = edit.changes.unwrap();
+    assert_eq!(changes.get(&beta_uri).map(Vec::len), Some(1), "{changes:?}");
+
+    // beta is deleted: renaming must not edit a file that is gone.
+    fs::remove_file(&beta_path).unwrap();
+    let edit = request_rename(&client_conn, &alpha_uri, at, "api_url").unwrap();
+    let changes = edit.changes.unwrap();
+    assert!(!changes.contains_key(&beta_uri), "{changes:?}");
+
+    shutdown_and_join(client_conn, server_thread);
+}
+
+#[test]
 fn rename_with_invalid_identifier_returns_invalid_params_error() {
     let dir = TempDir::new().unwrap();
     let path = write(dir.path(), "cap.tarn.yaml", CAPTURE_FIXTURE);
