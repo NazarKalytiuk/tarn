@@ -85,14 +85,14 @@ cargo build -p tarn-lsp --release
 
 ### 1. Diagnostics (`textDocument/publishDiagnostics`)
 
-Every time a `.tarn.yaml` file is opened, changed, or saved, the server reparses the buffer through `tarn::validation::validate_document` — the same code path `tarn validate` uses. Problems surface as LSP diagnostics with:
+Every time a `.tarn.yaml` file is opened, changed, or saved, the server checks the buffer as `tarn validate` checks a file (`tarn::validation::validate_with_env`), and, when it has no errors, as `tarn lint` does. Every problem surfaces, as an LSP diagnostic with:
 
-- **`range`** derived from NAZ-260 `Location` metadata (1-based line/column → 0-based LSP `Position`). Diagnostics without a location fall back to a zero-width range at `(0, 0)` so they are still visible.
-- **`severity`** = `Error` for YAML-syntax, shape, parse, and cross-field semantic failures. `Warning` is reserved for future soft checks.
+- **`range`** starting at the problem's line/column (1-based → 0-based LSP `Position`) and spanning the YAML token there — a key, a scalar, a quoted string — so the word is underlined. Diagnostics without a location fall back to a zero-width range at `(0, 0)` so they are still visible.
+- **`severity`** = `Error` for YAML-syntax, shape, parse, and cross-field semantic failures (including a `{{ capture.x }}` no earlier step captures); `Warning` for brittle patterns, a `{{ env.x }}` the environment `tarn run` would resolve for the file does not define, and lint findings at `tarn lint`'s default threshold (TL008, an info finding, is opt-in there and not shown).
 - **`source`** always `"tarn"` so editors can filter on a stable string.
-- **`code`** one of `yaml_syntax`, `tarn_parse`, `tarn_validation`.
+- **`code`** one of `yaml_syntax`, `tarn_parse`, `tarn_validation`, `brittle_pattern`, `undefined_env`, or a lint rule id (`TL001` … `TL008`); a lint finding's hint follows its message.
 
-Example — the following file surfaces a single `tarn_validation` diagnostic pointing at `requestx:`:
+Example — the following file surfaces a `tarn_validation` diagnostic underlining `requestx`:
 
 ```yaml
 name: broken example

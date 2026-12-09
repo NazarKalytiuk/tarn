@@ -3989,26 +3989,7 @@ fn validate_file(path: &Path, env: &EnvSelection) -> Vec<tarn::validation::Valid
             }]
         }
     };
-    let mut messages = tarn::validation::validate_document(path, &source);
-    if messages.iter().any(is_error) {
-        return messages;
-    }
-    let Ok(test_file) = parser::parse_str(&source, path) else {
-        return messages;
-    };
-    let project = Project::discover(path.parent().unwrap_or(Path::new(".")));
-    match project.and_then(|project| project.resolve_env(&test_file.env, env.name, &env.vars)) {
-        Ok(resolved) => messages.extend(tarn::validation::undefined_env_warnings(
-            path, &source, &resolved,
-        )),
-        Err(e) => messages.push(ValidationMessage {
-            severity: Severity::Warning,
-            code: ValidationCode::UndefinedEnv,
-            message: format!("environment not checked: {e}"),
-            location: None,
-        }),
-    }
-    messages
+    tarn::validation::validate_with_env(path, &source, env.name, &env.vars)
 }
 
 fn is_error(message: &tarn::validation::ValidationMessage) -> bool {
