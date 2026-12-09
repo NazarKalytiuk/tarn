@@ -1911,7 +1911,7 @@ Tarn does not aim for full Hurl parity. The main intentionally unclosed gaps are
 ## GitHub Action
 
 ```yaml
-- uses: NazarKalytiuk/tarn@v0.14.1
+- uses: NazarKalytiuk/tarn@v0.15.0
   with:
     path: tests/
     format: junit

@@ -22,7 +22,7 @@ body:
     attributes:
       label: Tarn version
       description: The output of `tarn --version`.
-      placeholder: tarn 0.14.1
+      placeholder: tarn 0.15.0
     validations:
       required: true
   - type: dropdown

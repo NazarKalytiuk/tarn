@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.15.0 — Audit fixes: Windows CI green, `tarn fmt` house style, runnable examples
+
+The result of a project-wide audit: bugs that gave wrong results are fixed (`tarn bench` ignoring assertions, redacted captures printed in the JSON report, `--watch` rerunning on its own reads on Linux, CRLF files reported as unformatted on Windows), `tarn fmt` writes the style the docs use, every feature has a runnable example checked in CI, and the full test suite runs on Windows again.
 
 ### Fixed
 
