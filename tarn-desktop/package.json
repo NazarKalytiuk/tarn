@@ -25,7 +25,7 @@
     "@tauri-apps/plugin-opener": "^2",
     "@tauri-apps/plugin-store": "^2",
     "codemirror": "^6.0.1",
-    "solid-js": "^1.9.3"
+    "solid-js": "^1.9.20"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
