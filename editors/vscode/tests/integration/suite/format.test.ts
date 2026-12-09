@@ -96,7 +96,7 @@ tests:
       `expected canonical unquoted name, got:\n${formatted}`,
     );
     assert.ok(
-      formatted.includes("    - name: step"),
+      formatted.includes("\n    steps:\n      - name: step\n"),
       `expected canonical step indent, got:\n${formatted}`,
     );
     assert.ok(
@@ -107,19 +107,20 @@ tests:
 
   it("returns no edits when the file is already canonical", async function () {
     this.timeout(20000);
-    // Tarn's canonical form puts the list dash at the same indent as
-    // `steps:` rather than 2 spaces further in, so this fixture is
+    // Tarn's canonical form indents list items under their key and
+    // puts a blank line before a multi-line section, so this fixture is
     // already a fixed point for `tarn fmt`.
     const uri = writeFixture(
       "format-canonical.tarn.yaml",
       `name: Already canonical
+
 tests:
   t:
     steps:
-    - name: ping
-      request:
-        method: GET
-        url: http://localhost/
+      - name: ping
+        request:
+          method: GET
+          url: http://localhost/
 `,
     );
     createdFiles.push(uri);

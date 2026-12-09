@@ -225,7 +225,7 @@ mod tests {
     fn text_document_formatting_on_already_canonical_document_returns_empty() {
         let mut store = DocumentStore::new();
         let u = uri("canonical");
-        let src = "name: Canonical\nsteps:\n- name: ping\n  request:\n    method: GET\n    url: http://localhost:3000/ping\n  assert:\n    status: 200\n";
+        let src = "name: Canonical\n\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: http://localhost:3000/ping\n    assert:\n      status: 200\n";
         store.open(u.clone(), src.to_owned());
         let edits = text_document_formatting(&store, &u);
         assert!(

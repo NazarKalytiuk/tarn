@@ -1403,6 +1403,8 @@ tarn fmt tests/                                  # rewrite a directory in place
 tarn fmt tests/auth.tarn.yaml --check            # CI-style formatting check
 ```
 
+`tarn fmt` puts fields in canonical order, resolves aliases (`redact:` → `redaction:`), and writes the style this README's examples use: strings unquoted unless YAML needs quotes (templates such as `"{{ env.base_url }}"` and JSONPath such as `"$.id"` are always quoted), multi-line strings as `|` blocks, list items indented under their key, short lists inline (`tags: [smoke, auth]`), short JSONPath assertions inline (`"$.id": { type: string }`), and a blank line between sections, tests and steps.
+
 `tarn fmt` skips files that contain comments (with a note on stderr) instead of rewriting them without the comments. The `# yaml-language-server: $schema=...` directive is not counted and stays at the top.
 
 ### LLM-friendly output (`--format llm`)

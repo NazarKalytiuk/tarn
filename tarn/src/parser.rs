@@ -535,12 +535,13 @@ pub fn format_str(content: &str, path: &Path) -> Result<String, TarnError> {
     validate_formattable_test_file(content, &raw_value, path)?;
     normalize_root_value(&mut raw_value);
 
-    let mut formatted = serde_yaml::to_string(&raw_value).map_err(|e| {
-        TarnError::Parse(format!("{}: Failed to render YAML: {}", path.display(), e))
-    })?;
-    if let Some(rest) = formatted.strip_prefix("---\n") {
-        formatted = rest.to_string();
-    }
+    let mut formatted = match crate::format::emit::to_yaml(&raw_value) {
+        Some(formatted) => formatted,
+        // A collection used as a mapping key: only `serde_yaml` writes it.
+        None => serde_yaml::to_string(&raw_value).map_err(|e| {
+            TarnError::Parse(format!("{}: Failed to render YAML: {}", path.display(), e))
+        })?,
+    };
     if let Some(schema_directive) = extract_schema_directive(content) {
         formatted = format!("{schema_directive}\n{formatted}");
     }
@@ -2828,11 +2829,11 @@ steps:
         assert!(formatted.contains("redaction:\n"));
         assert!(formatted.contains("follow_redirects: true\n"));
         assert!(formatted.contains(
-            "name: Example\n  request:\n    method: GET\n    url: http://localhost:3000\n"
+            "  - name: Example\n    request:\n      method: GET\n      url: http://localhost:3000\n"
         ));
 
         let type_index = formatted.find("type: string").unwrap();
-        let contains_index = formatted.find("contains: '@'").unwrap();
+        let contains_index = formatted.find("contains: \"@\"").unwrap();
         let not_empty_index = formatted.find("not_empty: true").unwrap();
         assert!(type_index < contains_index);
         assert!(contains_index < not_empty_index);
@@ -2867,9 +2868,9 @@ steps:
         assert!(formatted.starts_with(
             "# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json\n"
         ));
-        assert!(formatted.contains("- include: ./auth.tarn.yaml"));
-        assert!(formatted.contains("with:\n    tenant: acme"));
-        assert!(formatted.contains("override:\n    request:\n      headers:"));
+        assert!(formatted.contains("  - include: ./auth.tarn.yaml"));
+        assert!(formatted.contains("    with:\n      tenant: acme"));
+        assert!(formatted.contains("    override:\n      request:\n        headers:"));
         assert!(!formatted.contains("name: Login"));
     }
 
@@ -3467,11 +3468,11 @@ tests:
         let yaml = "name: c\ntests:\n  t:\n    cases:\n    - code: 201\n    steps:\n    - name: s\n      request:\n        method: GET\n        url: http://x\n      assert:\n        status: '{{ params.code }}'\n";
         let formatted = format_str(yaml, Path::new("test.tarn.yaml")).unwrap();
         assert!(
-            formatted.contains("cases:\n    - code: 201\n"),
+            formatted.contains("    cases:\n      - code: 201\n"),
             "{formatted}"
         );
         assert!(
-            formatted.contains("status: '{{ params.code }}'"),
+            formatted.contains("status: \"{{ params.code }}\""),
             "{formatted}"
         );
         let err = format_str(

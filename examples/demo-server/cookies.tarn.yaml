@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
 name: Demo server cookies
+
 steps:
   - name: Issue cookies
     request:
@@ -7,9 +8,9 @@ steps:
       url: "{{ env.base_url }}/cookies/set"
     capture:
       session_cookie:
-        cookie: "session"
+        cookie: session
       area_cookie:
-        cookie: "area"
+        cookie: area
     assert:
       status: 200
       body:
@@ -22,7 +23,7 @@ steps:
     assert:
       status: 200
       body:
-        "$.session": "abc123"
+        "$.session": abc123
         "$.area": null
 
   - name: Path-scoped cookie only appears under /cookies/area
@@ -32,5 +33,5 @@ steps:
     assert:
       status: 200
       body:
-        "$.session": "abc123"
-        "$.area": "dashboard"
+        "$.session": abc123
+        "$.area": dashboard

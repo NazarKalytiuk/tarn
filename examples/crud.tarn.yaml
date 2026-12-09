@@ -1,17 +1,17 @@
 version: "1"
-name: "User CRUD Operations"
+name: User CRUD Operations
 description: "Tests complete user lifecycle: create, read, update, delete"
 tags: [crud, users, smoke]
 
 env:
-  base_url: "http://localhost:3000"
-  admin_email: "admin@example.com"
-  admin_password: "password123"
+  base_url: http://localhost:3000
+  admin_email: admin@example.com
+  admin_password: password123
 
 defaults:
   headers:
-    Content-Type: "application/json"
-    Accept: "application/json"
+    Content-Type: application/json
+    Accept: application/json
   timeout: 5000
 
 setup:
@@ -35,7 +35,7 @@ teardown:
 
 tests:
   create_and_verify_user:
-    description: "Create a user, then verify it exists"
+    description: Create a user, then verify it exists
     tags: [smoke]
     steps:
       - name: Create user
@@ -45,10 +45,10 @@ tests:
           headers:
             Authorization: "Bearer {{ capture.auth_token }}"
           body:
-            name: "Jane Doe"
+            name: Jane Doe
             email: "jane.doe.{{ $random_hex(6) }}@example.com"
-            role: "editor"
-            tags: ["content", "marketing"]
+            role: editor
+            tags: [content, marketing]
         capture:
           user_id: "$.id"
           created_at: "$.createdAt"
@@ -57,8 +57,8 @@ tests:
           headers:
             x-request-id: matches "^[a-f0-9-]{36}$"
           body:
-            "$.name": "Jane Doe"
-            "$.role": "editor"
+            "$.name": Jane Doe
+            "$.role": editor
             "$.id": { type: string, not_empty: true }
             "$.tags": { type: array, length: 2 }
             "$.createdAt": { type: string, not_empty: true }
@@ -73,7 +73,7 @@ tests:
           status: 200
           body:
             "$.id": "{{ capture.user_id }}"
-            "$.name": "Jane Doe"
+            "$.name": Jane Doe
 
       - name: Update user role
         request:
@@ -82,11 +82,11 @@ tests:
           headers:
             Authorization: "Bearer {{ capture.auth_token }}"
           body:
-            role: "admin"
+            role: admin
         assert:
           status: 200
           body:
-            "$.role": "admin"
+            "$.role": admin
 
       - name: Delete user
         request:
@@ -106,10 +106,10 @@ tests:
         assert:
           status: 404
           body:
-            "$.error": "not_found"
+            "$.error": not_found
 
   invalid_inputs:
-    description: "Verify proper error handling for bad requests"
+    description: Verify proper error handling for bad requests
     steps:
       - name: Missing required field
         request:
@@ -118,11 +118,11 @@ tests:
           headers:
             Authorization: "Bearer {{ capture.auth_token }}"
           body:
-            name: "No Email User"
+            name: No Email User
         assert:
           status: 422
           body:
-            "$.error": "validation_error"
+            "$.error": validation_error
 
       - name: Invalid email format
         request:
@@ -131,8 +131,8 @@ tests:
           headers:
             Authorization: "Bearer {{ capture.auth_token }}"
           body:
-            name: "Bad Email"
-            email: "not-an-email"
+            name: Bad Email
+            email: not-an-email
         assert:
           status: 422
 

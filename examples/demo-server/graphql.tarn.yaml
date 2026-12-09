@@ -20,5 +20,5 @@ steps:
       status: 200
       body:
         "$.data.echo.variables.id": "42"
-        "$.data.echo.operationName": "Echo"
+        "$.data.echo.operationName": Echo
         "$.data.echo.query": { contains: "query Echo" }

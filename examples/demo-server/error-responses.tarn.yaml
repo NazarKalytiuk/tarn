@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
 name: Demo server error surfaces
+
 steps:
   - name: HTML error page can still be asserted
     request:
@@ -8,7 +9,7 @@ steps:
     assert:
       status: 502
       body:
-        "$": "<html><body><h1>Upstream failure</h1></body></html>"
+        "$": <html><body><h1>Upstream failure</h1></body></html>
 
   - name: Empty response is still a valid success
     request:

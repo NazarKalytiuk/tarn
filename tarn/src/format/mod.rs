@@ -36,6 +36,8 @@
 //! `parser.rs` and exposing a clean façade here gives us the API the LSP
 //! needs today without churning the rest of the parser module.
 
+pub mod emit;
+
 use std::path::Path;
 
 use crate::error::TarnError;
@@ -254,7 +256,7 @@ mod tests {
     /// A canonical, already-formatted test file. Field order matches the
     /// `TOP_LEVEL_FIELDS` / `STEP_FIELDS` arrays in `parser.rs`, so
     /// `format_document` on this input must be the identity.
-    const CANONICAL: &str = "name: Canonical\nsteps:\n- name: ping\n  request:\n    method: GET\n    url: http://localhost:3000/ping\n  assert:\n    status: 200\n";
+    const CANONICAL: &str = "name: Canonical\n\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: http://localhost:3000/ping\n    assert:\n      status: 200\n";
 
     #[test]
     fn format_document_on_already_canonical_input_is_identity() {
@@ -304,7 +306,9 @@ name: Format me
         assert!(method_idx < url_idx, "method should precede url");
         // Canonical assertion operator order: type → contains → not_empty.
         let type_idx = formatted.find("type: string").expect("type operator");
-        let contains_idx = formatted.find("contains: '@'").expect("contains operator");
+        let contains_idx = formatted
+            .find("contains: \"@\"")
+            .expect("contains operator");
         let not_empty_idx = formatted
             .find("not_empty: true")
             .expect("not_empty operator");

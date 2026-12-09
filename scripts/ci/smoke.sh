@@ -61,6 +61,10 @@ if [[ "${EXAMPLES_EXIT}" -ne 0 ]]; then
   exit 1
 fi
 
+# Examples are written the way `tarn fmt` writes them (files with
+# comments are skipped by fmt, so it leaves those as they are).
+"${ROOT_DIR}/target/release/tarn" fmt --check "${ROOT_DIR}/examples"
+
 FAIL_DIR="${TMP_DIR}/assertion-failure"
 mkdir -p "${FAIL_DIR}/tests"
 cat <<EOF > "${FAIL_DIR}/tarn.env.yaml"

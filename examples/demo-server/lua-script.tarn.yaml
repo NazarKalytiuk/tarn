@@ -8,6 +8,8 @@ steps:
     request:
       method: GET
       url: "{{ env.base_url }}/unicode"
+    assert:
+      status: 200
     script: |
       assert(response.status == 200, "expected 200")
       local count = 0
@@ -17,8 +19,6 @@ steps:
       end
       assert(count > 0, "expected at least one field")
       captures.field_count = count
-    assert:
-      status: 200
 
   - name: Use the capture the script set
     request:
