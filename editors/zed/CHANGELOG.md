@@ -4,6 +4,11 @@ All notable changes to the Zed Tarn extension will be documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+- The `tarn-lsp` download took the newest release created, so once a Tarn Studio release (`studio-v*`) came out after a CLI release, the extension looked for `tarn-<os>-<arch>` among Studio's assets and failed to start the server. It now takes the release `github.com/NazarKalytiuk/tarn/releases/latest` points to, which is always a CLI release (`v<version>`), as `install.sh` does.
+
 ## [0.1.0] - 2026-04-16
 
 Initial public release.
