@@ -669,6 +669,7 @@ pub fn run_file_with_observers(
     if let Some(p) = progress {
         let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
         let ctx = ReportContext {
+            file_name: &test_file.name,
             redaction: &redaction,
             redacted_values: &snapshot,
         };
@@ -729,6 +730,7 @@ pub fn run_file_with_observers(
             if let Some(p) = progress {
                 let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
                 let ctx = ReportContext {
+                    file_name: &test_file.name,
                     redaction: &redaction,
                     redacted_values: &snapshot,
                 };
@@ -811,6 +813,7 @@ pub fn run_file_with_observers(
             if let Some(p) = progress {
                 let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
                 let ctx = ReportContext {
+                    file_name: &test_file.name,
                     redaction: &redaction,
                     redacted_values: &snapshot,
                 };
@@ -851,6 +854,7 @@ pub fn run_file_with_observers(
     if let Some(p) = progress {
         let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
         let ctx = ReportContext {
+            file_name: &test_file.name,
             redaction: &redaction,
             redacted_values: &snapshot,
         };
@@ -1965,6 +1969,7 @@ pub fn report_file_error(
         p.setup_finished(
             &result.setup_results,
             &ReportContext {
+                file_name: &result.name,
                 redaction: &result.redaction,
                 redacted_values: &[],
             },

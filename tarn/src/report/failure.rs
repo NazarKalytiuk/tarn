@@ -25,6 +25,10 @@ pub const CAPTURE_VALUE_CAP: usize = 80;
 /// serialized JSON, not bytes). Keeps the block readable.
 pub const LLM_BODY_PREVIEW_CHARS: usize = 4 * 1024;
 
+/// How much of a failed step's response body the human report shows:
+/// enough to read an error message, short enough for a terminal.
+pub const HUMAN_BODY_PREVIEW_CHARS: usize = 300;
+
 /// One-line HTTP request summary such as `GET /v1/users`. Includes a
 /// `(Authorization: ***)` trailer if any redacted header is present so
 /// the caller can tell auth context apart without leaking the token.
