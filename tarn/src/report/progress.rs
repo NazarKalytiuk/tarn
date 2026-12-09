@@ -263,7 +263,12 @@ impl ProgressReporter for HumanProgress {
 /// - `{"event":"step_finished","file":"...","phase":"setup|test|test_teardown|teardown","test":"<test_name>","step":"...","step_index":N,"status":"PASSED|FAILED","duration_ms":N,...}`
 /// - `{"event":"test_finished","file":"...","test":"...","status":"...","duration_ms":N,"steps":{"total":N,"passed":N,"failed":N}}`
 /// - `{"event":"file_finished","file":"...","status":"...","duration_ms":N,"summary":{"total":N,"passed":N,"failed":N}}`
-/// - `{"event":"done","duration_ms":N,"summary":{"files":N,"tests":N,"steps":{"total":N,"passed":N,"failed":N},"status":"..."}}`
+/// - `{"event":"done","duration_ms":N,"summary":{"files":N,"tests":N,"steps":{"total":N,"passed":N,"failed":N},"status":"..."},"run_id":"...","report":"..."}`
+///
+/// `run_id` and `report` (the absolute path of the run's
+/// `.tarn/runs/<run_id>/report.json`) are present when the run is
+/// archived — not under `--no-last-run-json`. The report is written
+/// after `done`; it is complete once the process has exited.
 ///
 /// Failing `step_finished` events include `failure_category` and any
 /// `error_code` / `remediation_hints` attached to the step so a consumer
@@ -271,6 +276,8 @@ impl ProgressReporter for HumanProgress {
 pub struct NdjsonProgress {
     writer: Mutex<Box<dyn Write + Send>>,
     mode: ProgressMode,
+    /// The run's id and archived report, named in `done`.
+    archive: Option<(String, std::path::PathBuf)>,
     /// Tracks the file currently being streamed in sequential mode so step
     /// events can carry the `file` field. In parallel mode this stays empty
     /// because per-test hooks are suppressed — parallel emits the whole
@@ -284,8 +291,17 @@ impl NdjsonProgress {
         Self {
             writer: Mutex::new(writer),
             mode,
+            archive: None,
             current_file: Mutex::new(None),
         }
+    }
+
+    /// Name the run's id and the path its report is archived at in the
+    /// `done` event, so a consumer reads that run's report rather than
+    /// guessing where `.tarn/` is.
+    pub fn with_archive(mut self, run_id: String, report: std::path::PathBuf) -> Self {
+        self.archive = Some((run_id, report));
+        self
     }
 
     fn emit(&self, value: Value) {
@@ -524,7 +540,7 @@ impl ProgressReporter for NdjsonProgress {
             .iter()
             .map(|f| f.test_results.len())
             .sum();
-        self.emit(json!({
+        let mut done = json!({
             "event": "done",
             "duration_ms": result.duration_ms,
             "summary": {
@@ -537,7 +553,12 @@ impl ProgressReporter for NdjsonProgress {
                 },
                 "status": if result.passed() { "PASSED" } else { "FAILED" },
             },
-        }));
+        });
+        if let Some((run_id, report)) = &self.archive {
+            done["run_id"] = json!(run_id);
+            done["report"] = json!(report.display().to_string());
+        }
+        self.emit(done);
     }
 }
 
@@ -873,6 +894,23 @@ mod tests {
         assert_eq!(events[0]["summary"]["steps"]["total"], 2);
         assert_eq!(events[0]["summary"]["steps"]["passed"], 1);
         assert_eq!(events[0]["summary"]["steps"]["failed"], 1);
+        // No archive: neither field.
+        assert!(events[0].get("run_id").is_none() && events[0].get("report").is_none());
+    }
+
+    #[test]
+    fn ndjson_done_names_the_archived_report() {
+        let buf = Arc::new(StdMutex::new(Vec::new()));
+        let report = std::path::PathBuf::from("/p/.tarn/runs/20261209-1/report.json");
+        let progress = NdjsonProgress::new(
+            Box::new(SharedWriter(buf.clone())),
+            ProgressMode::Sequential,
+        )
+        .with_archive("20261209-1".into(), report.clone());
+        progress.run_finished(&make_run_result(vec![make_file("a", true)]));
+        let events = collect_ndjson_events(&snapshot(&buf));
+        assert_eq!(events[0]["run_id"], "20261209-1");
+        assert_eq!(events[0]["report"], report.display().to_string());
     }
 
     #[test]

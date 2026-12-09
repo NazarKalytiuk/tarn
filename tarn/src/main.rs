@@ -1534,10 +1534,15 @@ fn execute_run(
         } else {
             ProgressMode::Sequential
         };
-        Some(Box::new(NdjsonProgress::new(
-            Box::new(std::io::stdout()),
-            mode,
-        )))
+        let ndjson = NdjsonProgress::new(Box::new(std::io::stdout()), mode);
+        Some(Box::new(
+            match (&state_context.run_id, &state_context.run_directory) {
+                (Some(run_id), Some(dir)) => {
+                    ndjson.with_archive(run_id.clone(), dir.join("report.json"))
+                }
+                _ => ndjson,
+            },
+        ))
     } else if no_progress {
         None
     } else {

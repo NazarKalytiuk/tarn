@@ -72,6 +72,7 @@
 
 ### Added
 
+- `tarn run --ndjson`: the `done` event names the run's `run_id` and `report`, the absolute path of its archived `.tarn/runs/<run_id>/report.json`, so a consumer reads that run's report wherever the project root is.
 - MCP `tarn_lint`: the `tarn lint` rules (TL001–TL008) for agents, with the same finding shape as `tarn lint --format json`, a `severity` threshold, and the files that could not be parsed.
 - MCP `tarn_run` takes `select` (`FILE[::TEST[::STEP]]`, a string or an array), like `tarn run --select`.
 - **`query:` for query parameters, and a `urlencode` transform.** A request's `query:` map (values: strings, numbers, booleans or lists of them) is appended to `url` with keys and values percent-encoded after templates resolve, so `q: "{{ capture.search }}"` with `rock & roll` no longer breaks the URL; a list repeats the key. `{{ capture.name | urlencode }}` encodes a value for a path segment. Templates written directly in `url` are still inserted as they are.

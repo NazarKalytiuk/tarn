@@ -1480,7 +1480,7 @@ Event types, in order:
 - `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "test_teardown" | "teardown"`; a test's own teardown steps carry its name in `test`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`; a passing step that was skipped on purpose (`if:`, `skip:` / `only:`, no `--allow-exec`) carries its `failure_category`
 - `test_finished` &mdash; a named test finished, with per-step counts
 - `file_finished` &mdash; a file finished, with its own summary
-- `done` &mdash; emitted once at the very end, carrying the aggregated summary for the whole run
+- `done` &mdash; emitted once at the very end, carrying the aggregated summary for the whole run, plus `run_id` and `report`: the absolute path of the report archived under the project's `.tarn/runs/<run_id>/report.json` (absent under `--no-last-run-json`). The report is written after `done`; read it once the process has exited
 
 `--ndjson` composes with file-bound `--format` targets, so you can stream live progress **and** write a final report at the same time:
 
