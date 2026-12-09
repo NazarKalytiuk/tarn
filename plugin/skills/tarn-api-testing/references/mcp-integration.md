@@ -1,31 +1,16 @@
 # Tarn MCP Integration Reference
 
-Tarn ships with `tarn-mcp`, an MCP (Model Context Protocol) server that lets AI agents run, validate, and inspect API tests directly.
+Tarn ships with `tarn-mcp`, an MCP (Model Context Protocol) server over stdio that lets AI agents run, validate and inspect API tests directly. It has 15 tools; `tools/list` returns each one's full input schema.
 
 ## Setup
 
-### Project-level `.mcp.json` (preferred)
+**Prerequisite:** the `tarn-mcp` binary on `$PATH`. The installer lays it down next to `tarn` when the release archive has it; from source: `cargo build --release -p tarn-mcp`.
 
-The portable way to wire `tarn-mcp` into any MCP-compatible tool is a single `.mcp.json` at the repo root:
-
-```json
-{
-  "mcpServers": {
-    "tarn": {
-      "command": "tarn-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-Claude Code, Cursor, Windsurf, and any other MCP-compatible client pick this file up out of the box — no editor-specific settings file needed. Commit it to the repo and every contributor gets Tarn tooling on clone.
-
-If you prefer an editor-specific file, the per-editor alternatives below still work.
+Every client registers the same stdio server: command `tarn-mcp`, no arguments.
 
 ### Claude Code
 
-Add to `.claude/settings.json` in the project root:
+Project scope is a `.mcp.json` at the project root; commit it so every contributor gets the tools:
 
 ```json
 {
@@ -37,6 +22,8 @@ Add to `.claude/settings.json` in the project root:
   }
 }
 ```
+
+Or let Claude Code write it: `claude mcp add --scope project tarn -- tarn-mcp`. Without `--scope`, `claude mcp add` registers the server for you alone in this project (local scope, stored in `~/.claude.json`); `--scope user` makes it available in every project.
 
 ### opencode
 
@@ -57,35 +44,9 @@ Opencode does **not** read `.mcp.json`. Use its native config — `opencode.json
 
 Note the different schema shape: opencode uses `mcp` (not `mcpServers`), `type: "local"` for stdio, and a `command` array that includes both the executable and its args. See `editors/opencode/README.md` for the full setup (MCP + LSP + skill).
 
-### Cursor
+### Cursor, Windsurf and other MCP clients
 
-Add to `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "tarn": {
-      "command": "tarn-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-### Windsurf
-
-Add to `.windsurf/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "tarn": {
-      "command": "tarn-mcp",
-      "args": []
-    }
-  }
-}
-```
+Register a stdio server named `tarn` whose command is `tarn-mcp`, in the configuration file your client's MCP documentation names. Most JSON-configured clients take the `mcpServers` block shown for Claude Code; check where yours reads it from, since a root-level `.mcp.json` is not read by every client.
 
 ### Codex (OpenAI)
 
@@ -109,8 +70,6 @@ Note the shape: `command` is a bare executable and `args` is a separate array. S
 
 pi has **no native MCP**. Integrate Tarn via the Agent Skills standard plus the `tarn` CLI: drop the skill at `.agents/skills/tarn-api-testing/SKILL.md` and pi runs `tarn` through its `bash` tool. To expose the `tarn-mcp` tools inside pi, use the community `pi-mcp-adapter`, which reads the same `.mcp.json` shown at the top of this file. See `editors/pi/README.md`.
 
-**Prerequisite:** `tarn-mcp` binary must be in `$PATH`. Build with `cargo build --release -p tarn-mcp`.
-
 ## Resolving the working directory (`cwd`)
 
 Every tool accepts an optional `cwd` absolute path that drives config discovery (`tarn.config.yaml`, `tarn.env*.yaml`), include-path resolution, and multipart file paths. The server uses it in this priority order:
@@ -121,95 +80,88 @@ Every tool accepts an optional `cwd` absolute path that drives config discovery 
 
 This fixes the long-standing "MCP can't resolve `{{ env.base_url }}`" issue — if you previously had to shell out to `tarn` from the terminal because the MCP tool picked up the wrong working dir, pass `cwd` explicitly (or rely on the client's workspace hint) and it will work.
 
-## Available Tools
+## Tools
 
-All tools accept `cwd` in addition to the parameters below.
+All tools accept `cwd` (above). Run ids accept a literal id or an alias: `last` (the default), `prev`, `@latest`.
 
-### tarn_run
+### Running tests
 
-Run API tests and return structured JSON results.
+**`tarn_run`**: run tests and archive the run under `.tarn/runs/<run_id>/`.
 
-**Parameters:**
-- `path` (optional) — path to a specific `.tarn.yaml` file or directory; relative paths resolve against `cwd`, defaults to `"tests"`
-- `env` (optional) — environment name (maps to `tarn.env.{name}.yaml`)
-- `tag` (optional) — run only tests matching this tag
-- `vars` (optional) — object of key/value string overrides
-- `cwd` (optional) — absolute working directory (see above)
-- `allow_exec` (optional, boolean) — authorize shell `command:` steps (NAZ-464) to spawn child processes. Off by default; without it, every `command:` step is reported as `failure_category: skipped_by_policy`. Mirrors the CLI `--allow-exec` flag.
+- `path`: a `.tarn.yaml` file or a directory; defaults to the project's `test_dir`.
+- `env`: environment name (`tarn.env.{name}.yaml` or `environments:` in `tarn.config.yaml`).
+- `vars`: object of variable overrides.
+- `select`: `FILE[::TEST[::STEP]]` selectors, a string or an array (STEP is a name or 0-based index); ANDed with `tag`.
+- `tag`: comma-separated tags that must all match; `!tag` excludes.
+- `report_mode`: what `report` holds: `agent` (default), `summary`, `failures` or `full`.
+- `allow_exec`: let `command:` steps run; without it they are `skipped_by_policy`.
 
-**Returns:** Full JSON report matching `schemas/v1/report.json`.
+Returns:
 
-### tarn_validate
+```json
+{
+  "run_id": "20261209-053113-821215-2c8473",
+  "exit_code": 1,
+  "workspace_root": "/abs/project",
+  "report_mode": "agent",
+  "report": { "...": "see below" },
+  "artifacts": {
+    "run_dir": "/abs/project/.tarn/runs/<run_id>",
+    "report": ".../report.json",
+    "summary": ".../summary.json",
+    "failures": ".../failures.json",
+    "state": ".../state.json",
+    "events": ".../events.jsonl"
+  }
+}
+```
 
-Validate YAML syntax without executing HTTP requests.
+With `report_mode: "agent"`, `report` is the compact, root-cause-first report: `status` (`passed` / `failed`), `exit_code`, `duration_ms`, `selected`, `totals` and `failed` counts (files, tests, steps, root causes, cascaded skips), `notes`, and `root_causes[]`. Each root cause carries `fingerprint`, `category`, `file`, `test`, `step`, `message`, an optional request/response excerpt and `response_shape_mismatch` diagnosis, the `cascaded_steps` it skipped, and `next_actions[]` (`kind`: `replace_jsonpath`, `inspect_step`, `rerun_failed` or `check_server_reachable`, with a `suggestion` or `command`). `summary` and `failures` return those artifacts' contents; `full` returns the whole JSON report (`schemas/v1/report.json`), which is large: read it from `artifacts.report` only when the agent report is not enough.
 
-**Parameters:**
-- `path` (optional) — path to validate; relative against `cwd`
-- `cwd` (optional) — absolute working directory
+**`tarn_run_agent`**: `tarn_run` with `report_mode: "agent"` fixed, plus `test_filter` / `step_filter` (a test or step name across every file) and `no_default_excludes`. Same response.
 
-**Returns:** Validation result with any parse errors and their locations.
+**`tarn_rerun_failed`**: rerun only the failing `(file, test)` pairs of `run_id`, with `env`, `vars`, `report_mode` and `allow_exec` as for `tarn_run`. Same response.
 
-### tarn_list
+### Reading a run (no HTTP, nothing re-run)
 
-List all available test files, test groups, and steps.
+- **`tarn_last_root_causes`** (`run_id`): only the root-cause failure groups. The fastest first read when planning a fix.
+- **`tarn_last_failures`** (`run_id`): the run's `failures.json`, grouped failures with cascades collapsed.
+- **`tarn_report`** (`run_id`): a small envelope with totals, exit code and grouped failures, from `summary.json` + `failures.json`.
+- **`tarn_inspect`** (`run_id`, `target`, `filter_category`): one run, file (`FILE`), test (`FILE::TEST`) or step (`FILE::TEST::STEP`) from the archived report, with request, response and assertions for a step; `filter_category` narrows the run view to one failure category.
+- **`tarn_get_run_artifacts`** (`run_id`): the run's artifact paths and whether each exists.
+- **`tarn_pack_context`** (`run_id`, `failed`, `files`, `tests`, `format`: `json` or `markdown`, `max_chars`): a remediation bundle of the failing entries with their YAML snippets, request/response excerpts, capture lineage and rerun hints, trimmed to a character budget.
+- **`tarn_fix_plan`** (`run_id` or `report`, `max_items`): a prioritized fix plan with evidence and remediation hints. With neither `run_id` nor `report`, it runs the tests first, taking `path`, `env`, `vars`, `tag` and `allow_exec` as `tarn_run` does.
 
-**Parameters:**
-- `path` (optional) — list steps for a specific file or directory
-- `cwd` (optional) — absolute working directory
+### Authoring
 
-**Returns:** Structured listing of tests and steps.
-
-### tarn_fix_plan
-
-Generate a fix plan for failed test results.
-
-**Parameters:**
-- `report` — JSON report from a failed `tarn_run`
-- `cwd` (optional) — absolute working directory used for any follow-up `tarn_run` invocations
-
-**Returns:** Structured remediation plan with suggested fixes per failed step.
-
-The same `tarn::fix_plan` library that backs this MCP tool also powers the `tarn-lsp` quick-fix code action (`CodeActionKind::QUICKFIX`). Agents working inside Claude Code (with the `tarn-lsp` plugin installed) or opencode (with the `lsp.tarn` entry in `opencode.jsonc`) will see the same remediation surfaced as a one-click code action on the diagnostic — the MCP tool is the report-driven path, the LSP quick-fix is the diagnostic-driven path, and the engine is the same. See `docs/MCP_WORKFLOW.md` for the cross-reference.
+- **`tarn_validate`** (`path`): parse files without running them; `errors` lists every problem of a file with its line and column.
+- **`tarn_lint`** (`path`, `severity`, `allow_absolute_urls`): lint rules TL001–TL008, as `tarn lint`; `findings` carry rule id, severity, location, message and hint.
+- **`tarn_list`** (`path`): the files, tests and steps that would run.
+- **`tarn_scaffold`** (`mode`: `openapi`, `curl`, `explicit` or `recorded`, the matching payload object, `name`, `out`, `force`, `format`): a minimal `.tarn.yaml` skeleton with TODOs, from an OpenAPI operation, a curl command, a method + URL, or a recorded fixture; `out` writes it to disk.
+- **`tarn_impact`** (`files`, `endpoints`, `openapi_ops`, `diff`, `path`, `min_confidence`, `no_default_excludes`): which tests a change most likely affects, with confidence tiers and run hints; `diff: true` reads `git diff --name-only HEAD`.
 
 ## Recommended Agent Loop
 
 ```
-1. After generating or editing .tarn.yaml → call tarn_validate
-2. If validation passes → call tarn_run
-3. Read summary.status
-4. If FAILED:
-   a. Find failed steps → read failure_category
-   b. Read assertions.failures[] for expected vs actual
-   c. If request.url contains unresolved {{ }} → fix env/capture
-   d. Optionally call tarn_fix_plan for structured remediation
-   e. Fix YAML or application code
-   f. Go to step 1
-5. If PASSED → done
+1. After writing or editing .tarn.yaml → tarn_validate
+2. tarn_run (report_mode "agent")
+3. report.status == "passed" → done
+4. Otherwise, for each report.root_causes[] entry:
+   a. read category, message and next_actions
+   b. response_shape_mismatch present → fix the JSONPath, not the API
+   c. need the full request/response → tarn_inspect with target FILE::TEST::STEP
+   d. optionally tarn_fix_plan with run_id "last"
+5. Fix the YAML or the application code
+6. tarn_rerun_failed, and repeat from 3
 ```
+
+Cascaded skips (`skipped_due_to_failed_capture`) resolve with their root cause; do not chase them one by one.
 
 ## When to Use MCP vs CLI
 
-**Use MCP (tarn_run tool)** when:
-- Working inside Claude Code, opencode, Cursor, or Windsurf
-- You want structured JSON returned directly to the agent context
-- Iterating on test failures in an agent loop
+**Use MCP** when the agent runs inside an MCP client and should get structured results straight into its context while iterating on failures.
 
-**Use CLI directly** when:
-- Running in CI/CD pipelines
-- You need specific output formats (junit, tap, html)
-- Running benchmarks or using advanced CLI flags
-- Human is reading the output directly
-
-## Key Fields to Focus On
-
-When processing `tarn_run` results, prioritize these fields:
-
-1. `summary.status` — overall pass/fail
-2. `files[].tests[].steps[].failure_category` — why a step failed
-3. `files[].tests[].steps[].assertions.failures[]` — what exactly was wrong
-4. `files[].tests[].steps[].request.url` — check for unresolved templates
-5. `files[].tests[].steps[].response.body` — actual server response
-6. `files[].tests[].steps[].remediation_hints` — suggested fixes
+**Use the CLI** in CI/CD, for other output formats (junit, tap, html, curl), for benchmarks, or when a human reads the output. The CLI has the same failures-first commands: `tarn failures`, `tarn inspect`, `tarn rerun --failed`, `tarn diff`.
 
 ## JSONPath Evaluation via tarn-lsp
 
@@ -247,14 +199,6 @@ Both shapes return:
 
 See `docs/TARN_LSP.md` for the full handler spec.
 
-## Recorded Response Sidecar
+## Recorded responses
 
-Several `tarn-lsp` features (hover JSONPath evaluation, `scaffold assert from response`, step-reference `tarn.evaluateJsonpath` calls) read the last recorded response for a given step from a sidecar directory next to the test file:
-
-```
-tests/users.tarn.yaml.last-run/<test-slug>/<step-slug>.response.json
-```
-
-- Each step's last response is stored independently, keyed by slugified test name and step name.
-- The server only reads this directory. Writing it is the client's responsibility — typically the editor integration that runs `tarn run` captures the response per step and drops it here.
-- Agents that want hover-driven JSONPath results and the scaffold-assert code action to light up should make sure the client is populating the sidecar after each run.
+The `tarn-lsp` features that need a step's last response (JSONPath hover, the *scaffold assert from response* code action, `tarn.evaluateJsonpath` with a step reference) read the fixtures `tarn run` records under `.tarn/fixtures/` at the workspace root: a step's last passing response first, else its newest recording. Run the tests once and they light up; `tarn run --no-fixtures` turns recording off.

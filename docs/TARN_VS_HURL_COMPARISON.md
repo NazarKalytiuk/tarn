@@ -86,7 +86,7 @@ This is where Tarn is now clearly differentiated rather than merely "good enough
 - multiple output targets in one run
 - `curl` and `curl-all` exporters
 - richer HTML report with diff views and copy-curl
-- MCP server with `tarn_run`, `tarn_validate`, `tarn_list`, `tarn_fix_plan`
+- MCP server with 15 tools: `tarn_run`, `tarn_validate`, `tarn_inspect`, `tarn_rerun_failed`, `tarn_fix_plan` and more
 - VS Code extension, `tarn fmt`, `tarn init`, docs site, and public conformance suite
 
 Hurl has mature outputs and excellent plain-text ergonomics. Tarn's advantage is that the machine loop is first-class instead of accidental.

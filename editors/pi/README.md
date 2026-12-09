@@ -135,7 +135,7 @@ In your repo with the skill in place:
 3. Confirm the CLI directly: `tarn --version` and `tarn list` resolve.
 
 If you took the adapter path, ask pi to *"list available MCP tools"* — you
-should see `tarn_run`, `tarn_validate`, `tarn_list`, `tarn_fix_plan`.
+should see the 15 `tarn_*` tools, among them `tarn_run`, `tarn_validate` and `tarn_inspect`.
 
 ## End-to-end example
 

@@ -58,7 +58,7 @@ Project-level (`opencode.jsonc` in repo root) is the right scope for the LSP ent
 
 Give the agent the `tarn-api-testing` skill. Opencode auto-discovers skills at `.opencode/skills/<name>/SKILL.md` (and also reads `.claude/skills/` / `.agents/skills/` variants for Claude-compatible repos).
 
-Easiest option: vendor the skill directory from this repo into your own, or keep a git submodule pointing at `plugin/skills/tarn-api-testing/`. The skill's `SKILL.md` plus the four files under `references/` are self-contained and require no source code.
+Easiest option: vendor the skill directory from this repo into your own, or keep a git submodule pointing at `plugin/skills/tarn-api-testing/`. The skill's `SKILL.md` plus the six files under `references/` are self-contained and require no source code.
 
 **Cross-agent tip:** opencode reads `.agents/skills/` in addition to `.opencode/skills/`. Placing the skill at [`.agents/skills/tarn-api-testing/`](../../.agents/skills/tarn-api-testing) — as this repo does — lights it up for opencode, [Codex](../codex/README.md), and [pi](../pi/README.md) from a single directory.
 
@@ -81,7 +81,7 @@ The same limitation is tracked upstream for Claude Code's LSP plugin schema; a s
 
 Inside your repo with `opencode.jsonc` in place:
 
-1. Start opencode. Ask: *"list available MCP tools"*. You should see `tarn_run`, `tarn_validate`, `tarn_list`, `tarn_fix_plan`.
+1. Start opencode. Ask: *"list available MCP tools"*. You should see the 15 `tarn_*` tools, among them `tarn_run`, `tarn_validate`, `tarn_inspect` and `tarn_fix_plan`.
 2. Open any `.tarn.yaml` file. Introduce a typo in a schema key — opencode should surface the parser diagnostic with a precise line range.
 3. Hover over `{{ env.api_key }}` in a test file — resolved value and source file should appear.
 4. Ask the agent: *"write a Tarn smoke test for GET /health"*. The `tarn-api-testing` skill should activate and produce a valid `.tarn.yaml`.

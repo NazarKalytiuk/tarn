@@ -125,9 +125,9 @@ Schema files live in `schemas/v1/testfile.json` and `schemas/v1/report.json`.
 
 Tarn includes an MCP server (`tarn-mcp`) for direct integration with Claude Code, Codex, opencode, Cursor, and Windsurf. (pi has no native MCP — it uses the `tarn-api-testing` skill plus the `tarn` CLI.) Per-agent setup kits live under `editors/` (`codex/`, `opencode/`, `pi/`).
 
-### Claude Code Setup
+### Setup
 
-Add to your project's `.claude/settings.json`:
+Register a stdio server named `tarn` whose command is `tarn-mcp`. For Claude Code, commit a `.mcp.json` at the project root (or run `claude mcp add --scope project tarn -- tarn-mcp`):
 
 ```json
 {
@@ -140,29 +140,38 @@ Add to your project's `.claude/settings.json`:
 }
 ```
 
-### Available MCP Tools
+Other clients: see `plugin/skills/tarn-api-testing/references/mcp-integration.md`.
 
-- **`tarn_run`** — Run tests, returns structured JSON results
-- **`tarn_validate`** — Validate YAML syntax without executing
-- **`tarn_list`** — List all available tests and their steps
-- **`tarn_fix_plan`** — Takes a failed `tarn_run` report and returns a structured remediation plan (prioritized next actions per failed step). Backed by the shared `tarn::fix_plan` library that also powers `tarn-lsp`'s quick-fix code action.
+### MCP Tools
+
+`tarn-mcp` has 15 tools; `tools/list` gives each one's input schema, and `references/mcp-integration.md` documents them.
+
+- Run: **`tarn_run`**, **`tarn_run_agent`** (agent report fixed), **`tarn_rerun_failed`** (only the failing tests of a run).
+- Read a run without re-running it: **`tarn_last_root_causes`**, **`tarn_last_failures`**, **`tarn_report`**, **`tarn_inspect`** (`FILE[::TEST[::STEP]]`), **`tarn_get_run_artifacts`**, **`tarn_pack_context`**, **`tarn_fix_plan`**.
+- Author: **`tarn_validate`**, **`tarn_lint`**, **`tarn_list`**, **`tarn_scaffold`**, **`tarn_impact`**.
+
+`tarn_run` archives the run under `.tarn/runs/<run_id>/` and returns `{run_id, exit_code, workspace_root, report_mode, report, artifacts}`. With the default `report_mode: "agent"`, `report` is compact and root-cause-first: `status` (`passed` / `failed`), counts, and `root_causes[]`, each with `category`, `file` / `test` / `step`, `message`, the steps it cascaded into, and `next_actions[]`. The full report is at `artifacts.report`; `report_mode: "full"` returns it inline, but it is large.
 
 ### Recommended Agent Loop
 
 1. Call `tarn_validate` after generating or editing YAML.
-2. Call `tarn_run` and inspect `failure_category` first.
-3. Optionally call `tarn_fix_plan` with the failed report for structured remediation (prioritized next actions per failed step — useful when multiple steps failed and you need to order the fixes).
-4. If `response` exists, fix assertions/captures against the real payload.
-5. If `request.url` still contains `{{ ... }}`, fix env/capture interpolation before retrying.
-6. Rerun until summary status is `PASSED`.
+2. Call `tarn_run`. If `report.status` is `passed`, stop.
+3. For each `report.root_causes[]` entry, read `category`, `message` and `next_actions`. A `response_shape_mismatch` diagnosis means the JSONPath is wrong, not the API.
+4. When you need the full request and response of one step, call `tarn_inspect` with `target: "FILE::TEST::STEP"`. `tarn_fix_plan` with `run_id: "last"` orders the fixes when several steps failed.
+5. Fix the YAML or the application code, then call `tarn_rerun_failed` and repeat from 2.
 
-### Common Failure Categories
+Steps skipped as `skipped_due_to_failed_capture` resolve with their root cause; do not chase them one by one.
 
-- `assertion_failed` — request succeeded, assertion mismatch
-- `connection_error` — DNS/connect/TLS failure before a usable response
-- `timeout` — request exceeded allowed time
-- `parse_error` — invalid YAML/config/JSONPath surface
-- `capture_error` — assertions passed, capture extraction failed
+### Failure Categories
+
+- `assertion_failed`: the request got a response; an assertion did not hold.
+- `response_shape_mismatch`: an assertion or capture path no longer matches the response's shape.
+- `capture_error`: a capture could not be extracted.
+- `unresolved_template`: a `{{ … }}` placeholder had no value.
+- `connection_error` / `timeout`: no usable response (DNS, connect, TLS, timeout).
+- `parse_error`: invalid YAML, config or JSONPath.
+- `command_failed`: a shell `command:` step exited non-zero or its capture missed.
+- Skips: `skipped_due_to_failed_capture`, `skipped_due_to_fail_fast`, `skipped_by_condition`, `skipped_by_policy` (a `command:` step without `--allow-exec`), `skipped_by_mark`, `skipped_due_to_interrupt`.
 
 ### Non-JSON Responses
 
@@ -185,9 +194,9 @@ Add to your project's `.claude/settings.json`:
 - **Quick fix** (`CodeActionKind::QUICKFIX`) backed by the same `tarn::fix_plan` engine the MCP `tarn_fix_plan` tool uses.
 - `workspace/executeCommand` handler for `tarn.evaluateJsonpath` — agents can evaluate a JSONPath against either an inline response payload or a step reference without re-parsing the `.tarn.yaml`.
 
-### Recorded-Response Sidecar Convention
+### Recorded Responses
 
-`tarn-lsp` reads last responses from `<file>.tarn.yaml.last-run/<test-slug>/<step-slug>.response.json`. Writes are the client's responsibility — if an agent wants hover-JSONPath and scaffold-assert to light up, drop recorded responses at that path.
+`tarn-lsp` reads a step's last response from the fixtures `tarn run` records under `.tarn/fixtures/` at the workspace root, so hover JSONPath evaluation and *scaffold assert from response* work once the tests have run (not with `--no-fixtures`).
 
 ### Claude Code Install
 
@@ -211,7 +220,7 @@ Commit `opencode.jsonc` at your repo root (the Tarn repo itself ships one):
 }
 ```
 
-For the `tarn-api-testing` skill, drop `SKILL.md` at `.opencode/skills/tarn-api-testing/SKILL.md` (this repo symlinks to `plugin/skills/tarn-api-testing/`). Same compound-extension caveat as Claude Code: project scope only. See `editors/opencode/README.md` for the full flow.
+For the `tarn-api-testing` skill, copy the whole `plugin/skills/tarn-api-testing/` directory (`SKILL.md` plus `references/`) to `.opencode/skills/tarn-api-testing/` (this repo symlinks it). Same compound-extension caveat as Claude Code: project scope only. See `editors/opencode/README.md` for the full flow.
 
 ### Other Clients
 

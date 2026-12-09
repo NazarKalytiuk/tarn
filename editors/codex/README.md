@@ -80,7 +80,7 @@ named directory under `.agents/skills/` (repo / current dir / repo root) or
 
 Easiest option: vendor the skill directory from this repo into your own, or keep
 a git submodule pointing at [`plugin/skills/tarn-api-testing/`](../../plugin/skills/tarn-api-testing/).
-`SKILL.md` plus the four files under `references/` are self-contained and need no
+`SKILL.md` plus the six files under `references/` are self-contained and need no
 source code. Because `.agents/skills/` is a cross-agent standard, the same
 directory also lights the skill up for opencode and pi.
 
@@ -106,8 +106,8 @@ structured MCP tool results, not a language server.
 Inside your repo after `codex mcp add tarn -- tarn-mcp`:
 
 1. `codex mcp list` shows `tarn`.
-2. Start `codex`. Ask: *"list available MCP tools"*. You should see `tarn_run`,
-   `tarn_validate`, `tarn_list`, `tarn_fix_plan`.
+2. Start `codex`. Ask: *"list available MCP tools"*. You should see the 15
+   `tarn_*` tools, among them `tarn_run`, `tarn_validate` and `tarn_inspect`.
 3. Ask: *"write a Tarn smoke test for GET /health and run it"*. The
    `tarn-api-testing` skill should activate and produce a valid `.tarn.yaml`,
    then call `tarn_validate` / `tarn_run`.
