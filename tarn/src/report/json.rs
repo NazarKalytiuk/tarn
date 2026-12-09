@@ -387,7 +387,7 @@ fn render_step(
 fn remediation_hints(step: &StepResult) -> Vec<String> {
     let mut hints = Vec::new();
 
-    if request_contains_templates(step.request_info.as_ref()) {
+    if step.error_category == Some(crate::assert::types::FailureCategory::UnresolvedTemplate) {
         hints.push(
             "Fix unresolved `{{ ... }}` variables in request URL, headers, or body before rerunning."
                 .to_string(),
@@ -419,7 +419,7 @@ fn remediation_hints(step: &StepResult) -> Vec<String> {
         }
         Some(ErrorCode::PollConditionNotMet) => {
             hints.push(
-                "Increase `poll.max_attempts` or `poll.interval` if eventual consistency is expected."
+                "Increase `poll.max_attempts`, `poll.timeout` or `poll.interval` if eventual consistency is expected."
                     .to_string(),
             );
             hints.push(
@@ -511,35 +511,6 @@ fn truncate_json_body(value: &Value, max_chars: usize) -> Value {
         .map(|(i, c)| i + c.len_utf8())
         .unwrap_or(max_chars);
     Value::String(format!("{}...(truncated)", &serialized[..end]))
-}
-
-fn request_contains_templates(request: Option<&crate::assert::types::RequestInfo>) -> bool {
-    let Some(request) = request else {
-        return false;
-    };
-
-    if request.url.contains("{{") {
-        return true;
-    }
-    if request
-        .headers
-        .iter()
-        .any(|(name, value)| name.contains("{{") || value.contains("{{"))
-    {
-        return true;
-    }
-    request.body.as_ref().is_some_and(value_contains_templates)
-}
-
-fn value_contains_templates(value: &Value) -> bool {
-    match value {
-        Value::String(s) => s.contains("{{"),
-        Value::Array(items) => items.iter().any(value_contains_templates),
-        Value::Object(map) => map
-            .iter()
-            .any(|(key, value)| key.contains("{{") || value_contains_templates(value)),
-        _ => false,
-    }
 }
 
 #[cfg(test)]

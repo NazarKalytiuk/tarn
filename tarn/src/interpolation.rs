@@ -2,6 +2,7 @@ use crate::builtin;
 use crate::capture;
 use indexmap::IndexMap;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -25,11 +26,52 @@ pub struct Context {
     pub env: HashMap<String, String>,
     pub captures: HashMap<String, serde_json::Value>,
     pub optional_unset: HashSet<String>,
+    /// While [`Context::collect_unresolved`] runs: the expressions that
+    /// could not be resolved, in the order met.
+    unresolved: RefCell<Option<Vec<String>>>,
 }
 
 impl Context {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A context with these variables.
+    pub fn with_values(
+        env: HashMap<String, String>,
+        captures: HashMap<String, serde_json::Value>,
+        optional_unset: HashSet<String>,
+    ) -> Self {
+        Context {
+            env,
+            captures,
+            optional_unset,
+            unresolved: RefCell::default(),
+        }
+    }
+
+    /// Run `interpolate` and return its result with every `{{ expr }}` it
+    /// met and could not resolve (`expr` as written, trimmed). The text
+    /// a template produced is never searched for templates again, so a
+    /// value that contains `{{` and the escape `{{ "{{" }}` are not
+    /// mistaken for unresolved templates.
+    pub fn collect_unresolved<T>(&self, interpolate: impl FnOnce() -> T) -> (T, Vec<String>) {
+        let outer = self.unresolved.replace(Some(Vec::new()));
+        let value = interpolate();
+        let found = self.unresolved.replace(outer).unwrap_or_default();
+        if let Some(outer) = self.unresolved.borrow_mut().as_mut() {
+            outer.extend(found.iter().cloned());
+        }
+        (value, found)
+    }
+
+    /// Note that `expr` could not be resolved; it stays in the text as
+    /// `{{ expr }}`.
+    fn unresolved(&self, expr: &str) -> String {
+        if let Some(found) = self.unresolved.borrow_mut().as_mut() {
+            found.push(expr.to_string());
+        }
+        format!("{{{{ {} }}}}", expr)
     }
 }
 
@@ -38,6 +80,11 @@ impl Context {
 ///   - `{{ env.var_name }}` — environment variables
 ///   - `{{ capture.var_name }}` — captured values from previous steps
 ///   - `{{ $builtin }}` — built-in functions ($uuid, $random_hex, etc.)
+///   - `{{ "text" }}` / `{{ 'text' }}` — the text as it is, so
+///     `{{ "{{" }}` writes a literal `{{`
+///
+/// An expression that cannot be resolved stays as written; see
+/// [`Context::collect_unresolved`].
 pub fn interpolate(template: &str, ctx: &Context) -> String {
     interpolation_regex()
         .replace_all(template, |caps: &regex::Captures| {
@@ -227,33 +274,45 @@ pub fn interpolate_string_map(
         .collect()
 }
 
-/// Try to resolve a string as a single typed capture expression.
-/// Returns the typed JSON value if the string is exactly `{{ capture.name }}` or a transformed variant.
-fn try_resolve_typed(s: &str, ctx: &Context) -> Option<Value> {
+/// The expression of `s` when `s` (trimmed) is exactly one
+/// `{{ expr }}` template.
+fn single_template(s: &str) -> Option<&str> {
+    let s = s.trim();
     let caps = interpolation_regex().captures(s)?;
     let whole = caps.get(0)?;
     if whole.start() != 0 || whole.end() != s.len() {
         return None;
     }
-    resolve_capture_expression(caps.get(1)?.as_str().trim(), ctx).ok()
+    Some(caps.get(1)?.as_str().trim())
+}
+
+/// Whether `s` (trimmed) is exactly one `{{ expr }}` template.
+pub fn is_single_template(s: &str) -> bool {
+    single_template(s).is_some()
+}
+
+/// Try to resolve a string as a single typed capture expression.
+/// Returns the typed JSON value if the string is exactly `{{ capture.name }}` or a transformed variant.
+fn try_resolve_typed(s: &str, ctx: &Context) -> Option<Value> {
+    resolve_capture_expression(single_template(s)?, ctx).ok()
 }
 
 /// Resolve a single expression (the content inside `{{ ... }}`).
 fn resolve_expression(expr: &str, ctx: &Context) -> String {
     // env.var_name
     if let Some(var_name) = expr.strip_prefix("env.") {
-        return ctx
-            .env
-            .get(var_name)
-            .cloned()
-            .unwrap_or_else(|| format!("{{{{ env.{} }}}}", var_name));
+        return match ctx.env.get(var_name) {
+            Some(value) => value.clone(),
+            None => ctx.unresolved(expr),
+        };
     }
 
     // capture.var_name — convert typed value to string for string contexts
     if expr.starts_with("capture.") {
-        return resolve_capture_expression(expr, ctx)
-            .map(|value| capture::value_to_string(&value))
-            .unwrap_or_else(|_| format!("{{{{ {} }}}}", expr));
+        return match resolve_capture_expression(expr, ctx) {
+            Ok(value) => capture::value_to_string(&value),
+            Err(_) => ctx.unresolved(expr),
+        };
     }
 
     // Built-in function ($uuid, $random_hex, etc.)
@@ -263,8 +322,20 @@ fn resolve_expression(expr: &str, ctx: &Context) -> String {
         }
     }
 
+    if let Some(text) = quoted_text(expr) {
+        return text.to_string();
+    }
+
     // Unknown expression: leave as-is
-    format!("{{{{ {} }}}}", expr)
+    ctx.unresolved(expr)
+}
+
+/// The text of a quoted expression, `"text"` or `'text'`, which holds
+/// no quote of its kind.
+fn quoted_text(expr: &str) -> Option<&str> {
+    let quote = expr.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let text = expr.strip_prefix(quote)?.strip_suffix(quote)?;
+    (!text.contains(quote)).then_some(text)
 }
 
 fn resolve_capture_expression(expr: &str, ctx: &Context) -> Result<Value, String> {
@@ -333,18 +404,93 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn a_quoted_expression_is_its_text_so_braces_can_be_written() {
+        let ctx = Context::new();
+        for (template, text) in [
+            (r#"{{ "{{" }} name }}"#, "{{ name }}"),
+            (r#"{{"{{"}}x}}"#, "{{x}}"),
+            ("{{ '{{' }} a }} and {{ 'b' }}", "{{ a }} and b"),
+            (r#"{{ "it's" }}"#, "it's"),
+            (r#"{{ "" }}"#, ""),
+        ] {
+            let (out, unresolved) = ctx.collect_unresolved(|| interpolate(template, &ctx));
+            assert_eq!(out, text, "{template}");
+            assert!(unresolved.is_empty(), "{template}: {unresolved:?}");
+        }
+        // Not one quoted string: left as written, and unresolved.
+        for expr in [r#""a"b""#, r#""a'"#, "\"", "plain"] {
+            let template = format!("{{{{ {expr} }}}}");
+            let (out, unresolved) = ctx.collect_unresolved(|| interpolate(&template, &ctx));
+            assert_eq!(out, template);
+            assert_eq!(unresolved, vec![expr.to_string()]);
+        }
+    }
+
+    #[test]
+    fn collect_unresolved_reports_what_could_not_be_resolved_and_never_rescans_values() {
+        let ctx = make_ctx(
+            &[("host", "h"), ("tpl", "{{ env.host }}")],
+            &[
+                ("doc", json!({"text": "Hi {{ name }}"})),
+                ("who", json!("a b")),
+            ],
+        );
+        let (out, unresolved) = ctx.collect_unresolved(|| {
+            interpolate(
+                "{{ env.host }}/{{ capture.gone }}/{{ env.tpl }}/{{ $nope }}/{{ capture.doc.text }}/{{ capture.who | urlencode }}",
+                &ctx,
+            )
+        });
+        assert_eq!(
+            unresolved,
+            vec!["capture.gone", "$nope", "capture.doc.text"],
+            "{out}"
+        );
+        assert_eq!(
+            out,
+            "h/{{ capture.gone }}/{{ env.host }}/{{ $nope }}/{{ capture.doc.text }}/a%20b"
+        );
+
+        // A value that reads like a template is data.
+        let (body, unresolved) = ctx.collect_unresolved(|| {
+            interpolate_json(
+                &json!({"doc": "{{ capture.doc }}", "{{ env.missing }}": 1}),
+                &ctx,
+            )
+        });
+        assert_eq!(body["doc"], json!({"text": "Hi {{ name }}"}));
+        assert_eq!(unresolved, vec!["env.missing"]);
+    }
+
+    #[test]
+    fn collect_unresolved_nests_and_keeps_nothing_outside_a_collection() {
+        let ctx = Context::new();
+        assert_eq!(interpolate("{{ env.a }}", &ctx), "{{ env.a }}");
+        let ((inner, ()), outer) = ctx.collect_unresolved(|| {
+            let inner = ctx
+                .collect_unresolved(|| interpolate("{{ env.b }}", &ctx))
+                .1;
+            interpolate("{{ env.c }}", &ctx);
+            (inner, ())
+        });
+        assert_eq!(inner, vec!["env.b"]);
+        assert_eq!(outer, vec!["env.b", "env.c"]);
+        let (_, after) = ctx.collect_unresolved(|| ());
+        assert!(after.is_empty(), "{after:?}");
+    }
+
     fn make_ctx(env: &[(&str, &str)], captures: &[(&str, serde_json::Value)]) -> Context {
-        Context {
-            env: env
-                .iter()
+        Context::with_values(
+            env.iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
-            captures: captures
+            captures
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.clone()))
                 .collect(),
-            optional_unset: HashSet::new(),
-        }
+            HashSet::new(),
+        )
     }
 
     #[test]
@@ -412,17 +558,16 @@ nested: { eq: "{{ capture.n }}" }
     }
 
     fn make_string_ctx(env: &[(&str, &str)], captures: &[(&str, &str)]) -> Context {
-        Context {
-            env: env
-                .iter()
+        Context::with_values(
+            env.iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
-            captures: captures
+            captures
                 .iter()
                 .map(|(k, v)| (k.to_string(), json!(v)))
                 .collect(),
-            optional_unset: HashSet::new(),
-        }
+            HashSet::new(),
+        )
     }
 
     // --- Basic interpolation ---

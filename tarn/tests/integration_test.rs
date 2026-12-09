@@ -11505,3 +11505,59 @@ steps:
     );
     assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
 }
+
+#[test]
+fn escaped_braces_and_template_like_values_reach_the_server_as_written() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("braces.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: braces
+steps:
+  - name: send a template
+    request:
+      method: POST
+      url: "{url}/templates"
+      body:
+        greeting: "Hello {{{{ '{{{{' }}}} user.name }}}}!"
+    capture:
+      sent: "$.text"
+    assert:
+      status: 200
+      body:
+        "$.text": "{{\"greeting\":\"Hello {{{{ '{{{{' }}}} user.name }}}}!\"}}"
+  - name: send the captured text back
+    request:
+      method: POST
+      url: "{url}/again"
+      headers:
+        Content-Type: text/plain
+      body: "{{{{ capture.sent }}}}"
+    assert:
+      status: 200
+      body:
+        "$.text": "{{\"greeting\":\"Hello {{{{ '{{{{' }}}} user.name }}}}!\"}}"
+"#,
+            url = server.url()
+        ),
+    )
+    .unwrap();
+    let output = tarn()
+        .args([
+            "run",
+            &path.display().to_string(),
+            "--format",
+            "json",
+            "--no-last-run-json",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let steps = &report["files"][0]["tests"][0]["steps"];
+    assert_eq!(steps[0]["status"], json!("PASSED"), "{stdout}");
+    assert_eq!(steps[1]["status"], json!("PASSED"), "{stdout}");
+}

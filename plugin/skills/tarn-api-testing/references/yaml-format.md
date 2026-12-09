@@ -146,7 +146,7 @@ setup:
 
 Expressions go through normal `{{ ... }}` interpolation, then the resolved string is classified:
 
-- Falsy: empty string, whitespace-only, `"false"` / `"FALSE"`, `"0"`, `"null"` / `"Null"`, an unresolved `{{ capture.X }}` placeholder (i.e. an optional-unset capture).
+- Falsy: empty string, whitespace-only, `"false"` / `"FALSE"`, `"0"`, `"null"` / `"Null"`, a condition that is one `{{ … }}` template which cannot be resolved (an unset or optional-unset capture, a missing env var).
 - Truthy: every other non-empty value, including `"true"`, `"1"`, `"ok"`, `"false-but-not"`.
 
 A skipped step reports as `failure_category: skipped_by_condition` with `passed: true` — it never flips the exit code and downstream steps see the previous capture state unchanged.
@@ -337,6 +337,7 @@ All string values support template interpolation:
 - `{{ $random_int(min, max) }}` — random integer
 - Faker (EN): `{{ $email }}`, `{{ $first_name }}`, `{{ $last_name }}`, `{{ $name }}`, `{{ $username }}`, `{{ $phone }}`, `{{ $word }}`, `{{ $words(n) }}`, `{{ $sentence }}`, `{{ $slug }}`, `{{ $alpha(n) }}`, `{{ $alnum(n) }}`, `{{ $choice(a, b, ...) }}`, `{{ $bool }}`, `{{ $ipv4 }}`, `{{ $ipv6 }}`
 - Seed for reproducible runs: `TARN_FAKER_SEED=<u64>` (env wins) or `tarn.config.yaml: faker.seed: <u64>`. Wall-clock values stay real-time.
+- `{{ '{{' }}` — a literal `{{` (a quoted string inside `{{ }}` is that text): `"Hello {{ '{{' }} user.name }}!"` is `Hello {{ user.name }}!`. A captured value or env var containing `{{ … }}` is used as it is, never interpolated again.
 
 ## Schema Validation
 

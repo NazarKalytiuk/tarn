@@ -805,6 +805,20 @@ request:
 
 **Reproducible runs.** Set `TARN_FAKER_SEED=<u64>` (or `faker.seed: <u64>` in `tarn.config.yaml`) to freeze every RNG-backed built-in for the process. Wall-clock values (`$timestamp`, `$now_iso`, the timestamp prefix of `$uuid_v7`) stay real-time.
 
+### Literal `{{`
+
+A quoted string inside `{{ }}` is that text, so `{{ '{{' }}` writes a literal `{{`:
+
+```yaml
+body:
+  template: "Hello {{ '{{' }} user.name }}!"   # sends "Hello {{ user.name }}!"
+assert:
+  body:
+    "$.template": "Hello {{ '{{' }} user.name }}!"
+```
+
+Inside a double-quoted YAML string, quote with `'`. A lone `}}` needs no escape. Text a template produced is never interpolated again: a captured value or env var that contains `{{ … }}` is sent and compared as it is.
+
 ### UUID Version Assertions
 
 ```yaml
