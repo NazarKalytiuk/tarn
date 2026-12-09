@@ -473,6 +473,8 @@ fn execute_and_persist(
         &run_dir.join("report.json"),
         &tarn_dir.join("last-run.json"),
     );
+    // Same retention as the CLI; a failure to prune never fails the run.
+    let _ = report::run_dir::prune_runs(&workspace_root, project.config.runs_retention);
 
     if let Some(ref ev) = events {
         let failed_files = run_result.file_results.iter().filter(|f| !f.passed).count();

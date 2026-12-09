@@ -1173,6 +1173,7 @@ fn run_command(
         .find(|(k, _)| k == "base_url")
         .map(|(_, v)| v.clone());
     let workspace_root = project.root_dir.clone();
+    let runs_retention = project.config.runs_retention;
 
     // Also capture full argv + cwd for the `.tarn/last-run.json` augment
     // step (NAZ-256). The LSP "rerun last failures" flow reads these
@@ -1312,6 +1313,9 @@ fn run_command(
         if let Some(ref dir) = run_directory {
             eprintln!("run id: {}", run_id);
             eprintln!("run artifacts: {}", dir.display());
+            if let Err(e) = tarn::report::run_dir::prune_runs(&workspace_root, runs_retention) {
+                eprintln!("Warning: failed to remove old runs: {}", e);
+            }
         }
 
         exit
