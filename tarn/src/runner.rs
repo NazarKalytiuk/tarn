@@ -2149,7 +2149,7 @@ fn runtime_failure_step(
 /// Header / cookie / body / status / url captures are skipped because
 /// drift diagnosis is about response-body shape.
 fn diagnose_capture_shape_drift(
-    capture_map: &HashMap<String, crate::model::CaptureSpec>,
+    capture_map: &IndexMap<String, crate::model::CaptureSpec>,
     body: &serde_json::Value,
     ctx: &crate::interpolation::Context,
 ) -> Option<crate::report::shape_diagnosis::ShapeMismatchDiagnosis> {
@@ -2274,7 +2274,7 @@ fn collect_redacted_env_values(
 
 fn record_redacted_capture_candidates(
     response: &http::HttpResponse,
-    capture_map: &HashMap<String, crate::model::CaptureSpec>,
+    capture_map: &IndexMap<String, crate::model::CaptureSpec>,
     redaction: &RedactionConfig,
     redacted_values: &mut BTreeSet<String>,
     ctx: &Context,
@@ -5173,7 +5173,7 @@ steps:
                 tls_ms: None,
             },
         };
-        let capture_map = HashMap::from([(
+        let capture_map = IndexMap::from([(
             "session".to_string(),
             crate::model::CaptureSpec::JsonPath("$.token".into()),
         )]);

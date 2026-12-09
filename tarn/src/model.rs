@@ -323,8 +323,10 @@ pub struct Step {
     pub command: Option<CommandStep>,
 
     /// Captures from the response (JSONPath or header with optional regex)
+    /// In the order written: captures are taken, and their failures
+    /// reported, in this order.
     #[serde(default)]
-    pub capture: HashMap<String, CaptureSpec>,
+    pub capture: IndexMap<String, CaptureSpec>,
 
     /// Assertions on the response
     #[serde(rename = "assert")]

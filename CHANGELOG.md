@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- A step's captures were taken in a random order, so with two failing captures the one reported could change between runs. They are now taken in the order written.
 - `tarn run -v` printed each request's URL unmasked; it now masks secret values (redacted env vars and captures, API keys) as reports do.
 - A bearer token or a cookie whose value contained `{{` was interpolated a second time; credentials and cookies are now added after the request's templates are resolved.
 - A captured value or env var that contained `{{ … }}` (e.g. an API that stores templates) failed the next step as an unresolved template. Unresolved templates are now recorded while a template is interpolated, so the text it produces is never mistaken for one; an unresolved key of a JSON body is now reported too.
