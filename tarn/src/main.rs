@@ -1218,19 +1218,7 @@ fn run_command(
         };
         let run_report_path = run_directory.as_ref().map(|d| d.join("report.json"));
 
-        // Compose the per-run output targets: primary archive first
-        // (so writes hit the immutable run dir before the pointer copy
-        // lands), then any user-supplied targets.
-        let mut targets = base_output_targets.clone();
-        if let Some(ref p) = run_report_path {
-            targets.insert(
-                0,
-                OutputTarget {
-                    format: OutputFormat::Json,
-                    path: Some(p.clone()),
-                },
-            );
-        }
+        let targets = base_output_targets.clone();
 
         let state_ctx = StateContext {
             workspace_root: workspace_root.clone(),
@@ -1282,7 +1270,7 @@ fn run_command(
                         pointer.display(),
                         e
                     );
-                } else {
+                } else if report_json_path.is_some() {
                     eprintln!("json report saved to {}", pointer.display());
                 }
             }
@@ -1529,15 +1517,31 @@ fn execute_run(
     // still run.
     let suppress_stdout_outputs = ndjson || agent;
 
-    if let Err(e) = emit_run_outputs(
-        &run_result,
-        output_targets,
-        json_output_mode,
-        render_opts,
-        streamed_human_to_stdout,
-        suppress_stdout_outputs,
-        state_context.rerun_source.as_ref(),
-    ) {
+    // The run's own `report.json`, written before the user's targets so
+    // it lands in the archive before `.tarn/last-run.json` copies it.
+    let archive = state_context.run_directory.as_ref().map(|dir| {
+        let report = tarn::report::json::render_with_rerun_source(
+            &run_result,
+            json_output_mode,
+            render_opts,
+            state_context.rerun_source.as_ref(),
+        );
+        let path = dir.join("report.json");
+        write_output_file(&path, &report)
+            .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
+    });
+
+    if let Err(e) = archive.unwrap_or(Ok(())).and_then(|()| {
+        emit_run_outputs(
+            &run_result,
+            output_targets,
+            json_output_mode,
+            render_opts,
+            streamed_human_to_stdout,
+            suppress_stdout_outputs,
+            state_context.rerun_source.as_ref(),
+        )
+    }) {
         eprintln!("Error: {}", e);
         // Still flush `state.json` so the LLM can observe the
         // failed run even when report emission blew up.
