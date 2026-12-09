@@ -3124,6 +3124,63 @@ tests:
     assert_eq!(failures[0]["assertion"], "status");
 }
 
+/// Run from a folder below the project root, `done` names the report the
+/// run archived under the root's `.tarn/runs/`, so a consumer need not
+/// know where the root is.
+#[test]
+fn ndjson_done_names_the_archived_report_from_a_subfolder() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("tarn.config.yaml"), "test_dir: api\n").unwrap();
+    let sub = dir.path().join("api");
+    fs::create_dir(&sub).unwrap();
+    fs::write(
+        sub.join("dry.tarn.yaml"),
+        "name: dry\nsteps:\n  - name: closed port\n    request:\n      method: GET\n      url: http://127.0.0.1:1/\n",
+    )
+    .unwrap();
+
+    let output = tarn()
+        .current_dir(&sub)
+        .args(["run", "--ndjson"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let done: serde_json::Value =
+        serde_json::from_str(stdout.lines().last().expect("a done line")).unwrap();
+    assert_eq!(done["event"], "done", "{stdout}");
+
+    let run_id = done["run_id"].as_str().expect("run_id");
+    let report = std::path::PathBuf::from(done["report"].as_str().expect("report"));
+    let runs = dir.path().join(".tarn").join("runs");
+    assert_eq!(
+        report.canonicalize().unwrap(),
+        runs.join(run_id)
+            .join("report.json")
+            .canonicalize()
+            .unwrap()
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert_eq!(parsed["summary"]["status"], "FAILED");
+    assert!(
+        !sub.join(".tarn").exists(),
+        "nothing archived in the subfolder"
+    );
+
+    // `--no-last-run-json` archives nothing, and `done` names nothing.
+    let output = tarn()
+        .current_dir(&sub)
+        .args(["run", "--ndjson", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let done: serde_json::Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert!(
+        done.get("report").is_none() && done.get("run_id").is_none(),
+        "{done}"
+    );
+}
+
 #[test]
 fn ndjson_conflicts_with_non_human_stdout_format() {
     let dir = TempDir::new().unwrap();
