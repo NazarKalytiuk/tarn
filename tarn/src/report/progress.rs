@@ -17,8 +17,22 @@ use std::sync::Mutex;
 /// apply the same masking the final report would.
 #[derive(Debug)]
 pub struct ReportContext<'a> {
+    /// The file's `name:`; a test with the same name (a flat `steps:`
+    /// file) gets no header of its own under the file's.
+    pub file_name: &'a str,
     pub redaction: &'a RedactionConfig,
     pub redacted_values: &'a [String],
+}
+
+impl<'a> ReportContext<'a> {
+    /// The context of a finished file.
+    pub fn of(file: &'a FileResult) -> Self {
+        Self {
+            file_name: &file.name,
+            redaction: &file.redaction,
+            redacted_values: &file.redacted_values,
+        }
+    }
 }
 
 /// Whether the progress reporter is running under sequential or parallel
@@ -95,12 +109,7 @@ impl ProgressReporter for HumanProgress {
         if self.mode != ProgressMode::Sequential {
             return;
         }
-        self.write(&human::render_test_block(
-            test,
-            ctx.redaction,
-            ctx.redacted_values,
-            self.opts,
-        ));
+        self.write(&human::render_test_block(test, ctx, self.opts));
     }
 
     fn teardown_finished(&self, results: &[StepResult], ctx: &ReportContext) {
@@ -137,13 +146,9 @@ impl ProgressReporter for HumanProgress {
                     &file.redacted_values,
                     self.opts,
                 ));
+                let ctx = ReportContext::of(file);
                 for test in &file.test_results {
-                    block.push_str(&human::render_test_block(
-                        test,
-                        &file.redaction,
-                        &file.redacted_values,
-                        self.opts,
-                    ));
+                    block.push_str(&human::render_test_block(test, &ctx, self.opts));
                 }
                 block.push_str(&human::render_teardown_block(
                     &file.teardown_results,
@@ -501,6 +506,7 @@ mod tests {
             ProgressMode::Sequential,
         );
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };
@@ -527,6 +533,7 @@ mod tests {
             ProgressMode::Sequential,
         );
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };
@@ -580,6 +587,7 @@ mod tests {
             ProgressMode::Parallel,
         );
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };
@@ -615,6 +623,7 @@ mod tests {
             ProgressMode::Sequential,
         );
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };
@@ -678,6 +687,7 @@ mod tests {
         let progress =
             NdjsonProgress::new(Box::new(SharedWriter(buf.clone())), ProgressMode::Parallel);
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };
@@ -764,6 +774,7 @@ mod tests {
             ProgressMode::Sequential,
         );
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };
@@ -787,6 +798,7 @@ mod tests {
             ProgressMode::Sequential,
         );
         let ctx = ReportContext {
+            file_name: "a suite",
             redaction: &RedactionConfig::default(),
             redacted_values: &[],
         };

@@ -1,6 +1,8 @@
 use crate::assert::hints::step_hints;
 use crate::assert::types::{FailureCategory, FileResult, RunResult, StepResult, TestResult};
 use crate::model::RedactionConfig;
+use crate::report::failure::{response_body_preview, HUMAN_BODY_PREVIEW_CHARS};
+use crate::report::progress::ReportContext;
 use crate::report::redaction::sanitize_assertion;
 use crate::report::RenderOptions;
 use colored::Colorize;
@@ -93,28 +95,25 @@ pub fn render_setup_block(
     out
 }
 
-/// Render a single test group block (header + steps).
-pub fn render_test_block(
-    test: &TestResult,
-    redaction: &RedactionConfig,
-    redacted_values: &[String],
-    opts: RenderOptions,
-) -> String {
+/// Render a single test group block (header + steps). A test named
+/// like its file (a flat `steps:` file) has no header of its own: the
+/// file header above already names it.
+pub fn render_test_block(test: &TestResult, ctx: &ReportContext, opts: RenderOptions) -> String {
     if opts.only_failed && test.passed {
         return String::new();
     }
     let mut out = String::new();
     out.push('\n');
-    if let Some(ref desc) = test.description {
-        out.push_str(&format!("   {} — {}\n", test.name.bold(), desc.dimmed()));
-    } else {
-        out.push_str(&format!("   {}\n", test.name.bold()));
+    match &test.description {
+        Some(desc) => out.push_str(&format!("   {} — {}\n", test.name.bold(), desc.dimmed())),
+        None if test.name == ctx.file_name => {}
+        None => out.push_str(&format!("   {}\n", test.name.bold())),
     }
     for step in &test.step_results {
         if opts.only_failed && step.passed {
             continue;
         }
-        render_step_into(&mut out, step, redaction, redacted_values);
+        render_step_into(&mut out, step, ctx.redaction, ctx.redacted_values);
     }
     out
 }
@@ -151,13 +150,9 @@ fn render_file(output: &mut String, file_result: &FileResult, opts: RenderOption
         &file_result.redacted_values,
         opts,
     ));
+    let ctx = ReportContext::of(file_result);
     for test in &file_result.test_results {
-        output.push_str(&render_test_block(
-            test,
-            &file_result.redaction,
-            &file_result.redacted_values,
-            opts,
-        ));
+        output.push_str(&render_test_block(test, &ctx, opts));
     }
     output.push_str(&render_teardown_block(
         &file_result.teardown_results,
@@ -240,11 +235,19 @@ fn render_step_into(
             step.duration_ms
         ));
         render_step_description_into(output, step);
-        // Show failure details
+        // Failure details, then the response body (enough to read the
+        // server's error), then hints.
         let failures = step.failures();
         let hints = step_hints(step);
+        let body =
+            response_body_preview(step, redaction, redacted_values, HUMAN_BODY_PREVIEW_CHARS).map(
+                |preview| {
+                    let status = step.response_info.as_ref().map_or(0, |r| r.status);
+                    format!("response {status}: {preview}")
+                },
+            );
         let failure_count = failures.len();
-        let hint_count = hints.len();
+        let hint_count = hints.len() + usize::from(body.is_some());
         for (i, failure) in failures.iter().enumerate() {
             let failure = sanitize_assertion(failure, redaction, redacted_values);
             // Reserve the closing `└─` for the very last line we emit
@@ -276,7 +279,7 @@ fn render_step_into(
         // the raw failure messages. Each hint renders as a dimmed
         // `note:` line so it's visibly separate from the failure
         // itself and does not masquerade as a new assertion failure.
-        for (i, hint) in hints.iter().enumerate() {
+        for (i, hint) in body.iter().chain(hints.iter()).enumerate() {
             let is_last_line = i == hint_count - 1;
             let connector = if is_last_line { "└─" } else { "├─" };
             output.push_str(&format!("     {} {}\n", connector.dimmed(), hint.dimmed()));
@@ -994,5 +997,110 @@ mod tests {
             output
         );
         assert!(output.contains("✓ GET /x"));
+    }
+
+    fn first_step(result: &mut RunResult) -> &mut StepResult {
+        &mut result.file_results[0].test_results[0].step_results[0]
+    }
+
+    fn lines_with(output: &str, needle: &str) -> usize {
+        strip_ansi(output)
+            .lines()
+            .filter(|l| l.trim() == needle)
+            .count()
+    }
+
+    #[test]
+    fn a_flat_files_test_has_no_header_of_its_own() {
+        let mut result = make_run_result(true);
+        let test = &mut result.file_results[0].test_results[0];
+        test.name = "Test Suite".into();
+        test.description = None;
+        let output = render(&result);
+        assert_eq!(lines_with(&output, "● Test Suite"), 1, "{output}");
+        assert_eq!(lines_with(&output, "Test Suite"), 0, "{output}");
+        assert!(strip_ansi(&output).contains("✓ Check status"));
+    }
+
+    #[test]
+    fn named_tests_keep_their_header() {
+        // Another name, or the file's name with a description.
+        let output = render(&make_run_result(true));
+        assert!(strip_ansi(&output).contains("my_test — A test"), "{output}");
+
+        let mut result = make_run_result(true);
+        result.file_results[0].test_results[0].description = None;
+        assert_eq!(lines_with(&render(&result), "my_test"), 1);
+
+        let mut result = make_run_result(true);
+        result.file_results[0].test_results[0].name = "Test Suite".into();
+        assert!(strip_ansi(&render(&result)).contains("Test Suite — A test"));
+    }
+
+    fn failed_with_body(body: serde_json::Value) -> RunResult {
+        let mut result = make_run_result(false);
+        first_step(&mut result).response_info = Some(ResponseInfo {
+            status: 404,
+            headers: HashMap::new(),
+            body: Some(body),
+        });
+        result
+    }
+
+    #[test]
+    fn a_failed_step_shows_the_response_body_last() {
+        let output = strip_ansi(&render(&failed_with_body(
+            serde_json::json!({"error": "user 42 not found"}),
+        )));
+        assert!(
+            output.contains(
+                "├─ Expected HTTP status 200, got 404\n     └─ response 404: {\"error\":\"user 42 not found\"}"
+            ),
+            "{output}"
+        );
+    }
+
+    fn body_line(result: &RunResult) -> String {
+        let output = strip_ansi(&render(result));
+        output
+            .lines()
+            .find(|l| l.contains("response 404: "))
+            .unwrap_or_else(|| panic!("{output}"))
+            .to_string()
+    }
+
+    #[test]
+    fn the_response_body_is_redacted() {
+        let mut result = failed_with_body(serde_json::json!({"token": "s3cr3t-value"}));
+        result.file_results[0].redacted_values = vec!["s3cr3t-value".into()];
+        let line = body_line(&result);
+        assert!(line.ends_with(r#"response 404: {"token":"***"}"#), "{line}");
+    }
+
+    #[test]
+    fn a_long_response_body_is_cut_short() {
+        let line = body_line(&failed_with_body(
+            serde_json::json!({"padding": "x".repeat(1000)}),
+        ));
+        assert!(line.ends_with("...<truncated: 1014 bytes>"), "{line}");
+        assert!(line.len() < HUMAN_BODY_PREVIEW_CHARS + 60, "{}", line.len());
+    }
+
+    #[test]
+    fn no_body_line_without_a_body_or_for_passing_and_skipped_steps() {
+        let output = strip_ansi(&render(&make_run_result(false)));
+        assert!(!output.contains("response 404"), "{output}");
+        assert!(
+            output.contains("└─ Expected HTTP status 200, got 404"),
+            "{output}"
+        );
+
+        let mut result = failed_with_body(serde_json::json!({"ok": true}));
+        first_step(&mut result).passed = true;
+        assert!(!strip_ansi(&render(&result)).contains("response 404"));
+
+        let mut result = failed_with_body(serde_json::json!({"ok": true}));
+        first_step(&mut result).error_category = Some(FailureCategory::SkippedDueToFailFast);
+        assert!(!strip_ansi(&render(&result)).contains("response 404"));
     }
 }
