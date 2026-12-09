@@ -98,7 +98,7 @@ const assertionsSchema = z.object({
 const requestSchema = z.object({
   method: z.string(),
   url: z.string(),
-  headers: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   body: z.unknown().optional(),
   /** A `body_file` sent byte for byte (non-JSON Content-Type); `body` is null. */
   body_file: z.object({ path: z.string(), bytes: z.number() }).optional(),
@@ -106,7 +106,7 @@ const requestSchema = z.object({
 
 const responseSchema = z.object({
   status: z.number(),
-  headers: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   body: z.unknown().optional(),
 });
 
@@ -140,7 +140,7 @@ export const testResultSchema = z.object({
   steps: z.array(stepResultSchema),
   /** The test's own `teardown:` steps; absent when it has none. */
   teardown: z.array(stepResultSchema).optional(),
-  captures: z.record(z.unknown()).optional(),
+  captures: z.record(z.string(), z.unknown()).optional(),
 });
 
 export const fileResultSchema = z.object({
@@ -270,7 +270,7 @@ export const benchResultSchema = z.object({
       tls: latencyStatsSchema.nullable().optional(),
     })
     .optional(),
-  status_codes: z.record(z.number()).optional(),
+  status_codes: z.record(z.string(), z.number()).optional(),
   errors: z.array(z.string()).optional(),
   gates: z.array(benchGateSchema).optional(),
   passed_gates: z.boolean().optional(),
@@ -366,7 +366,7 @@ export function parseScopedListResult(raw: string): ScopedListResult {
 const envEntrySchema = z.object({
   name: z.string(),
   source_file: z.string(),
-  vars: z.record(z.string()),
+  vars: z.record(z.string(), z.string()),
 });
 
 export const envReportSchema = z.object({
