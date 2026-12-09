@@ -1678,8 +1678,9 @@ For Cursor, add to `.cursor/mcp.json`:
 
 | Tool | Description |
 |------|-------------|
-| `tarn_run` | Run tests, returns structured JSON results |
+| `tarn_run` | Run tests (narrowed by `tag` and `select`), returns structured JSON results |
 | `tarn_validate` | Validate YAML syntax without executing |
+| `tarn_lint` | Lint test files for likely mistakes (rules TL001–TL008, as `tarn lint`) |
 | `tarn_list` | List all tests and their steps |
 | `tarn_fix_plan` | Prioritized next actions for a run: `run_id` (e.g. `"last"`), the `report` of a `tarn_run` (any `report_mode`), or, with neither, a fresh run |
 

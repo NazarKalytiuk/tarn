@@ -30,8 +30,11 @@ The `plugin/skills/tarn-api-testing/` directory is the canonical home for the Ta
 
 - `tarn_list`
 - `tarn_validate`
+- `tarn_lint`
 - `tarn_run`
 - `tarn_fix_plan`
+
+Without `path`, a tool uses the project's `test_dir` (from `tarn.config.yaml`, `tests` by default). Every tool rejects an argument its schema does not declare, naming the closest declared one, so a misspelt parameter never silently falls back to a default. `tarn_run` takes `select` — `FILE[::TEST[::STEP]]` selectors, one string or an array — like `tarn run --select`.
 
 ### `cwd` parameter
 

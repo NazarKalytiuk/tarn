@@ -4184,7 +4184,7 @@ fn lint_command(
 
     if json_format {
         let findings_json: Vec<serde_json::Value> =
-            visible.iter().map(|(_, f)| finding_to_json(f)).collect();
+            visible.iter().map(|(_, f)| f.to_json()).collect();
         let mut output = serde_json::json!({
             "schema_version": 1,
             "files_scanned": files.len(),
@@ -4234,19 +4234,6 @@ fn lint_command(
     } else {
         1
     }
-}
-
-fn finding_to_json(f: &tarn::lint::Finding) -> serde_json::Value {
-    serde_json::json!({
-        "rule_id": f.rule_id,
-        "severity": f.severity.as_str(),
-        "file": f.file,
-        "line": f.line,
-        "column": f.column,
-        "step_path": f.step_path,
-        "message": f.message,
-        "hint": f.hint,
-    })
 }
 
 fn render_findings_human(findings: &[&(String, tarn::lint::Finding)]) {
