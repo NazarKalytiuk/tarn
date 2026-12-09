@@ -41,6 +41,11 @@ impl FlakyServer {
     }
 
     fn start(initial_failures: usize) -> Self {
+        Self::start_with(move |n, _| n < initial_failures)
+    }
+
+    /// Answers 500 to the requests `fail(index, raw_request)` picks.
+    fn start_with(fail: impl Fn(usize, &str) -> bool + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -53,7 +58,7 @@ impl FlakyServer {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let n = counter.fetch_add(1, Ordering::SeqCst);
-                        handle_one(stream, n < initial_failures);
+                        handle_one(stream, |request| fail(n, request));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(5));
@@ -84,10 +89,11 @@ impl Drop for FlakyServer {
     }
 }
 
-fn handle_one(mut stream: TcpStream, fail: bool) {
+fn handle_one(mut stream: TcpStream, fail: impl FnOnce(&str) -> bool) {
     let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
     let mut buf = [0u8; 2048];
-    let _ = stream.read(&mut buf);
+    let read = stream.read(&mut buf).unwrap_or(0);
+    let fail = fail(&String::from_utf8_lossy(&buf[..read]));
     let body = b"{\"ok\":true}";
     let status_line = if fail {
         "HTTP/1.1 500 Internal Server Error"
@@ -524,4 +530,73 @@ fn tarn_run_with_unknown_env_is_an_error_before_any_run() {
         err.message
     );
     assert!(!tmp.path().join(".tarn/runs").exists());
+}
+
+/// Every `latest-passed.json` under `dir`.
+fn latest_passed_fixtures(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(latest_passed_fixtures(&path));
+        } else if path.file_name().is_some_and(|n| n == "latest-passed.json") {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn tarn_run_applies_project_defaults_and_redaction_and_records_fixtures() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // The API rejects any request without the header the project's
+    // `defaults:` adds, so the run passes only if MCP applies them.
+    let server =
+        FlakyServer::start_with(|_, request| !request.to_lowercase().contains("x-team: api"));
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+    std::fs::write(
+        tmp.path().join("tarn.config.yaml"),
+        "test_dir: tests\ndefaults:\n  headers:\n    X-Team: api\nredaction:\n  headers: [x-team]\n",
+    )
+    .unwrap();
+    // A failing step, so the report carries its request headers.
+    std::fs::write(
+        tmp.path().join("tests/created.tarn.yaml"),
+        "name: created\nsteps:\n  - name: expects 201\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/users\"\n    assert:\n      status: 201\n",
+    )
+    .unwrap();
+
+    let resp = tarn_mcp::tools::tarn_run_agent(&json!({
+        "cwd": tmp.path().to_string_lossy(),
+        "path": "tests",
+    }))
+    .unwrap();
+    let report_path = resp["artifacts"]["report"].as_str().unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(report_path).unwrap()).unwrap();
+    let file = |suffix: &str| {
+        report["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["file"].as_str().unwrap().ends_with(suffix))
+            .unwrap()
+            .clone()
+    };
+
+    assert_eq!(file("users.tarn.yaml")["status"], "PASSED", "{report}");
+    let created = file("created.tarn.yaml");
+    let headers = &created["tests"][0]["steps"][0]["request"]["headers"];
+    assert_eq!(headers["X-Team"], "***", "{created}");
+
+    let fixtures = latest_passed_fixtures(&tmp.path().join(".tarn/fixtures"));
+    assert_eq!(
+        fixtures.len(),
+        1,
+        "one passing step, one fixture: {fixtures:?}"
+    );
 }

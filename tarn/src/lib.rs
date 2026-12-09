@@ -23,6 +23,7 @@ pub mod outline;
 pub mod parser;
 pub(crate) mod parser_locations;
 pub mod path_util;
+pub mod project;
 pub mod regex_cache;
 pub mod report;
 pub mod runner;
