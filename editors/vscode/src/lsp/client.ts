@@ -55,7 +55,10 @@ export const REVEAL_OUTPUT_CHANNEL_ON_NEVER = 4;
  * @param binaryPath Absolute path or PATH-resolvable command
  *   returned by {@link resolveTarnLspBinary}.
  */
-export function buildClientOptions(binaryPath: string): {
+export function buildClientOptions(
+  binaryPath: string,
+  clientCommands: readonly string[] = [],
+): {
   serverOptions: ServerOptions;
   clientOptions: LanguageClientOptions;
 } {
@@ -103,9 +106,30 @@ export function buildClientOptions(binaryPath: string): {
     // LSP scaffold should never see a popup — that is the whole
     // point of the dual-host migration plan.
     revealOutputChannelOn: REVEAL_OUTPUT_CHANNEL_ON_NEVER,
+    // `vscode-languageclient` registers a VS Code command for every
+    // command the server advertises, and fails to start when one is
+    // already registered. The extension implements some of tarn-lsp's
+    // command ids itself (`tarn.runFile`, `tarn.debugTest`, ...); the
+    // server leaves the ones named here out of what it advertises.
+    initializationOptions: { clientCommands: [...clientCommands] },
   };
 
   return { serverOptions, clientOptions };
+}
+
+/**
+ * The command ids an extension's `package.json` contributes: the
+ * commands this extension implements itself.
+ */
+export function contributedCommandIds(packageJson: unknown): string[] {
+  const commands = (packageJson as { contributes?: { commands?: unknown } } | undefined)
+    ?.contributes?.commands;
+  if (!Array.isArray(commands)) {
+    return [];
+  }
+  return commands
+    .map((entry) => (entry as { command?: unknown } | undefined)?.command)
+    .filter((id): id is string => typeof id === "string");
 }
 
 /**
@@ -152,7 +176,10 @@ export async function startTarnLspClient(
     "vscode-languageclient/node.js"
   )) as typeof import("vscode-languageclient/node");
 
-  const { serverOptions, clientOptions } = buildClientOptions(binaryPath);
+  const { serverOptions, clientOptions } = buildClientOptions(
+    binaryPath,
+    contributedCommandIds(context.extension.packageJSON),
+  );
 
   const client = new lc.LanguageClient(
     TARN_LSP_CLIENT_ID,

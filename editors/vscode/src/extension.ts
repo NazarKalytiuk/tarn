@@ -453,12 +453,9 @@ export async function activate(
         } catch {
           return undefined;
         }
-        try {
-          tarnLspClient = await startTarnLspClient(context, resolvedPath);
-        } catch {
-          tarnLspClient = undefined;
-          return undefined;
-        }
+        // A client that fails to start is the failure under test:
+        // let it reject rather than report "not available".
+        tarnLspClient = await startTarnLspClient(context, resolvedPath);
         if (!tarnLspClient) {
           return undefined;
         }

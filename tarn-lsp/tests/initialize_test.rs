@@ -401,3 +401,109 @@ fn recv_response(conn: &Connection, expected: &RequestId) -> Response {
         }
     }
 }
+
+/// A client that implements some commands itself names them in
+/// `initializationOptions.clientCommands`; the server leaves them out of
+/// `executeCommandProvider.commands` (vscode-languageclient registers
+/// every advertised command and fails on one the extension already
+/// has) but still executes them.
+#[test]
+fn commands_the_client_implements_are_not_advertised_but_still_run() {
+    let (server_conn, client_conn) = Connection::memory();
+    let server_thread = thread::spawn(move || {
+        tarn_lsp::run_with_connection(server_conn).expect("server loop failed");
+    });
+
+    let initialize_params = InitializeParams {
+        capabilities: ClientCapabilities::default(),
+        initialization_options: Some(serde_json::json!({
+            "clientCommands": ["tarn.runFile", "tarn.debugTest", "tarn.notAServerCommand"]
+        })),
+        ..Default::default()
+    };
+    let init_id: RequestId = 1.into();
+    client_conn
+        .sender
+        .send(Message::Request(Request {
+            id: init_id.clone(),
+            method: Initialize::METHOD.to_owned(),
+            params: serde_json::to_value(initialize_params).unwrap(),
+        }))
+        .unwrap();
+    let result = recv_response(&client_conn, &init_id)
+        .result
+        .expect("initialize must return a result");
+    let caps: ServerCapabilities = serde_json::from_value(result["capabilities"].clone()).unwrap();
+    let advertised = caps.execute_command_provider.unwrap().commands;
+    let mut expected: Vec<String> = tarn_lsp::server_capabilities()
+        .execute_command_provider
+        .unwrap()
+        .commands
+        .into_iter()
+        .filter(|c| c != "tarn.runFile" && c != "tarn.debugTest")
+        .collect();
+    expected.sort();
+    let mut advertised_sorted = advertised.clone();
+    advertised_sorted.sort();
+    assert_eq!(advertised_sorted, expected);
+    assert!(advertised.iter().any(|c| c == "tarn.runTest"));
+
+    client_conn
+        .sender
+        .send(Message::Notification(Notification {
+            method: Initialized::METHOD.to_owned(),
+            params: serde_json::json!({}),
+        }))
+        .unwrap();
+
+    // The server still answers a command it did not advertise.
+    let exec_id: RequestId = 2.into();
+    client_conn
+        .sender
+        .send(Message::Request(Request {
+            id: exec_id.clone(),
+            method: "workspace/executeCommand".to_owned(),
+            params: serde_json::json!({ "command": "tarn.debugTest", "arguments": [] }),
+        }))
+        .unwrap();
+    let exec = recv_response(&client_conn, &exec_id);
+    assert!(
+        exec.error
+            .as_ref()
+            .map(|e| e.code != lsp_server::ErrorCode::MethodNotFound as i32)
+            .unwrap_or(true),
+        "tarn.debugTest must still be dispatched: {exec:?}"
+    );
+
+    let shutdown_id: RequestId = 3.into();
+    client_conn
+        .sender
+        .send(Message::Request(Request {
+            id: shutdown_id.clone(),
+            method: Shutdown::METHOD.to_owned(),
+            params: serde_json::Value::Null,
+        }))
+        .unwrap();
+    let _ = recv_response(&client_conn, &shutdown_id);
+    client_conn
+        .sender
+        .send(Message::Notification(Notification {
+            method: Exit::METHOD.to_owned(),
+            params: serde_json::Value::Null,
+        }))
+        .unwrap();
+    drop(client_conn);
+    server_thread.join().expect("server thread panicked");
+}
+
+#[test]
+fn without_client_commands_every_command_is_advertised() {
+    assert_eq!(
+        tarn_lsp::server_capabilities_for(None),
+        tarn_lsp::server_capabilities()
+    );
+    assert_eq!(
+        tarn_lsp::server_capabilities_for(Some(&serde_json::json!({ "other": 1 }))),
+        tarn_lsp::server_capabilities()
+    );
+}

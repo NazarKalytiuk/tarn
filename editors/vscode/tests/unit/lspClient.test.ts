@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildClientOptions,
+  contributedCommandIds,
   REVEAL_OUTPUT_CHANNEL_ON_NEVER,
   TARN_LSP_CLIENT_ID,
   TARN_LSP_CLIENT_NAME,
@@ -26,6 +27,16 @@ import {
  */
 
 describe("buildClientOptions: pure builder", () => {
+  it("names the commands the extension implements in initializationOptions", () => {
+    const { clientOptions } = buildClientOptions("tarn-lsp", ["tarn.runFile", "tarn.debugTest"]);
+    expect(clientOptions.initializationOptions).toEqual({
+      clientCommands: ["tarn.runFile", "tarn.debugTest"],
+    });
+    expect(buildClientOptions("tarn-lsp").clientOptions.initializationOptions).toEqual({
+      clientCommands: [],
+    });
+  });
+
   it("uses the supplied binary path as the run/debug command", () => {
     const { serverOptions } = buildClientOptions("/abs/path/to/tarn-lsp");
     const opts = serverOptions as unknown as {
@@ -133,5 +144,38 @@ describe("inlined constants match vscode-languageclient/node enums", () => {
     const lc = await tryImportLc();
     if (!lc) return;
     expect(lc.State.Running).toBe(2);
+  });
+});
+
+describe("contributedCommandIds", () => {
+  it("lists every command id package.json contributes", () => {
+    expect(
+      contributedCommandIds({
+        contributes: { commands: [{ command: "tarn.runFile", title: "x" }, { command: "tarn.debugTest" }] },
+      }),
+    ).toEqual(["tarn.runFile", "tarn.debugTest"]);
+  });
+
+  it.each([undefined, {}, { contributes: {} }, { contributes: { commands: "x" } }])(
+    "is empty for a manifest without a command list (%j)",
+    (manifest) => {
+      expect(contributedCommandIds(manifest)).toEqual([]);
+    },
+  );
+
+  it("skips entries without a string id", () => {
+    expect(
+      contributedCommandIds({ contributes: { commands: [{ command: 3 }, null, { command: "tarn.a" }] } }),
+    ).toEqual(["tarn.a"]);
+  });
+
+  it("covers the ids the extension shares with tarn-lsp", () => {
+    // These ids are both extension commands and tarn-lsp commands; if
+    // one stopped being contributed, the language client would fail to
+    // start again (duplicate command registration).
+    const manifest = require("../../package.json");
+    expect(contributedCommandIds(manifest)).toEqual(
+      expect.arrayContaining(["tarn.runFile", "tarn.debugTest", "tarn.diffLastPassing"]),
+    );
   });
 });

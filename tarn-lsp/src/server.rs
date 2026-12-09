@@ -43,7 +43,7 @@ use lsp_types::{
     InitializeParams, ReferenceParams, RenameParams, TextDocumentPositionParams, Url,
 };
 
-use crate::capabilities::server_capabilities;
+use crate::capabilities::server_capabilities_for;
 use crate::code_actions;
 use crate::code_lens;
 use crate::commands;
@@ -231,7 +231,7 @@ pub fn run_with_connection(connection: Connection) -> Result<(), Box<dyn Error +
         });
 
     let initialize_result = serde_json::json!({
-        "capabilities": server_capabilities(),
+        "capabilities": server_capabilities_for(params.initialization_options.as_ref()),
         "serverInfo": {
             "name": SERVER_NAME,
             "version": SERVER_VERSION,
