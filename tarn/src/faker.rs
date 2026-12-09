@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::sync::OnceLock;
 
 use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
+use rand::{Rng, SeedableRng};
 
 static FAKER_SEED: OnceLock<Option<u64>> = OnceLock::new();
 
@@ -49,7 +49,7 @@ thread_local! {
 ///      was installed via [`init_seed_from_sources`].
 ///   3. A fresh [`rand::rng`] handle (non-deterministic, original
 ///      behavior).
-pub fn with_rng<T>(f: impl FnOnce(&mut dyn RngCore) -> T) -> T {
+pub fn with_rng<T>(f: impl FnOnce(&mut dyn Rng) -> T) -> T {
     let has_tls = SEEDED_RNG.with(|cell| cell.borrow().is_some());
     if has_tls {
         return SEEDED_RNG.with(|cell| {
@@ -91,7 +91,7 @@ pub(crate) fn reset_for_test(seed: Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::Rng;
+    use rand::RngExt;
 
     #[test]
     fn installed_thread_seed_is_deterministic() {
