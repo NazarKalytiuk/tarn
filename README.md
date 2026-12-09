@@ -1681,7 +1681,7 @@ For Cursor, add to `.cursor/mcp.json`:
 | `tarn_run` | Run tests, returns structured JSON results |
 | `tarn_validate` | Validate YAML syntax without executing |
 | `tarn_list` | List all tests and their steps |
-| `tarn_fix_plan` | Analyze a Tarn JSON report and return prioritized next actions |
+| `tarn_fix_plan` | Prioritized next actions for a run: `run_id` (e.g. `"last"`), the `report` of a `tarn_run` (any `report_mode`), or, with neither, a fresh run |
 
 The MCP server lets your AI agent write `.tarn.yaml` tests, execute them, parse structured results, and iterate &mdash; all without leaving the editor.
 
@@ -1690,7 +1690,7 @@ Typical agent loop:
 1. `tarn_list` to discover tests and steps
 2. `tarn_validate` after generating YAML
 3. `tarn_run` to get structured failures
-4. `tarn_fix_plan` to turn the latest report into machine-friendly next steps
+4. `tarn_fix_plan` with `run_id: "last"` to turn the latest run into machine-friendly next steps
 5. inspect `failure_category`, `error_code`, `assertions.failures`, and optional `request`/`response`
 6. patch the test or application code
 7. rerun until summary status is `PASSED`

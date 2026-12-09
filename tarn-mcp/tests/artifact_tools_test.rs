@@ -492,3 +492,48 @@ fn env_resolution_parity_between_process_cwd_and_explicit_cwd() {
         Some(0)
     );
 }
+
+#[test]
+fn tarn_fix_plan_plans_from_a_run_on_disk_or_the_default_run_report() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::fails_first_n(usize::MAX);
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+    let cwd = tmp.path().to_string_lossy().to_string();
+
+    // The default report_mode is `agent`, whose report has no `files`.
+    let run = tarn_mcp::tools::tarn_run(&json!({ "cwd": cwd, "path": "tests" }))
+        .expect("run returns even on failure");
+    assert_eq!(run["report_mode"], json!("agent"));
+    assert!(run["report"].get("files").is_none());
+
+    let check = |plan: serde_json::Value| {
+        assert_eq!(plan["status"], json!("FAILED"), "{plan}");
+        assert_eq!(plan["failed_steps"], json!(1), "{plan}");
+        assert_eq!(plan["items"][0]["step"], json!("ping"), "{plan}");
+        assert_eq!(
+            plan["next_action"],
+            json!("Expected HTTP status 200, got 500"),
+            "{plan}"
+        );
+    };
+    check(
+        tarn_mcp::tools::tarn_fix_plan(&json!({ "cwd": cwd, "report": run["report"] }))
+            .expect("agent report plans from its run"),
+    );
+    check(
+        tarn_mcp::tools::tarn_fix_plan(&json!({ "cwd": cwd, "run_id": "last" }))
+            .expect("run_id plans from disk"),
+    );
+    check(
+        tarn_mcp::tools::tarn_fix_plan(&json!({ "cwd": cwd, "run_id": run["run_id"] }))
+            .expect("a literal run id plans from disk"),
+    );
+
+    let unknown = tarn_mcp::tools::tarn_fix_plan(&json!({ "cwd": cwd, "run_id": "nope" }))
+        .expect_err("unknown run id");
+    assert_eq!(unknown.data.as_ref().unwrap()["run_id"], json!("nope"));
+    let bare = tarn_mcp::tools::tarn_fix_plan(&json!({ "cwd": cwd, "report": { "x": 1 } }))
+        .expect_err("a report that is neither full nor names a run");
+    assert!(bare.message.contains("`run_id`"), "{}", bare.message);
+}
