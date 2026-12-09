@@ -9440,3 +9440,62 @@ fn list_exits_two_on_an_unparsable_file() {
         assert_eq!(output.status.code(), Some(2), "{format}");
     }
 }
+
+// C2: validate reports every problem of a file at once, each at its
+// line and column.
+#[test]
+fn validate_reports_every_problem_with_its_position() {
+    let dir = TempDir::new().unwrap();
+    let file = write_test_file(
+        &dir,
+        "many.tarn.yaml",
+        "name: many\nsteps:\n  - name: a\n    request:\n      methd: GET\n      url: \"http://x/{{ $uuidd }}\"\n    assert:\n      body:\n        \"$.id\": { equals: 1 }\n",
+    );
+
+    let output = tarn().args(["validate", &file]).output().unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert!(
+        lines[0].ends_with(&format!(
+            "{file}:5:7: Unknown field 'methd' at root.steps[0].request. Did you mean 'method'?"
+        )),
+        "{stdout}"
+    );
+    assert!(
+        lines[1].contains(&format!("{file}:6:22: unknown built-in function `$uuidd`")),
+        "{stdout}"
+    );
+    assert!(
+        lines[2].contains(&format!("{file}:9:19: Unknown field 'equals'")),
+        "{stdout}"
+    );
+    assert!(lines[2].ends_with("Did you mean 'eq'?"), "{stdout}");
+
+    let output = tarn()
+        .args(["validate", &file, "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let errors = parsed["files"][0]["errors"].as_array().unwrap();
+    let located: Vec<(&str, u64, u64)> = errors
+        .iter()
+        .map(|e| {
+            (
+                e["code"].as_str().unwrap(),
+                e["line"].as_u64().unwrap(),
+                e["column"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        located,
+        vec![
+            ("tarn_validation", 5, 7),
+            ("tarn_validation", 6, 22),
+            ("tarn_validation", 9, 19)
+        ]
+    );
+}

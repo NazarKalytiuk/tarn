@@ -3763,32 +3763,48 @@ fn validate_command(paths: &[String], format: &str, no_default_excludes: bool) -
     }
 }
 
+/// Every diagnostic for one file (see `tarn::validation::validate_document`);
+/// a file that cannot be read is one error.
+fn validate_file(path: &Path) -> Vec<tarn::validation::ValidationMessage> {
+    match std::fs::read_to_string(path) {
+        Ok(source) => tarn::validation::validate_document(path, &source),
+        Err(e) => vec![tarn::validation::ValidationMessage {
+            severity: tarn::validation::Severity::Error,
+            code: tarn::validation::ValidationCode::TarnParse,
+            message: format!("Failed to read {}: {}", path.display(), e),
+            location: None,
+        }],
+    }
+}
+
+fn is_error(message: &tarn::validation::ValidationMessage) -> bool {
+    matches!(message.severity, tarn::validation::Severity::Error)
+}
+
+/// `file:line:column: message`, or `file: message` without a position.
+fn located_message(file: &str, message: &tarn::validation::ValidationMessage) -> String {
+    match &message.location {
+        Some(l) => format!("{}:{}:{}: {}", file, l.line, l.column, message.message),
+        None => format!("{}: {}", file, message.message),
+    }
+}
+
 fn validate_files_human(files: &[String]) -> i32 {
     let mut all_valid = true;
     for file_path in files {
-        let path = Path::new(file_path);
-        match parser::parse_file(path) {
-            Ok(_) => {
-                println!("  ✓ {}", file_path);
-                // Lint pass: surface brittle-pattern warnings after a
-                // successful parse. Warnings never fail validation —
-                // they are advisory so operators can tighten tests
-                // before the next rerun (NAZ-342).
-                for warning in collect_lint_warnings(path) {
-                    let loc = warning
-                        .location
-                        .as_ref()
-                        .map(|l| format!(" ({}:{}:{})", file_path, l.line, l.column))
-                        .unwrap_or_default();
-                    println!("    ⚠ warning{}: {}", loc, warning.message);
-                }
-            }
-            Err(e) => {
-                // Parser errors already start with the file path (and
-                // line:col when known).
-                println!("  ✗ {}", e);
-                all_valid = false;
-            }
+        let messages = validate_file(Path::new(file_path));
+        let (errors, warnings): (Vec<_>, Vec<_>) = messages.iter().partition(|m| is_error(m));
+        if errors.is_empty() {
+            println!("  ✓ {}", file_path);
+        } else {
+            all_valid = false;
+        }
+        for error in errors {
+            println!("  ✗ {}", located_message(file_path, error));
+        }
+        // Brittle-pattern warnings never fail validation (NAZ-342).
+        for warning in warnings {
+            println!("    ⚠ warning: {}", located_message(file_path, warning));
         }
     }
     if all_valid {
@@ -3798,76 +3814,30 @@ fn validate_files_human(files: &[String]) -> i32 {
     }
 }
 
-/// Rerun just the warning-severity pass of `validate_document` on a
-/// parsed file. Returns an empty vector when the file doesn't parse —
-/// the caller has already surfaced that error.
-fn collect_lint_warnings(path: &Path) -> Vec<tarn::validation::ValidationMessage> {
-    let Ok(source) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    tarn::validation::validate_document(path, &source)
-        .into_iter()
-        .filter(|m| matches!(m.severity, tarn::validation::Severity::Warning))
-        .collect()
+fn message_json(message: &tarn::validation::ValidationMessage) -> serde_json::Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("code".into(), message.code.as_str().into());
+    obj.insert("message".into(), message.message.clone().into());
+    if let Some(loc) = &message.location {
+        obj.insert("line".into(), loc.line.into());
+        obj.insert("column".into(), loc.column.into());
+    }
+    serde_json::Value::Object(obj)
 }
 
 fn validate_files_json(files: &[String]) -> i32 {
     let mut all_valid = true;
     let mut file_entries = Vec::with_capacity(files.len());
     for file_path in files {
-        let path = Path::new(file_path);
-        let errors = collect_validation_errors(path);
+        let messages = validate_file(Path::new(file_path));
+        let (errors, warnings): (Vec<_>, Vec<_>) = messages.iter().partition(|m| is_error(m));
         let valid = errors.is_empty();
-        if !valid {
-            all_valid = false;
-        }
-        let error_json: Vec<serde_json::Value> = errors
-            .iter()
-            .map(|err| {
-                let mut obj = serde_json::Map::new();
-                obj.insert(
-                    "message".into(),
-                    serde_json::Value::String(err.message.clone()),
-                );
-                if let Some(line) = err.line {
-                    obj.insert("line".into(), serde_json::Value::from(line));
-                }
-                if let Some(col) = err.column {
-                    obj.insert("column".into(), serde_json::Value::from(col));
-                }
-                serde_json::Value::Object(obj)
-            })
-            .collect();
-        // Warnings only appear when the file parsed successfully. They
-        // are advisory and do not flip `valid` to false.
-        let warnings_json: Vec<serde_json::Value> = if valid {
-            collect_lint_warnings(path)
-                .iter()
-                .map(|warning| {
-                    let mut obj = serde_json::Map::new();
-                    obj.insert(
-                        "code".into(),
-                        serde_json::Value::String(warning.code.as_str().to_string()),
-                    );
-                    obj.insert(
-                        "message".into(),
-                        serde_json::Value::String(warning.message.clone()),
-                    );
-                    if let Some(loc) = &warning.location {
-                        obj.insert("line".into(), serde_json::Value::from(loc.line));
-                        obj.insert("column".into(), serde_json::Value::from(loc.column));
-                    }
-                    serde_json::Value::Object(obj)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        all_valid &= valid;
         file_entries.push(serde_json::json!({
             "file": file_path,
             "valid": valid,
-            "errors": error_json,
-            "warnings": warnings_json,
+            "errors": errors.into_iter().map(message_json).collect::<Vec<_>>(),
+            "warnings": warnings.into_iter().map(message_json).collect::<Vec<_>>(),
         }));
     }
     let output = serde_json::json!({ "files": file_entries });
@@ -3877,80 +3847,6 @@ fn validate_files_json(files: &[String]) -> i32 {
     } else {
         2
     }
-}
-
-#[derive(Debug)]
-struct ValidationError {
-    message: String,
-    line: Option<usize>,
-    column: Option<usize>,
-}
-
-/// Collect structured validation errors for a single file.
-///
-/// When the error originates from serde_yaml's raw parse we extract
-/// line and column directly from the error's location. For semantic
-/// errors that come out of `parser::parse_file` we attempt to recover
-/// line and column by matching the `path:line:column:` prefix that
-/// `enhance_parse_error` embeds in its message.
-fn collect_validation_errors(path: &Path) -> Vec<ValidationError> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(c) => c,
-        Err(e) => {
-            return vec![ValidationError {
-                message: format!("Failed to read {}: {}", path.display(), e),
-                line: None,
-                column: None,
-            }]
-        }
-    };
-
-    if let Err(yaml_err) = serde_yaml::from_str::<serde_yaml::Value>(&content) {
-        let location = yaml_err.location();
-        return vec![ValidationError {
-            message: yaml_err.to_string(),
-            line: location.as_ref().map(|l| l.line()),
-            column: location.as_ref().map(|l| l.column()),
-        }];
-    }
-
-    match parser::parse_file(path) {
-        Ok(_) => Vec::new(),
-        Err(err) => {
-            let raw = err.to_string();
-            let (message, line, column) = extract_location_prefix(&raw, path);
-            vec![ValidationError {
-                message,
-                line,
-                column,
-            }]
-        }
-    }
-}
-
-/// Parse the `"<path>:<line>:<column>: <rest>"` prefix that
-/// `enhance_parse_error` writes into parser error messages. When the
-/// prefix is absent, the full message is returned as the error text with
-/// `line` and `column` set to `None`.
-fn extract_location_prefix(message: &str, path: &Path) -> (String, Option<usize>, Option<usize>) {
-    let prefix = format!("{}:", path.display());
-    let Some(rest) = message.strip_prefix(&prefix) else {
-        return (message.to_string(), None, None);
-    };
-    let mut parts = rest.splitn(3, ':');
-    let line_part = parts.next();
-    let col_part = parts.next();
-    let tail = parts.next();
-    let (Some(line_str), Some(col_str), Some(tail)) = (line_part, col_part, tail) else {
-        return (message.to_string(), None, None);
-    };
-    let (Ok(line), Ok(col)) = (
-        line_str.trim().parse::<usize>(),
-        col_str.trim().parse::<usize>(),
-    ) else {
-        return (message.to_string(), None, None);
-    };
-    (tail.trim_start().to_string(), Some(line), Some(col))
 }
 
 /// Top-level dispatcher for `tarn lint`. Mirrors `validate_command`'s

@@ -241,7 +241,7 @@ pub fn tools_list() -> Value {
             },
             {
                 "name": "tarn_validate",
-                "description": "Validate .tarn.yaml test files without executing them. Checks YAML syntax and schema validity.",
+                "description": "Validate .tarn.yaml test files without executing them. Checks YAML syntax, schema and built-in calls, and reports every problem of a file at once: `errors` lists each with its line and column, `error` repeats the first.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

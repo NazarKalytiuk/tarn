@@ -12,10 +12,9 @@
 //!      shape + schema + cross-field validation pipeline and, on success,
 //!      attaches NAZ-260 `Location` metadata to every step and assertion.
 //!
-//! Today Tarn's parser is single-error — once a check trips, it returns early.
-//! The returned `Vec<ValidationMessage>` therefore contains at most one
-//! message in the current implementation, but the shape is future-proofed so
-//! a later pass can accumulate multiple diagnostics without breaking callers.
+//! Every problem of a stage is reported, each at its line and column (see
+//! [`parser::load_str`] for the stages), together with every misspelled
+//! built-in call and, for a file that loads, brittle-pattern warnings.
 //!
 //! The message shape (severity, code, human message, optional
 //! [`Location`](crate::model::Location)) is deliberately decoupled from
@@ -98,42 +97,46 @@ pub struct ValidationMessage {
 /// operate on unsaved buffers pass the canonical LSP URI → `PathBuf` and the
 /// buffer text the editor gave them.
 ///
-/// The returned vector is empty when the document is valid. In the current
-/// implementation it contains at most one message, but callers must not rely
-/// on that invariant — treat it as `Vec<_>` for forward compatibility.
+/// The returned vector is empty when the document is valid. Errors come
+/// first, ordered by position; warnings follow.
 pub fn validate_document(path: &Path, source: &str) -> Vec<ValidationMessage> {
-    // Step 1: raw YAML syntax. We intentionally run this even though
-    // `parser::parse_str` will run it again internally — the serde_yaml
-    // error object is the only place we can get a structured line/column
-    // for malformed YAML (parser embeds it in the message string for a
-    // single variant but drops it for `invalid type` errors).
-    if let Err(yaml_err) = serde_yaml::from_str::<serde_yaml::Value>(source) {
-        let location = yaml_err.location().map(|loc| Location {
-            file: path.display().to_string(),
-            line: loc.line(),
-            column: loc.column(),
-        });
-        return vec![ValidationMessage {
-            severity: Severity::Error,
-            code: ValidationCode::YamlSyntax,
-            message: yaml_err.to_string(),
-            location,
-        }];
+    let (mut messages, test_file) = match parser::load_str(source, path) {
+        Ok(test_file) => (Vec::new(), Some(test_file)),
+        Err(parser::LoadFailure::Include(err)) => (vec![tarn_error_to_message(path, err)], None),
+        Err(parser::LoadFailure::Problems(problems)) => (
+            problems
+                .into_iter()
+                .map(|problem| problem_to_message(path, problem))
+                .collect(),
+            None,
+        ),
+    };
+    messages.extend(
+        parser::builtin_call_problems(source, path)
+            .into_iter()
+            .map(|problem| problem_to_message(path, problem)),
+    );
+    messages.sort_by_key(|m| m.location.as_ref().map(|l| (l.line, l.column)));
+    if let Some(test_file) = test_file {
+        messages.extend(lint_brittle_patterns(&test_file));
     }
+    messages
+}
 
-    // Step 2: full parser + semantic validation. This is the same code path
-    // `tarn validate` uses, just lifted to operate on a string instead of
-    // a file on disk.
-    match parser::parse_str(source, path) {
-        Ok(test_file) => {
-            let mut messages = Vec::new();
-            if let Err(err) = parser::check_builtin_calls(source, path) {
-                messages.push(tarn_error_to_message(path, err));
-            }
-            messages.extend(lint_brittle_patterns(&test_file));
-            messages
-        }
-        Err(err) => vec![tarn_error_to_message(path, err)],
+fn problem_to_message(path: &Path, problem: parser::Problem) -> ValidationMessage {
+    ValidationMessage {
+        severity: Severity::Error,
+        code: match problem.kind {
+            parser::ProblemKind::Syntax => ValidationCode::YamlSyntax,
+            parser::ProblemKind::Parse => ValidationCode::TarnParse,
+            parser::ProblemKind::Validation => ValidationCode::TarnValidation,
+        },
+        message: problem.message,
+        location: problem.position.map(|(line, column)| Location {
+            file: path.display().to_string(),
+            line,
+            column,
+        }),
     }
 }
 
@@ -543,6 +546,142 @@ mod tests {
         // locks it in so a future refactor doesn't silently change it.
         assert_eq!(msg.code, ValidationCode::TarnParse);
         assert!(msg.message.contains("steps") || msg.message.contains("tests"));
+    }
+
+    /// `(code, line, column, message)` of every error, in order.
+    fn errors(source: &str) -> Vec<(ValidationCode, usize, usize, String)> {
+        validate_document(Path::new(TEST_PATH), source)
+            .into_iter()
+            .filter(|m| m.severity == Severity::Error)
+            .map(|m| {
+                let loc = m.location.expect("every error here has a position");
+                (m.code, loc.line, loc.column, m.message)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_shape_problem_and_bad_builtin_is_reported_in_order() {
+        let source = "\
+name: many
+steps:
+  - name: first
+    request:
+      methd: GET
+      url: \"http://x/{{ $uuidd }}\"
+    assert:
+      body:
+        \"$.id\": { equals: 1 }
+  - name: second
+    request:
+      method: GET
+      url: \"http://x/{{ $uuidd }}\"
+";
+        let found = errors(source);
+        let summary: Vec<_> = found
+            .iter()
+            .map(|(code, l, c, _)| (*code, *l, *c))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (ValidationCode::TarnValidation, 5, 7),
+                (ValidationCode::TarnValidation, 6, 22),
+                (ValidationCode::TarnValidation, 9, 19),
+                (ValidationCode::TarnValidation, 13, 22),
+            ]
+        );
+        assert!(
+            found[0].3.contains("Unknown field 'methd'"),
+            "{}",
+            found[0].3
+        );
+        assert!(
+            found[1].3.contains("root.steps[0].request.url"),
+            "{}",
+            found[1].3
+        );
+        assert!(found[2].3.contains("Did you mean 'eq'?"), "{}", found[2].3);
+        assert!(
+            found[3].3.contains("root.steps[1].request.url"),
+            "{}",
+            found[3].3
+        );
+    }
+
+    #[test]
+    fn every_semantic_problem_is_reported_at_its_node() {
+        let source = "\
+name: semantic
+defaults:
+  delay: soon
+steps:
+  - name: a
+    request: { method: GET, url: http://x }
+    delay: abc
+  - name: b
+    request: { method: GET, url: \" \" }
+    assert:
+      status: \"6xx\"
+";
+        let found = errors(source);
+        let summary: Vec<_> = found
+            .iter()
+            .map(|(code, l, c, _)| (*code, *l, *c))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (ValidationCode::TarnValidation, 3, 3),
+                (ValidationCode::TarnValidation, 7, 5),
+                (ValidationCode::TarnParse, 9, 29),
+                (ValidationCode::TarnValidation, 11, 7),
+            ]
+        );
+        assert!(found[0]
+            .3
+            .contains("defaults.delay: invalid duration 'soon'"));
+        assert!(found[2].3.contains("Step 'b' has empty URL"));
+    }
+
+    #[test]
+    fn a_wrong_type_is_reported_at_its_node() {
+        let source = "name: t\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n    retries: many\n";
+        let found = errors(source);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].0, found[0].1, found[0].2),
+            (ValidationCode::TarnParse, 5, 5)
+        );
+        assert!(
+            found[0].3.starts_with("steps[0].retries: invalid type"),
+            "{}",
+            found[0].3
+        );
+    }
+
+    #[test]
+    fn a_misspelled_request_key_is_not_also_reported_as_missing() {
+        let found =
+            errors("name: t\nsteps:\n  - name: a\n    requestt: { method: GET, url: http://x }\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].3.contains("Did you mean 'request'?"),
+            "{}",
+            found[0].3
+        );
+    }
+
+    #[test]
+    fn a_tab_in_invalid_yaml_gets_a_hint() {
+        let msgs = validate_document(Path::new(TEST_PATH), "name: t\nsteps:\n\t- name: a\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].code, ValidationCode::YamlSyntax);
+        assert!(
+            msgs[0].message.contains("Found tab at line 3"),
+            "{}",
+            msgs[0].message
+        );
     }
 
     #[test]

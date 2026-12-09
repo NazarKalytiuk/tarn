@@ -2,7 +2,7 @@ use crate::assert::body::ASSERTION_OPERATORS;
 use crate::error::TarnError;
 use crate::model::{CaptureSpec, Location, Step, TestFile};
 use crate::parser_locations::{self, FileLocations, StepLocations};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const TOP_LEVEL_FIELDS: &[(&str, &str)] = &[
@@ -175,7 +175,8 @@ pub fn parse_file(path: &Path) -> Result<TestFile, TarnError> {
 
 /// Reject `{{ $name }}` calls that no built-in answers (a typo such as
 /// `{{ $uuidd }}`, with a "did you mean", or bad arguments), in the
-/// file and everything it includes.
+/// file and everything it includes. Fails with the first; see
+/// [`builtin_call_problems`] for all of them.
 ///
 /// Kept out of [`parse_str`] on purpose: editors load the model from
 /// half-typed documents (`{{ $` while completing a built-in) and must
@@ -184,26 +185,77 @@ pub fn parse_file(path: &Path) -> Result<TestFile, TarnError> {
 pub fn check_builtin_calls(content: &str, path: &Path) -> Result<(), TarnError> {
     let mut value: serde_yaml::Value = serde_yaml::from_str(content)
         .map_err(|e| TarnError::Parse(enhance_parse_error(content, &e, path)))?;
+    let source = SourceMap::new(content, &value);
     expand_includes(&mut value, content, path)?;
-    check_structure_builtins(&value, "root").map_err(|bad| {
-        // Point at the call when it is in this file (an included file's
-        // call has no position here).
-        let position = crate::interpolation::find_template(content, &bad.expr)
-            .map(|offset| {
-                let before = &content[..offset];
-                let line = before.matches('\n').count() + 1;
-                let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-                format!(":{line}:{column}")
-            })
-            .unwrap_or_default();
-        TarnError::Validation(format!(
-            "{}{}: {} at {}",
-            path.display(),
-            position,
-            bad.problem,
-            bad.context
-        ))
-    })
+    match bad_builtin_calls(&value).into_iter().next() {
+        Some(bad) => Err(builtin_problem(content, &source, bad).into_error(path)),
+        None => Ok(()),
+    }
+}
+
+/// Every `{{ $name }}` call in `content` (and what it includes) that no
+/// built-in answers, located at the call. Empty when the document does
+/// not parse or its includes do not resolve: [`load_str`] reports that.
+pub fn builtin_call_problems(content: &str, path: &Path) -> Vec<Problem> {
+    let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(content) else {
+        return Vec::new();
+    };
+    let source = SourceMap::new(content, &value);
+    if expand_includes(&mut value, content, path).is_err() {
+        return Vec::new();
+    }
+    bad_builtin_calls(&value)
+        .into_iter()
+        .map(|bad| builtin_problem(content, &source, bad))
+        .collect()
+}
+
+fn bad_builtin_calls(value: &serde_yaml::Value) -> Vec<BadBuiltinCall> {
+    let mut found = Vec::new();
+    check_structure_builtins(value, "root", &mut found);
+    found
+}
+
+/// Locate `bad` at the call itself: the first `{{ expr }}` from the
+/// start of the node it is in. A call from an included file is located
+/// at the include.
+fn builtin_problem(content: &str, source: &SourceMap, bad: BadBuiltinCall) -> Problem {
+    let node = source.locate(&bad.context);
+    let call = node
+        .and_then(|position| offset_of(content, position))
+        .and_then(|start| {
+            crate::interpolation::find_template(&content[start..], &bad.expr)
+                .map(|offset| position_at(content, start + offset))
+        });
+    Problem {
+        kind: ProblemKind::Validation,
+        message: format!("{} at {}", bad.problem, bad.context),
+        position: call.or(node),
+    }
+}
+
+/// Byte offset of the 1-based `(line, column)` (column in characters).
+fn offset_of(content: &str, (line, column): (usize, usize)) -> Option<usize> {
+    let line_start = if line <= 1 {
+        0
+    } else {
+        content.match_indices('\n').nth(line - 2)?.0 + 1
+    };
+    let rest = &content[line_start..];
+    let within = rest
+        .char_indices()
+        .nth(column.saturating_sub(1))
+        .map(|(offset, _)| offset)
+        .unwrap_or(rest.len());
+    Some(line_start + within)
+}
+
+/// 1-based `(line, column)` of a byte offset (column in characters).
+fn position_at(content: &str, offset: usize) -> (usize, usize) {
+    let before = &content[..offset];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, column)
 }
 
 /// Replace `include:` directives in `value` (parsed from `content`,
@@ -231,35 +283,79 @@ pub fn include_dependencies(path: &Path) -> Result<Vec<PathBuf>, TarnError> {
     Ok(dependencies.into_iter().collect())
 }
 
-/// Parse YAML content string into a TestFile struct.
+/// Parse YAML content string into a TestFile struct. Fails with the
+/// first problem [`load_str`] finds.
 pub fn parse_str(content: &str, path: &Path) -> Result<TestFile, TarnError> {
+    load_str(content, path).map_err(|failure| failure.into_error(path))
+}
+
+/// Load a test file from `content`, or report every problem that stops
+/// it loading, each with its position. Problems are found in stages
+/// (YAML syntax, includes, shape, types, semantics); a stage runs only
+/// when the earlier ones found nothing, since its findings would be
+/// noise otherwise.
+pub fn load_str(content: &str, path: &Path) -> Result<TestFile, LoadFailure> {
     let mut raw_value: serde_yaml::Value = serde_yaml::from_str(content)
-        .map_err(|e| TarnError::Parse(enhance_parse_error(content, &e, path)))?;
+        .map_err(|e| LoadFailure::Problems(vec![syntax_problem(content, &e)]))?;
+    let source = SourceMap::new(content, &raw_value);
 
     // Extract source locations from the ORIGINAL content (before
     // include expansion), keyed by the display path we will put on
-    // every `Location.file` for this file. If a file pulls in includes
-    // we fall back to leaving locations as `None` for the included
-    // steps — the `location` field on the JSON report is optional and
-    // include expansion is best-effort in this first iteration
-    // (T55 / NAZ-260). The common case (no includes) gets full
-    // coverage.
+    // every `Location.file` for this file. Sections an include changed
+    // keep `None` locations (T55 / NAZ-260).
     let location_file = location_file_display(path);
     let pre_include_locations = parser_locations::extract(content, &location_file);
 
-    expand_includes(&mut raw_value, content, path)?;
+    expand_includes(&mut raw_value, content, path).map_err(LoadFailure::Include)?;
 
-    validate_yaml_shape(&raw_value, path)?;
+    let issues = shape_issues(&raw_value);
+    if !issues.is_empty() {
+        return Err(LoadFailure::Problems(source.problems(issues)));
+    }
 
-    let mut test_file: TestFile = serde_yaml::from_value(raw_value)
-        .map_err(|e| TarnError::Parse(format!("{}: {}", path.display(), e)))?;
-    validate_test_file(&test_file, path)?;
+    let mut test_file: TestFile = serde_path_to_error::deserialize(raw_value)
+        .map_err(|e| LoadFailure::Problems(vec![type_problem(&source, &e)]))?;
+
+    let issues = test_file_issues(&test_file);
+    if !issues.is_empty() {
+        return Err(LoadFailure::Problems(source.problems(issues)));
+    }
 
     if let Some(locations) = pre_include_locations {
         attach_locations(&mut test_file, &locations);
     }
-
     Ok(test_file)
+}
+
+/// `content` is not YAML.
+fn syntax_problem(content: &str, err: &serde_yaml::Error) -> Problem {
+    Problem {
+        kind: ProblemKind::Syntax,
+        message: format!("{}{}", err, parse_error_hint(content)),
+        position: err.location().map(|l| (l.line(), l.column())),
+    }
+}
+
+/// The YAML has the right keys but a value of the wrong type, at the
+/// node serde was reading (`steps[0].retries: invalid type: ...`).
+fn type_problem(
+    source: &SourceMap,
+    err: &serde_path_to_error::Error<serde_yaml::Error>,
+) -> Problem {
+    let node = err.path().to_string();
+    let (message, position) = if node == "." {
+        (err.inner().to_string(), None)
+    } else {
+        (
+            format!("{node}: {}", err.inner()),
+            source.locate(&format!("root.{node}")),
+        )
+    };
+    Problem {
+        kind: ProblemKind::Parse,
+        message,
+        position,
+    }
 }
 
 /// Resolve the path we surface on `Location.file` for a freshly
@@ -343,7 +439,10 @@ fn validate_formattable_test_file(
 
     let test_file: TestFile = serde_yaml::from_value(validation_value)
         .map_err(|e| TarnError::Parse(format!("{}: {}", path.display(), e)))?;
-    validate_test_file(&test_file, path)
+    match test_file_issues(&test_file).into_iter().next() {
+        Some(issue) => Err(issue.into_error(path)),
+        None => Ok(()),
+    }
 }
 
 fn extract_schema_directive(content: &str) -> Option<&str> {
@@ -648,9 +747,11 @@ struct BadBuiltinCall {
 fn check_structure_builtins(
     value: &serde_yaml::Value,
     context: &str,
-) -> Result<(), BadBuiltinCall> {
+    found: &mut Vec<BadBuiltinCall>,
+) {
     let Some(map) = value.as_mapping() else {
-        return check_data_builtins(value, context);
+        check_data_builtins(value, context, found);
+        return;
     };
     for (key, item) in map {
         let Some(key) = key.as_str() else {
@@ -662,40 +763,37 @@ fn check_structure_builtins(
         }
         if STEP_CONTAINER_KEYS.contains(&key) {
             for (index, step) in item.as_sequence().into_iter().flatten().enumerate() {
-                check_structure_builtins(step, &format!("{here}[{index}]"))?;
+                check_structure_builtins(step, &format!("{here}[{index}]"), found);
             }
         } else if key == "tests" {
             for (name, group) in item.as_mapping().into_iter().flatten() {
                 let name = name.as_str().unwrap_or("?");
-                check_structure_builtins(group, &format!("{here}.{name}"))?;
+                check_structure_builtins(group, &format!("{here}.{name}"), found);
             }
         } else {
-            check_data_builtins(item, &here)?;
+            check_data_builtins(item, &here, found);
         }
     }
-    Ok(())
 }
 
 /// Any value Tarn interpolates: every string in it, keys included.
-fn check_data_builtins(value: &serde_yaml::Value, context: &str) -> Result<(), BadBuiltinCall> {
+fn check_data_builtins(value: &serde_yaml::Value, context: &str, found: &mut Vec<BadBuiltinCall>) {
     match value {
         serde_yaml::Value::String(text) => {
             for expr in crate::interpolation::find_unresolved(text) {
                 if let Some(problem) = crate::builtin::diagnose(&expr) {
-                    return Err(BadBuiltinCall {
+                    found.push(BadBuiltinCall {
                         expr,
                         problem,
                         context: context.to_string(),
                     });
                 }
             }
-            Ok(())
         }
         serde_yaml::Value::Sequence(items) => {
             for (index, item) in items.iter().enumerate() {
-                check_data_builtins(item, &format!("{context}[{index}]"))?;
+                check_data_builtins(item, &format!("{context}[{index}]"), found);
             }
-            Ok(())
         }
         serde_yaml::Value::Mapping(map) => {
             for (key, item) in map {
@@ -704,118 +802,371 @@ fn check_data_builtins(value: &serde_yaml::Value, context: &str) -> Result<(), B
                     None => context.to_string(),
                 };
                 // A templated key is reported at its mapping.
-                check_data_builtins(key, context)?;
-                check_data_builtins(item, &here)?;
+                check_data_builtins(key, context, found);
+                check_data_builtins(item, &here, found);
             }
-            Ok(())
         }
-        serde_yaml::Value::Tagged(tagged) => check_data_builtins(&tagged.value, context),
-        _ => Ok(()),
+        serde_yaml::Value::Tagged(tagged) => check_data_builtins(&tagged.value, context, found),
+        _ => {}
     }
+}
+
+/// What kind of problem a [`Problem`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProblemKind {
+    /// The text is not valid YAML.
+    Syntax,
+    /// The YAML is not a test file (a wrong type, a missing field, an
+    /// empty name).
+    Parse,
+    /// The test file is well-formed but contradicts itself (unknown
+    /// field, two body sources, a bad duration).
+    Validation,
+}
+
+/// A problem that stops a test file from loading, with the 1-based
+/// `(line, column)` of the node it is about when that is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub kind: ProblemKind,
+    /// What is wrong, without the file name or position.
+    pub message: String,
+    pub position: Option<(usize, usize)>,
+}
+
+impl Problem {
+    /// The error `parse_str` returns for this problem:
+    /// `path:line:column: message`, or `path: message`.
+    pub fn into_error(self, path: &Path) -> TarnError {
+        let text = match self.position {
+            Some((line, column)) => format!("{}:{line}:{column}: {}", path.display(), self.message),
+            None => format!("{}: {}", path.display(), self.message),
+        };
+        match self.kind {
+            ProblemKind::Syntax | ProblemKind::Parse => TarnError::Parse(text),
+            ProblemKind::Validation => TarnError::Validation(text),
+        }
+    }
+}
+
+/// Why [`load_str`] could not load a document.
+#[derive(Debug)]
+pub enum LoadFailure {
+    /// Located problems in the document, at least one, in the order found.
+    Problems(Vec<Problem>),
+    /// An `include:` could not be resolved; the error names the file.
+    Include(TarnError),
+}
+
+impl LoadFailure {
+    /// The first problem as an error: what `parse_str` reports.
+    pub fn into_error(self, path: &Path) -> TarnError {
+        match self {
+            LoadFailure::Include(error) => error,
+            LoadFailure::Problems(problems) => match problems.into_iter().next() {
+                Some(problem) => problem.into_error(path),
+                None => TarnError::Parse(format!("{}: invalid test file", path.display())),
+            },
+        }
+    }
+}
+
+/// A problem in a test document, located by the logical path of the
+/// node it is about (`root.steps[0].request.url`, `root.defaults.timeuot`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Issue {
+    kind: ProblemKind,
+    /// Logical path of the offending node.
+    at: String,
+    /// What is wrong, without the file name.
+    message: String,
+}
+
+impl Issue {
+    fn into_error(self, path: &Path) -> TarnError {
+        Problem {
+            kind: self.kind,
+            message: self.message,
+            position: None,
+        }
+        .into_error(path)
+    }
+}
+
+/// Positions of the nodes of one document, for turning the logical
+/// path of an [`Issue`] into a line and column.
+struct SourceMap {
+    positions: HashMap<String, (usize, usize)>,
+    /// Step lists whose items from this index on were replaced by
+    /// `include:` expansion, so an expanded index no longer names the
+    /// same item in the source.
+    shifted: Vec<(String, usize)>,
+}
+
+impl SourceMap {
+    /// `value` is `content` parsed, before includes are expanded.
+    fn new(content: &str, value: &serde_yaml::Value) -> Self {
+        let positions = parser_locations::node_positions(content).unwrap_or_default();
+        let mut shifted = Vec::new();
+        let mut note = |at: String, steps: &serde_yaml::Value| {
+            let first_include = steps.as_sequence().and_then(|items| {
+                items.iter().position(|item| {
+                    item.as_mapping()
+                        .is_some_and(|m| mapping_value(m, "include").is_some())
+                })
+            });
+            if let Some(index) = first_include {
+                shifted.push((at, index));
+            }
+        };
+        if let Some(root) = value.as_mapping() {
+            for section in STEP_CONTAINER_KEYS {
+                if let Some(steps) = mapping_value(root, section) {
+                    note(format!("root.{section}"), steps);
+                }
+            }
+            for (name, group) in mapping_value(root, "tests")
+                .and_then(|tests| tests.as_mapping())
+                .into_iter()
+                .flatten()
+            {
+                if let (Some(name), Some(steps)) = (
+                    name.as_str(),
+                    group.as_mapping().and_then(|g| mapping_value(g, "steps")),
+                ) {
+                    note(format!("root.tests.{name}.steps"), steps);
+                }
+            }
+        }
+        SourceMap { positions, shifted }
+    }
+
+    /// Position of the node at `at`, or of its nearest ancestor that
+    /// exists in the source.
+    fn locate(&self, at: &str) -> Option<(usize, usize)> {
+        for (list, first_include) in &self.shifted {
+            let index = at
+                .strip_prefix(list.as_str())
+                .and_then(|rest| rest.strip_prefix('['))
+                .and_then(|rest| rest.split(']').next())
+                .and_then(|index| index.parse::<usize>().ok());
+            if index.is_some_and(|index| index >= *first_include) {
+                return self.positions.get(list).copied();
+            }
+        }
+        let mut candidate = at;
+        loop {
+            if let Some(position) = self.positions.get(candidate) {
+                return Some(*position);
+            }
+            candidate = &candidate[..candidate.rfind(['.', '['])?];
+        }
+    }
+
+    fn problems(&self, issues: Vec<Issue>) -> Vec<Problem> {
+        issues
+            .into_iter()
+            .map(|issue| Problem {
+                kind: issue.kind,
+                position: self.locate(&issue.at),
+                message: issue.message,
+            })
+            .collect()
+    }
+}
+
+/// Collects every [`Issue`] of a validation pass instead of stopping at
+/// the first, so `tarn validate` reports all of them in one run.
+#[derive(Debug, Default)]
+struct Issues {
+    found: Vec<Issue>,
+}
+
+impl Issues {
+    fn push(&mut self, at: impl Into<String>, message: impl Into<String>) {
+        self.found.push(Issue {
+            kind: ProblemKind::Validation,
+            at: at.into(),
+            message: message.into(),
+        });
+    }
+
+    fn push_parse(&mut self, at: impl Into<String>, message: impl Into<String>) {
+        self.found.push(Issue {
+            kind: ProblemKind::Parse,
+            at: at.into(),
+            message: message.into(),
+        });
+    }
+
+    fn mapping<'v>(
+        &mut self,
+        value: &'v serde_yaml::Value,
+        context: &str,
+    ) -> Option<&'v serde_yaml::Mapping> {
+        let map = value.as_mapping();
+        if map.is_none() {
+            self.push(
+                context,
+                format!("Expected {context} to be a YAML mapping/object"),
+            );
+        }
+        map
+    }
+
+    fn sequence<'v>(
+        &mut self,
+        value: &'v serde_yaml::Value,
+        context: &str,
+    ) -> Option<&'v Vec<serde_yaml::Value>> {
+        let sequence = value.as_sequence();
+        if sequence.is_none() {
+            self.push(
+                context,
+                format!("Expected {context} to be a YAML list/sequence"),
+            );
+        }
+        sequence
+    }
+
+    /// Report every key of `map` that `allowed` does not list.
+    fn known_keys(&mut self, map: &serde_yaml::Mapping, allowed: &[(&str, &str)], context: &str) {
+        for key in map.keys() {
+            let Some(key) = yaml_key_as_string(key) else {
+                continue;
+            };
+            if !allowed.iter().any(|(accepted, _)| *accepted == key) {
+                self.push(
+                    format!("{context}.{key}"),
+                    unknown_field_message(context, key, allowed),
+                );
+            }
+        }
+    }
+
+    fn known_mapping<'v>(
+        &mut self,
+        value: &'v serde_yaml::Value,
+        allowed: &[(&str, &str)],
+        context: &str,
+    ) -> Option<&'v serde_yaml::Mapping> {
+        let map = self.mapping(value, context)?;
+        self.known_keys(map, allowed, context);
+        Some(map)
+    }
+
+    fn into_result(self, path: &Path) -> Result<(), TarnError> {
+        match self.found.into_iter().next() {
+            Some(first) => Err(first.into_error(path)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Every unknown field, misplaced block and wrong YAML type in `value`.
+fn shape_issues(value: &serde_yaml::Value) -> Vec<Issue> {
+    let mut issues = Issues::default();
+    check_shape(value, &mut issues);
+    issues.found
 }
 
 fn validate_yaml_shape(value: &serde_yaml::Value, path: &Path) -> Result<(), TarnError> {
-    let root = as_mapping(value, path, "root")?;
-    validate_mapping_keys(root, TOP_LEVEL_FIELDS, "root", path)?;
+    let mut issues = Issues::default();
+    check_shape(value, &mut issues);
+    issues.into_result(path)
+}
 
-    if let Some(value) = mapping_value(root, "redaction").or_else(|| mapping_value(root, "redact"))
-    {
-        validate_known_mapping(value, REDACTION_FIELDS, "root.redaction", path)?;
+fn check_shape(value: &serde_yaml::Value, issues: &mut Issues) {
+    let Some(root) = issues.known_mapping(value, TOP_LEVEL_FIELDS, "root") else {
+        return;
+    };
+
+    for key in ["redaction", "redact"] {
+        if let Some(value) = mapping_value(root, key) {
+            issues.known_mapping(value, REDACTION_FIELDS, &format!("root.{key}"));
+        }
     }
     if let Some(value) = mapping_value(root, "defaults") {
-        validate_known_mapping(value, DEFAULT_FIELDS, "root.defaults", path)?;
-        if let Some(auth) = value
-            .as_mapping()
-            .and_then(|map| mapping_value(map, "auth"))
-        {
-            validate_auth(auth, "root.defaults.auth", path)?;
+        if let Some(defaults) = issues.known_mapping(value, DEFAULT_FIELDS, "root.defaults") {
+            if let Some(auth) = mapping_value(defaults, "auth") {
+                check_auth(auth, "root.defaults.auth", issues);
+            }
         }
     }
-    if let Some(value) = mapping_value(root, "setup") {
-        validate_steps_sequence(value, "root.setup", path)?;
-    }
-    if let Some(value) = mapping_value(root, "teardown") {
-        validate_steps_sequence(value, "root.teardown", path)?;
-    }
-    if let Some(value) = mapping_value(root, "steps") {
-        validate_steps_sequence(value, "root.steps", path)?;
+    for section in ["setup", "teardown", "steps"] {
+        if let Some(value) = mapping_value(root, section) {
+            check_steps_sequence(value, &format!("root.{section}"), issues);
+        }
     }
     if let Some(value) = mapping_value(root, "tests") {
-        let tests = as_mapping(value, path, "root.tests")?;
-        for (name, test_group) in tests {
-            let test_name = yaml_key_as_string(name).ok_or_else(|| {
-                TarnError::Validation(format!(
-                    "{}: Test group name at root.tests must be a string",
-                    path.display()
-                ))
-            })?;
-            validate_test_group(test_group, &format!("root.tests.{test_name}"), path)?;
+        if let Some(tests) = issues.mapping(value, "root.tests") {
+            for (name, test_group) in tests {
+                match yaml_key_as_string(name) {
+                    Some(test_name) => {
+                        check_test_group(test_group, &format!("root.tests.{test_name}"), issues)
+                    }
+                    None => issues.push(
+                        "root.tests",
+                        "Test group name at root.tests must be a string",
+                    ),
+                }
+            }
         }
     }
-
-    Ok(())
 }
 
-fn validate_test_group(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let group = as_mapping(value, path, context)?;
-    validate_mapping_keys(group, TEST_GROUP_FIELDS, context, path)?;
+fn check_test_group(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(group) = issues.known_mapping(value, TEST_GROUP_FIELDS, context) else {
+        return;
+    };
     if let Some(steps) = mapping_value(group, "steps") {
-        validate_steps_sequence(steps, &format!("{context}.steps"), path)?;
+        check_steps_sequence(steps, &format!("{context}.steps"), issues);
     }
-    Ok(())
 }
 
-fn validate_steps_sequence(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let steps = as_sequence(value, path, context)?;
+fn check_steps_sequence(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(steps) = issues.sequence(value, context) else {
+        return;
+    };
     for (index, step) in steps.iter().enumerate() {
-        validate_step(step, &format!("{context}[{index}]"), path)?;
+        check_step(step, &format!("{context}[{index}]"), issues);
     }
-    Ok(())
 }
 
-fn validate_step(value: &serde_yaml::Value, context: &str, path: &Path) -> Result<(), TarnError> {
-    let step = as_mapping(value, path, context)?;
+fn check_step(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(step) = issues.mapping(value, context) else {
+        return;
+    };
 
     if mapping_value(step, "include").is_some() {
-        validate_mapping_keys(step, INCLUDE_FIELDS, context, path)?;
-        return Ok(());
+        issues.known_keys(step, INCLUDE_FIELDS, context);
+        return;
     }
 
-    validate_mapping_keys(step, STEP_FIELDS, context, path)?;
+    let before = issues.found.len();
+    issues.known_keys(step, STEP_FIELDS, context);
+    let has_unknown_key = issues.found.len() > before;
 
     let has_request = mapping_value(step, "request").is_some();
     let has_command = mapping_value(step, "command").is_some();
     match (has_request, has_command) {
-        (true, true) => {
-            return Err(TarnError::Validation(format!(
-                "{}: {} sets both `request:` and `command:` — a step is either an HTTP request or a shell command, not both",
-                path.display(),
-                context
-            )));
-        }
-        (false, false) => {
-            return Err(TarnError::Validation(format!(
-                "{}: {} must define either a `request:` (HTTP) or `command:` (shell) block",
-                path.display(),
-                context
-            )));
-        }
+        (true, true) => issues.push(
+            context,
+            format!("{context} sets both `request:` and `command:` — a step is either an HTTP request or a shell command, not both"),
+        ),
+        // A misspelled `request:` is already reported as unknown.
+        (false, false) if !has_unknown_key => issues.push(
+            context,
+            format!("{context} must define either a `request:` (HTTP) or `command:` (shell) block"),
+        ),
         _ => {}
     }
 
     if let Some(request) = mapping_value(step, "request") {
-        validate_request(request, &format!("{context}.request"), path)?;
+        check_request(request, &format!("{context}.request"), issues);
     }
     if let Some(command) = mapping_value(step, "command") {
-        validate_command(command, &format!("{context}.command"), path)?;
+        check_command(command, &format!("{context}.command"), issues);
         // Command steps cannot share request-only sub-blocks. The
         // capture map shape is also different (regex/exit_code rather
         // than JSONPath/header), and `assert:` / `poll:` only make sense
@@ -823,286 +1174,229 @@ fn validate_step(value: &serde_yaml::Value, context: &str, path: &Path) -> Resul
         // get ignored fields.
         for forbidden in ["assert", "poll"] {
             if mapping_value(step, forbidden).is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: {} sets `{}:` on a `command:` step, but it is only valid on `request:` steps",
-                    path.display(),
-                    context,
-                    forbidden
-                )));
+                issues.push(
+                    format!("{context}.{forbidden}"),
+                    format!("{context} sets `{forbidden}:` on a `command:` step, but it is only valid on `request:` steps"),
+                );
             }
         }
     } else {
         if let Some(capture) = mapping_value(step, "capture") {
-            validate_capture_map(capture, &format!("{context}.capture"), path)?;
+            check_capture_map(capture, &format!("{context}.capture"), issues);
         }
         if let Some(assertion) = mapping_value(step, "assert") {
-            validate_assertion(assertion, &format!("{context}.assert"), path)?;
+            check_assertion(assertion, &format!("{context}.assert"), issues);
         }
         if let Some(poll) = mapping_value(step, "poll") {
-            validate_poll(poll, &format!("{context}.poll"), path)?;
+            check_poll(poll, &format!("{context}.poll"), issues);
         }
     }
-
-    Ok(())
 }
 
-fn validate_command(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let command = as_mapping(value, path, context)?;
-    validate_mapping_keys(command, COMMAND_FIELDS, context, path)?;
+fn check_command(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(command) = issues.known_mapping(value, COMMAND_FIELDS, context) else {
+        return;
+    };
 
-    let run = mapping_value(command, "run").ok_or_else(|| {
-        TarnError::Validation(format!(
-            "{}: {} is missing the required `run:` field",
-            path.display(),
-            context
-        ))
-    })?;
-    if !run.is_string() {
-        return Err(TarnError::Validation(format!(
-            "{}: {}.run must be a string",
-            path.display(),
-            context
-        )));
-    }
-    if run.as_str().is_some_and(|s| s.trim().is_empty()) {
-        return Err(TarnError::Validation(format!(
-            "{}: {}.run must not be empty",
-            path.display(),
-            context
-        )));
+    match mapping_value(command, "run") {
+        None => issues.push(
+            context,
+            format!("{context} is missing the required `run:` field"),
+        ),
+        Some(run) if !run.is_string() => issues.push(
+            format!("{context}.run"),
+            format!("{context}.run must be a string"),
+        ),
+        Some(run) if run.as_str().is_some_and(|s| s.trim().is_empty()) => issues.push(
+            format!("{context}.run"),
+            format!("{context}.run must not be empty"),
+        ),
+        Some(_) => {}
     }
 
     if let Some(pass_env) = field_value(command, "pass_env") {
-        let names = as_sequence(pass_env, path, &format!("{context}.pass_env"))?;
-        for (i, name) in names.iter().enumerate() {
-            if !name.is_string() {
-                return Err(TarnError::Validation(format!(
-                    "{}: {}.pass_env[{i}] must be a string",
-                    path.display(),
-                    context,
-                )));
-            }
-        }
-    }
-
-    if let Some(captures) = mapping_value(command, "capture") {
-        let map = as_mapping(captures, path, &format!("{context}.capture"))?;
-        for (capture_name, capture_spec) in map {
-            let name = yaml_key_as_string(capture_name).unwrap_or("<capture>");
-            let spec_context = format!("{context}.capture.{name}");
-            let spec = as_mapping(capture_spec, path, &spec_context)?;
-            validate_mapping_keys(spec, COMMAND_CAPTURE_FIELDS, &spec_context, path)?;
-
-            let has_regex = field_value(spec, "stdout_regex").is_some();
-            let exit_code = field_value(spec, "exit_code")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            if has_regex && exit_code {
-                return Err(TarnError::Validation(format!(
-                    "{}: {} sets both `stdout_regex` and `exit_code: true` — pick one source per capture",
-                    path.display(),
-                    spec_context
-                )));
-            }
-            if !has_regex && !exit_code {
-                return Err(TarnError::Validation(format!(
-                    "{}: {} must set one of `stdout_regex:` or `exit_code: true`",
-                    path.display(),
-                    spec_context
-                )));
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn validate_request(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let request = as_mapping(value, path, context)?;
-    validate_mapping_keys(request, REQUEST_FIELDS, context, path)?;
-
-    // `body` and `body_file` are two sources for the same JSON body slot;
-    // accepting both would silently drop one, so reject the combination.
-    if mapping_value(request, "body").is_some() && field_value(request, "body_file").is_some() {
-        return Err(TarnError::Validation(format!(
-            "{}: {} sets both `body` and `body_file` — use only one",
-            path.display(),
-            context
-        )));
-    }
-
-    if let Some(auth) = mapping_value(request, "auth") {
-        validate_auth(auth, &format!("{context}.auth"), path)?;
-    }
-
-    if let Some(graphql) = mapping_value(request, "graphql") {
-        validate_known_mapping(graphql, GRAPHQL_FIELDS, &format!("{context}.graphql"), path)?;
-    }
-    if let Some(multipart) = mapping_value(request, "multipart") {
-        validate_multipart(multipart, &format!("{context}.multipart"), path)?;
-    }
-
-    Ok(())
-}
-
-fn validate_auth(value: &serde_yaml::Value, context: &str, path: &Path) -> Result<(), TarnError> {
-    let auth = as_mapping(value, path, context)?;
-    validate_mapping_keys(auth, AUTH_FIELDS, context, path)?;
-
-    if let Some(basic) = mapping_value(auth, "basic") {
-        validate_known_mapping(basic, BASIC_AUTH_FIELDS, &format!("{context}.basic"), path)?;
-    }
-
-    let source_count = usize::from(mapping_value(auth, "bearer").is_some())
-        + usize::from(mapping_value(auth, "basic").is_some());
-    if source_count != 1 {
-        return Err(TarnError::Validation(format!(
-            "{}: {} must specify exactly one auth helper: bearer or basic",
-            path.display(),
-            context
-        )));
-    }
-
-    Ok(())
-}
-
-fn validate_multipart(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let multipart = as_mapping(value, path, context)?;
-    validate_mapping_keys(multipart, MULTIPART_FIELDS, context, path)?;
-
-    if let Some(fields) = mapping_value(multipart, "fields") {
-        for (index, field) in as_sequence(fields, path, &format!("{context}.fields"))?
-            .iter()
-            .enumerate()
-        {
-            validate_known_mapping(
-                field,
-                FORM_FIELD_FIELDS,
-                &format!("{context}.fields[{index}]"),
-                path,
-            )?;
-        }
-    }
-
-    if let Some(files) = mapping_value(multipart, "files") {
-        for (index, file) in as_sequence(files, path, &format!("{context}.files"))?
-            .iter()
-            .enumerate()
-        {
-            validate_known_mapping(
-                file,
-                FILE_FIELD_FIELDS,
-                &format!("{context}.files[{index}]"),
-                path,
-            )?;
-        }
-    }
-
-    Ok(())
-}
-
-fn validate_capture_map(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let captures = as_mapping(value, path, context)?;
-    for (capture_name, capture_spec) in captures {
-        let capture_name = yaml_key_as_string(capture_name).unwrap_or("<capture>");
-        if capture_spec.is_mapping() {
-            let cap_context = format!("{context}.{capture_name}");
-            validate_known_mapping(capture_spec, CAPTURE_EXT_FIELDS, &cap_context, path)?;
-
-            if let Some(when) = mapping_value(capture_spec.as_mapping().unwrap(), "when") {
-                validate_known_mapping(
-                    when,
-                    CAPTURE_WHEN_FIELDS,
-                    &format!("{cap_context}.when"),
-                    path,
-                )?;
-                if let Some(status) = mapping_value(when.as_mapping().unwrap(), "status") {
-                    if status.is_mapping() {
-                        validate_known_mapping(
-                            status,
-                            STATUS_ASSERT_FIELDS,
-                            &format!("{cap_context}.when.status"),
-                            path,
-                        )?;
-                    }
+        if let Some(names) = issues.sequence(pass_env, &format!("{context}.pass_env")) {
+            for (i, name) in names.iter().enumerate() {
+                if !name.is_string() {
+                    issues.push(
+                        format!("{context}.pass_env[{i}]"),
+                        format!("{context}.pass_env[{i}] must be a string"),
+                    );
                 }
             }
         }
     }
-    Ok(())
-}
 
-fn validate_poll(value: &serde_yaml::Value, context: &str, path: &Path) -> Result<(), TarnError> {
-    let poll = as_mapping(value, path, context)?;
-    validate_mapping_keys(poll, POLL_FIELDS, context, path)?;
-    if let Some(until) = mapping_value(poll, "until") {
-        validate_assertion(until, &format!("{context}.until"), path)?;
-    }
-    Ok(())
-}
-
-fn validate_assertion(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let assertion = as_mapping(value, path, context)?;
-    validate_mapping_keys(assertion, ASSERT_FIELDS, context, path)?;
-
-    if let Some(status) = mapping_value(assertion, "status") {
-        if status.is_mapping() {
-            validate_known_mapping(
-                status,
-                STATUS_ASSERT_FIELDS,
-                &format!("{context}.status"),
-                path,
-            )?;
+    let Some(captures) = mapping_value(command, "capture") else {
+        return;
+    };
+    let Some(map) = issues.mapping(captures, &format!("{context}.capture")) else {
+        return;
+    };
+    for (capture_name, capture_spec) in map {
+        let name = yaml_key_as_string(capture_name).unwrap_or("<capture>");
+        let spec_context = format!("{context}.capture.{name}");
+        let Some(spec) = issues.known_mapping(capture_spec, COMMAND_CAPTURE_FIELDS, &spec_context)
+        else {
+            continue;
+        };
+        let has_regex = field_value(spec, "stdout_regex").is_some();
+        let exit_code = field_value(spec, "exit_code")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if has_regex && exit_code {
+            issues.push(
+                &spec_context,
+                format!("{spec_context} sets both `stdout_regex` and `exit_code: true` — pick one source per capture"),
+            );
+        }
+        if !has_regex && !exit_code {
+            issues.push(
+                &spec_context,
+                format!("{spec_context} must set one of `stdout_regex:` or `exit_code: true`"),
+            );
         }
     }
+}
+
+/// Request body sources; at most one may be set.
+const BODY_SOURCES: &[&str] = &["body", "body_file", "form", "graphql", "multipart"];
+
+fn check_request(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(request) = issues.known_mapping(value, REQUEST_FIELDS, context) else {
+        return;
+    };
+
+    // Each source fills the one request body; with two, one would be
+    // silently dropped.
+    let sources: Vec<&str> = BODY_SOURCES
+        .iter()
+        .copied()
+        .filter(|source| field_value(request, source).is_some())
+        .collect();
+    if let [first, second, ..] = sources[..] {
+        issues.push(
+            format!("{context}.{second}"),
+            format!("{context} sets both `{first}` and `{second}` — use only one"),
+        );
+    }
+
+    if let Some(auth) = mapping_value(request, "auth") {
+        check_auth(auth, &format!("{context}.auth"), issues);
+    }
+    if let Some(graphql) = mapping_value(request, "graphql") {
+        issues.known_mapping(graphql, GRAPHQL_FIELDS, &format!("{context}.graphql"));
+    }
+    if let Some(multipart) = mapping_value(request, "multipart") {
+        check_multipart(multipart, &format!("{context}.multipart"), issues);
+    }
+}
+
+fn check_auth(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(auth) = issues.known_mapping(value, AUTH_FIELDS, context) else {
+        return;
+    };
+    if let Some(basic) = mapping_value(auth, "basic") {
+        issues.known_mapping(basic, BASIC_AUTH_FIELDS, &format!("{context}.basic"));
+    }
+    let source_count = usize::from(mapping_value(auth, "bearer").is_some())
+        + usize::from(mapping_value(auth, "basic").is_some());
+    if source_count != 1 {
+        issues.push(
+            context,
+            format!("{context} must specify exactly one auth helper: bearer or basic"),
+        );
+    }
+}
+
+fn check_multipart(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(multipart) = issues.known_mapping(value, MULTIPART_FIELDS, context) else {
+        return;
+    };
+    for (key, allowed) in [("fields", FORM_FIELD_FIELDS), ("files", FILE_FIELD_FIELDS)] {
+        let Some(list) = mapping_value(multipart, key) else {
+            continue;
+        };
+        let list_context = format!("{context}.{key}");
+        let Some(items) = issues.sequence(list, &list_context) else {
+            continue;
+        };
+        for (index, item) in items.iter().enumerate() {
+            issues.known_mapping(item, allowed, &format!("{list_context}[{index}]"));
+        }
+    }
+}
+
+fn check_capture_map(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(captures) = issues.mapping(value, context) else {
+        return;
+    };
+    for (capture_name, capture_spec) in captures {
+        let capture_name = yaml_key_as_string(capture_name).unwrap_or("<capture>");
+        if !capture_spec.is_mapping() {
+            continue;
+        }
+        let cap_context = format!("{context}.{capture_name}");
+        let Some(spec) = issues.known_mapping(capture_spec, CAPTURE_EXT_FIELDS, &cap_context)
+        else {
+            continue;
+        };
+        let Some(when) = mapping_value(spec, "when") else {
+            continue;
+        };
+        let when_context = format!("{cap_context}.when");
+        let Some(when) = issues.known_mapping(when, CAPTURE_WHEN_FIELDS, &when_context) else {
+            continue;
+        };
+        if let Some(status) = mapping_value(when, "status").filter(|s| s.is_mapping()) {
+            issues.known_mapping(
+                status,
+                STATUS_ASSERT_FIELDS,
+                &format!("{when_context}.status"),
+            );
+        }
+    }
+}
+
+fn check_poll(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(poll) = issues.known_mapping(value, POLL_FIELDS, context) else {
+        return;
+    };
+    if let Some(until) = mapping_value(poll, "until") {
+        check_assertion(until, &format!("{context}.until"), issues);
+    }
+}
+
+fn check_assertion(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(assertion) = issues.known_mapping(value, ASSERT_FIELDS, context) else {
+        return;
+    };
+    if let Some(status) = mapping_value(assertion, "status").filter(|s| s.is_mapping()) {
+        issues.known_mapping(status, STATUS_ASSERT_FIELDS, &format!("{context}.status"));
+    }
     if let Some(redirect) = mapping_value(assertion, "redirect") {
-        validate_known_mapping(
+        issues.known_mapping(
             redirect,
             REDIRECT_ASSERT_FIELDS,
             &format!("{context}.redirect"),
-            path,
-        )?;
+        );
     }
     if let Some(body) = mapping_value(assertion, "body") {
-        validate_body_assertions(body, &format!("{context}.body"), path)?;
+        check_body_assertions(body, &format!("{context}.body"), issues);
     }
-
-    Ok(())
 }
 
-fn validate_body_assertions(
-    value: &serde_yaml::Value,
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
+fn check_body_assertions(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
     if value.is_sequence() {
-        return Err(TarnError::Validation(format!(
-            "{}: Body assertions use map format, not a list.\n  Use:\n    body:\n      \"$.field\": \"value\"\n  Not:\n    body:\n      - path: \"$.field\"\n        eq: \"value\"",
-            path.display()
-        )));
+        issues.push(
+            context,
+            "Body assertions use map format, not a list.\n  Use:\n    body:\n      \"$.field\": \"value\"\n  Not:\n    body:\n      - path: \"$.field\"\n        eq: \"value\"",
+        );
+        return;
     }
-
-    let body = as_mapping(value, path, context)?;
+    let Some(body) = issues.mapping(value, context) else {
+        return;
+    };
     let operator_fields: Vec<(&str, &str)> = crate::assert::body::ASSERTION_OPERATORS
         .iter()
         .map(|operator| (*operator, *operator))
@@ -1115,81 +1409,16 @@ fn validate_body_assertions(
         let Some(map) = assertion.as_mapping() else {
             continue;
         };
-
         let is_operator_map = jsonpath != "$"
             || map.keys().any(|key| {
                 yaml_key_as_string(key)
                     .map(|key| crate::assert::body::ASSERTION_OPERATORS.contains(&key))
                     .unwrap_or(false)
             });
-
         if is_operator_map {
-            validate_mapping_keys(
-                map,
-                &operator_fields,
-                &format!("{context}.{jsonpath}"),
-                path,
-            )?;
+            issues.known_keys(map, &operator_fields, &format!("{context}.{jsonpath}"));
         }
     }
-
-    Ok(())
-}
-
-fn validate_known_mapping(
-    value: &serde_yaml::Value,
-    allowed: &[(&str, &str)],
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    let map = as_mapping(value, path, context)?;
-    validate_mapping_keys(map, allowed, context, path)
-}
-
-fn validate_mapping_keys(
-    map: &serde_yaml::Mapping,
-    allowed: &[(&str, &str)],
-    context: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
-    for key in map.keys() {
-        let Some(key) = yaml_key_as_string(key) else {
-            continue;
-        };
-        if allowed.iter().any(|(accepted, _)| accepted == &key) {
-            continue;
-        }
-        return Err(unknown_field_error(path, context, key, allowed));
-    }
-    Ok(())
-}
-
-fn as_mapping<'a>(
-    value: &'a serde_yaml::Value,
-    path: &Path,
-    context: &str,
-) -> Result<&'a serde_yaml::Mapping, TarnError> {
-    value.as_mapping().ok_or_else(|| {
-        TarnError::Validation(format!(
-            "{}: Expected {} to be a YAML mapping/object",
-            path.display(),
-            context
-        ))
-    })
-}
-
-fn as_sequence<'a>(
-    value: &'a serde_yaml::Value,
-    path: &Path,
-    context: &str,
-) -> Result<&'a Vec<serde_yaml::Value>, TarnError> {
-    value.as_sequence().ok_or_else(|| {
-        TarnError::Validation(format!(
-            "{}: Expected {} to be a YAML list/sequence",
-            path.display(),
-            context
-        ))
-    })
 }
 
 fn mapping_value<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a serde_yaml::Value> {
@@ -1212,23 +1441,40 @@ fn yaml_key_as_string(value: &serde_yaml::Value) -> Option<&str> {
     }
 }
 
-fn unknown_field_error(
-    path: &Path,
-    context: &str,
-    unknown: &str,
-    allowed: &[(&str, &str)],
-) -> TarnError {
-    let suggestion = nearest_suggestion(unknown, allowed);
-    let mut message = format!(
-        "{}: Unknown field '{}' at {}",
-        path.display(),
-        unknown,
-        context
-    );
-    if let Some(suggestion) = suggestion {
+/// Operator names people reach for that Tarn spells differently; edit
+/// distance alone would not suggest these.
+const FIELD_SYNONYMS: &[(&str, &str)] = &[
+    ("equals", "eq"),
+    ("equal", "eq"),
+    ("is", "eq"),
+    ("not_equals", "not_eq"),
+    ("not_equal", "not_eq"),
+    ("ne", "not_eq"),
+    ("neq", "not_eq"),
+    ("regex", "matches"),
+    ("pattern", "matches"),
+    ("match", "matches"),
+    ("exist", "exists"),
+    ("include", "contains"),
+    ("includes", "contains"),
+    ("greater_than", "gt"),
+    ("less_than", "lt"),
+    ("min_length", "length_gte"),
+    ("max_length", "length_lte"),
+    ("headers_contain", "headers"),
+];
+
+fn unknown_field_message(context: &str, unknown: &str, allowed: &[(&str, &str)]) -> String {
+    let mut message = format!("Unknown field '{}' at {}", unknown, context);
+    let synonym = FIELD_SYNONYMS
+        .iter()
+        .find(|(alias, _)| *alias == normalize_key(unknown))
+        .and_then(|(_, target)| allowed.iter().find(|(name, _)| name == target))
+        .map(|(_, display)| *display);
+    if let Some(suggestion) = synonym.or_else(|| nearest_suggestion(unknown, allowed)) {
         message.push_str(&format!(". Did you mean '{}'?", suggestion));
     }
-    TarnError::Validation(message)
+    message
 }
 
 fn nearest_suggestion<'a>(unknown: &str, allowed: &'a [(&str, &'a str)]) -> Option<&'a str> {
@@ -1539,300 +1785,215 @@ fn enhance_parse_error(raw: &str, err: &serde_yaml::Error, path: &Path) -> Strin
         .location()
         .map(|loc| format!("{}:{}:{}", path.display(), loc.line(), loc.column()))
         .unwrap_or_else(|| path.display().to_string());
+    format!("{}: {}{}", location, err, parse_error_hint(raw))
+}
 
-    let base_msg = format!("{}: {}", location, err);
+/// A hint for a common cause of a YAML syntax error, starting with a
+/// newline, or "". (Misspelled fields and a list of body assertions are
+/// valid YAML; the shape check reports those.)
+fn parse_error_hint(raw: &str) -> String {
+    match raw.lines().position(|line| line.contains('\t')) {
+        Some(index) => format!(
+            "\n  hint: YAML does not allow tabs for indentation. Found tab at line {}. Use spaces instead.",
+            index + 1
+        ),
+        None => String::new(),
+    }
+}
 
-    // Check for tabs in YAML
-    if raw.contains('\t') {
-        let tab_line = raw
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.contains('\t'));
-        if let Some((line_num, _)) = tab_line {
-            return format!(
-                "{}\n  hint: YAML does not allow tabs for indentation. Found tab at line {}. Use spaces instead.",
-                base_msg,
-                line_num + 1
-            );
+/// Every step of the file with the logical path it is reported at.
+fn steps_with_paths(tf: &TestFile) -> Vec<(String, &Step)> {
+    let mut out = Vec::new();
+    for (name, steps) in [
+        ("setup", &tf.setup),
+        ("steps", &tf.steps),
+        ("teardown", &tf.teardown),
+    ] {
+        for (index, step) in steps.iter().enumerate() {
+            out.push((format!("root.{name}[{index}]"), step));
         }
     }
-
-    let err_str = err.to_string();
-
-    // Check for body assertion format mistake (list instead of map)
-    if err_str.contains("invalid type: sequence, expected a map") {
-        return format!(
-            "{}\n  hint: Body assertions use map format, not a list.\n  Use:\n    body:\n      \"$.field\": \"value\"\n  Not:\n    body:\n      - path: \"$.field\"\n        eq: \"value\"",
-            base_msg
-        );
-    }
-
-    // Check for common field name typos
-    if err_str.contains("unknown field") {
-        let typo_suggestions = [
-            ("step", "steps"),
-            ("test", "tests"),
-            ("assertion", "assert"),
-            ("asserts", "assert"),
-            ("header", "headers"),
-            ("tag", "tags"),
-            ("default", "defaults"),
-            ("environment", "env"),
-            ("teardowns", "teardown"),
-            ("setups", "setup"),
-        ];
-        for (typo, correct) in typo_suggestions {
-            if err_str.contains(typo) {
-                return format!(
-                    "{}\n  hint: Did you mean `{}` instead of `{}`?",
-                    base_msg, correct, typo
-                );
-            }
+    for (test, group) in &tf.tests {
+        for (index, step) in group.steps.iter().enumerate() {
+            out.push((format!("root.tests.{test}.steps[{index}]"), step));
         }
     }
-
-    base_msg
+    out
 }
 
 /// Values the runner would only reject (or silently replace) mid-run:
 /// durations and status shorthands.
-fn check_step_values(step: &crate::model::Step, path: &Path) -> Result<(), TarnError> {
+fn check_step_values(step: &Step, at: &str, issues: &mut Issues) {
     let field = |name: &str| format!("step '{}' {}", step.name, name);
     if let Some(delay) = step.delay.as_deref() {
-        check_duration(delay, &field("delay"), path)?;
+        check_duration(delay, &field("delay"), &format!("{at}.delay"), issues);
     }
     if let Some(poll) = &step.poll {
-        check_duration(&poll.interval, &field("poll.interval"), path)?;
+        check_duration(
+            &poll.interval,
+            &field("poll.interval"),
+            &format!("{at}.poll.interval"),
+            issues,
+        );
         check_status(
             poll.until.status.as_ref(),
             &field("poll.until.status"),
-            path,
-        )?;
+            &format!("{at}.poll.until.status"),
+            issues,
+        );
     }
     if let Some(assertions) = &step.assertions {
-        check_status(assertions.status.as_ref(), &field("assert.status"), path)?;
+        check_status(
+            assertions.status.as_ref(),
+            &field("assert.status"),
+            &format!("{at}.assert.status"),
+            issues,
+        );
     }
     for (name, capture) in &step.capture {
-        if let crate::model::CaptureSpec::Extended(extended) = capture {
+        if let CaptureSpec::Extended(extended) = capture {
             let status = extended.when.as_ref().and_then(|w| w.status.as_ref());
-            check_status(status, &field(&format!("capture.{name}.when.status")), path)?;
+            check_status(
+                status,
+                &field(&format!("capture.{name}.when.status")),
+                &format!("{at}.capture.{name}.when.status"),
+                issues,
+            );
         }
     }
-    Ok(())
 }
 
-fn check_duration(spec: &str, field: &str, path: &Path) -> Result<(), TarnError> {
-    crate::duration::parse_duration_ms(spec)
-        .map(|_| ())
-        .map_err(|e| TarnError::Validation(format!("{}: {}: {}", path.display(), field, e)))
+fn check_duration(spec: &str, field: &str, at: &str, issues: &mut Issues) {
+    if let Err(e) = crate::duration::parse_duration_ms(spec) {
+        issues.push(at, format!("{field}: {e}"));
+    }
 }
 
 /// A status shorthand is a class `1xx`–`5xx` (`x` in either case).
 fn check_status(
     status: Option<&crate::model::StatusAssertion>,
     field: &str,
-    path: &Path,
-) -> Result<(), TarnError> {
+    at: &str,
+    issues: &mut Issues,
+) {
     let Some(crate::model::StatusAssertion::Shorthand(shorthand)) = status else {
-        return Ok(());
+        return;
     };
     let bytes = shorthand.as_bytes();
     let valid = bytes.len() == 3
         && (b'1'..=b'5').contains(&bytes[0])
         && bytes[1..].eq_ignore_ascii_case(b"xx");
-    if valid {
-        Ok(())
-    } else {
-        Err(TarnError::Validation(format!(
-            "{}: {}: invalid status shorthand '{}': use a class from 1xx to 5xx, e.g. \"2xx\", or a number",
-            path.display(),
-            field,
-            shorthand
-        )))
+    if !valid {
+        issues.push(
+            at,
+            format!("{field}: invalid status shorthand '{shorthand}': use a class from 1xx to 5xx, e.g. \"2xx\", or a number"),
+        );
     }
 }
 
-/// Validate semantic constraints on a parsed TestFile.
-fn validate_test_file(tf: &TestFile, path: &Path) -> Result<(), TarnError> {
+/// Semantic constraints on a parsed [`TestFile`] that its shape cannot
+/// express. Which of `request:` / `command:` a step has, and which body
+/// source a request uses, are shape checks ([`check_request`]).
+fn test_file_issues(tf: &TestFile) -> Vec<Issue> {
+    let mut issues = Issues::default();
     // Must have either steps or tests (or both for setup+tests pattern)
     if tf.steps.is_empty() && tf.tests.is_empty() {
-        return Err(TarnError::Parse(format!(
-            "{}: Test file must have either 'steps' or 'tests'",
-            path.display()
-        )));
+        issues.push_parse("root", "Test file must have either 'steps' or 'tests'");
     }
-
-    // Validate each step has a non-empty name
-    let all_steps = tf
-        .setup
-        .iter()
-        .chain(tf.teardown.iter())
-        .chain(tf.steps.iter())
-        .chain(tf.tests.values().flat_map(|t| t.steps.iter()));
-
     if let Some(delay) = tf.defaults.as_ref().and_then(|d| d.delay.as_deref()) {
-        check_duration(delay, "defaults.delay", path)?;
+        check_duration(delay, "defaults.delay", "root.defaults.delay", &mut issues);
+    }
+    for (at, step) in steps_with_paths(tf) {
+        check_step_semantics(step, &at, &mut issues);
+    }
+    issues.found
+}
+
+fn check_step_semantics(step: &Step, at: &str, issues: &mut Issues) {
+    if step.name.trim().is_empty() {
+        issues.push_parse(format!("{at}.name"), "Step name cannot be empty");
+    }
+    check_step_values(step, at, issues);
+    // `poll` repeats the request until a condition holds; `retries`
+    // repeats it on failure. Together their meaning is ambiguous.
+    if step.poll.is_some() && step.retries.is_some_and(|retries| retries > 0) {
+        issues.push(
+            format!("{at}.retries"),
+            format!("Step '{}' cannot have both 'poll' and 'retries'", step.name),
+        );
     }
 
-    for step in all_steps {
-        if step.name.trim().is_empty() {
-            return Err(TarnError::Parse(format!(
-                "{}: Step name cannot be empty",
-                path.display()
-            )));
+    if let Some(request) = step.request.as_ref() {
+        if request.method.trim().is_empty() {
+            issues.push_parse(
+                format!("{at}.request.method"),
+                format!("Step '{}' has empty HTTP method", step.name),
+            );
         }
-        check_step_values(step, path)?;
-        // Reject steps with both poll and retries (applies to both
-        // request and command steps, though `poll` only makes sense on
-        // requests — that conflict is caught at deserialization).
-        if step.poll.is_some() && step.retries.is_some() && step.retries.unwrap() > 0 {
-            return Err(TarnError::Validation(format!(
-                "{}: Step '{}' cannot have both 'poll' and 'retries'",
-                path.display(),
+        if request.url.trim().is_empty() {
+            issues.push_parse(
+                format!("{at}.request.url"),
+                format!("Step '{}' has empty URL", step.name),
+            );
+        }
+        if request.graphql.is_some() && !request.method.eq_ignore_ascii_case("POST") {
+            issues.push(
+                format!("{at}.request.method"),
+                format!(
+                    "Step '{}' has 'graphql' but method is '{}' (must be POST)",
+                    step.name, request.method
+                ),
+            );
+        }
+    }
+
+    // `if:` and `unless:` are exact inverses, so mixing them is always a
+    // typo or copy-paste bug.
+    if step.run_if.is_some() && step.unless.is_some() {
+        issues.push(
+            format!("{at}.unless"),
+            format!(
+                "Step '{}' cannot have both 'if' and 'unless' — use one (they are exact inverses)",
                 step.name
-            )));
+            ),
+        );
+    }
+
+    for (capture_name, spec) in &step.capture {
+        let CaptureSpec::Extended(ext) = spec else {
+            continue;
+        };
+        let capture_at = format!("{at}.capture.{capture_name}");
+
+        let source_count = usize::from(ext.header.is_some())
+            + usize::from(ext.cookie.is_some())
+            + usize::from(ext.jsonpath.is_some())
+            + usize::from(ext.body.unwrap_or(false))
+            + usize::from(ext.status.unwrap_or(false))
+            + usize::from(ext.url.unwrap_or(false));
+        if source_count != 1 {
+            issues.push(
+                &capture_at,
+                format!(
+                    "Step '{}' capture '{}' must specify exactly one source: header, cookie, jsonpath, body, status, or url",
+                    step.name, capture_name
+                ),
+            );
         }
 
-        if let Some(request) = step.request.as_ref() {
-            if request.method.trim().is_empty() {
-                return Err(TarnError::Parse(format!(
-                    "{}: Step '{}' has empty HTTP method",
-                    path.display(),
-                    step.name
-                )));
-            }
-            if request.url.trim().is_empty() {
-                return Err(TarnError::Parse(format!(
-                    "{}: Step '{}' has empty URL",
-                    path.display(),
-                    step.name
-                )));
-            }
-            // Reject GraphQL with non-POST method
-            if request.graphql.is_some() && !request.method.eq_ignore_ascii_case("POST") {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' has 'graphql' but method is '{}' (must be POST)",
-                    path.display(),
-                    step.name,
-                    request.method
-                )));
-            }
-            // Reject steps with both body and graphql
-            if request.body.is_some() && request.graphql.is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' cannot have both 'body' and 'graphql' on request",
-                    path.display(),
-                    step.name
-                )));
-            }
-            // Reject steps with both body and form
-            if request.body.is_some() && request.form.is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' cannot have both 'body' and 'form' on request",
-                    path.display(),
-                    step.name
-                )));
-            }
-            // Reject steps with both body and multipart
-            if request.body.is_some() && request.multipart.is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' cannot have both 'body' and 'multipart' on request",
-                    path.display(),
-                    step.name
-                )));
-            }
-            // Reject form with graphql
-            if request.form.is_some() && request.graphql.is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' cannot have both 'form' and 'graphql' on request",
-                    path.display(),
-                    step.name
-                )));
-            }
-            // Reject form with multipart
-            if request.form.is_some() && request.multipart.is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' cannot have both 'form' and 'multipart' on request",
-                    path.display(),
-                    step.name
-                )));
-            }
-            // Reject multipart with graphql
-            if request.multipart.is_some() && request.graphql.is_some() {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' cannot have both 'multipart' and 'graphql' on request",
-                    path.display(),
-                    step.name
-                )));
-            }
-        } else if let Some(command) = step.command.as_ref() {
-            if command.run.trim().is_empty() {
-                return Err(TarnError::Parse(format!(
-                    "{}: Step '{}' has empty `command.run`",
-                    path.display(),
-                    step.name
-                )));
-            }
-        } else {
-            return Err(TarnError::Parse(format!(
-                "{}: Step '{}' must define a `request:` or `command:` block",
-                path.display(),
-                step.name
-            )));
-        }
-
-        // Reject `if:` + `unless:` on the same step — their semantics are
-        // exact inverses, so mixing them is always a typo / copy-paste
-        // bug. Skipping both cases at once yields undefined behavior
-        // worth failing loud for.
-        if step.run_if.is_some() && step.unless.is_some() {
-            return Err(TarnError::Validation(format!(
-                "{}: Step '{}' cannot have both 'if' and 'unless' — use one (they are exact inverses)",
-                path.display(),
-                step.name
-            )));
-        }
-
-        for (capture_name, spec) in &step.capture {
-            let CaptureSpec::Extended(ext) = spec else {
-                continue;
-            };
-
-            let source_count = usize::from(ext.header.is_some())
-                + usize::from(ext.cookie.is_some())
-                + usize::from(ext.jsonpath.is_some())
-                + usize::from(ext.body.unwrap_or(false))
-                + usize::from(ext.status.unwrap_or(false))
-                + usize::from(ext.url.unwrap_or(false));
-
-            if source_count != 1 {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' capture '{}' must specify exactly one source: header, cookie, jsonpath, body, status, or url",
-                    path.display(),
-                    step.name,
-                    capture_name
-                )));
-            }
-
-            // `optional: false` while also providing `default:` or
-            // `when:` is contradictory — both features exist to make a
-            // missing value legal. A `false` here explicitly says
-            // "fail on missing", which negates the other two fields
-            // and is guaranteed to be a user mistake.
-            if matches!(ext.optional, Some(false)) && (ext.default.is_some() || ext.when.is_some())
-            {
-                return Err(TarnError::Validation(format!(
-                    "{}: Step '{}' capture '{}' has 'optional: false' but also 'default:' or 'when:' — \
+        // `default:` and `when:` both make a missing value legal, which
+        // `optional: false` explicitly forbids.
+        if matches!(ext.optional, Some(false)) && (ext.default.is_some() || ext.when.is_some()) {
+            issues.push(
+                format!("{capture_at}.optional"),
+                format!(
+                    "Step '{}' capture '{}' has 'optional: false' but also 'default:' or 'when:' — \
                      those fields imply optional capture; either drop 'optional: false' or remove 'default:'/'when:'",
-                    path.display(),
-                    step.name,
-                    capture_name
-                )));
-            }
+                    step.name, capture_name
+                ),
+            );
         }
     }
-
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2785,52 +2946,116 @@ steps:
         assert!(message.contains("Did you mean 'jsonpath'"));
     }
 
-    #[test]
-    fn validates_body_multipart_conflict() {
-        let result = parse_yaml(
-            r#"
-name: Conflict
-steps:
-  - name: test
-    request:
-      method: POST
-      url: "http://localhost:3000"
-      body:
-        name: "test"
-      multipart:
-        fields:
-          - name: "title"
-            value: "test"
-"#,
-        );
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("cannot have both 'body' and 'multipart'"));
+    /// Positions of every problem `load_str` reports for `yaml` read from `path`.
+    fn problem_positions(yaml: &str, path: &Path) -> Vec<(Option<(usize, usize)>, String)> {
+        match load_str(yaml, path) {
+            Err(LoadFailure::Problems(problems)) => problems
+                .into_iter()
+                .map(|p| (p.position, p.message))
+                .collect(),
+            other => panic!("expected located problems, got {other:?}"),
+        }
     }
 
     #[test]
-    fn validates_body_form_conflict() {
-        let result = parse_yaml(
-            r#"
-name: Conflict
+    fn steps_after_an_include_are_located_at_their_list() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("shared.tarn.yaml"),
+            "name: shared\nsteps:\n  - name: one\n    request: { method: GET, url: http://x }\n  - name: two\n    request: { method: GET, url: http://x }\n",
+        )
+        .unwrap();
+        let path = dir.path().join("main.tarn.yaml");
+        let yaml = "\
+name: main
 steps:
-  - name: test
-    request:
-      method: POST
-      url: "http://localhost:3000"
-      body:
-        name: "test"
-      form:
-        email: "test@example.com"
-"#,
+  - name: before
+    request: { method: GET, url: http://x }
+    delay: bad1
+  - include: ./shared.tarn.yaml
+  - name: after
+    request: { method: GET, url: http://x }
+    delay: bad2
+";
+        let found = problem_positions(yaml, &path);
+        assert_eq!(found.len(), 2, "{found:?}");
+        // Before the include the index is the source's: exact.
+        assert_eq!(found[0].0, Some((5, 5)));
+        assert!(found[0].1.contains("'bad1'"));
+        // After it, expanded index 3 is source index 2: the list is
+        // the nearest position that is not a guess.
+        assert_eq!(found[1].0, Some((2, 1)));
+        assert!(found[1].1.contains("'bad2'"));
+    }
+
+    #[test]
+    fn a_problem_without_its_own_node_is_located_at_the_nearest_ancestor() {
+        // `pass_env` is reported under its snake_case name; the file
+        // spells it in kebab-case, so the command block is the anchor.
+        let yaml =
+            "name: t\nsteps:\n  - name: c\n    command:\n      run: echo\n      pass-env: [1]\n";
+        let found = problem_positions(yaml, Path::new("test.tarn.yaml"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, Some((4, 5)));
+        assert!(
+            found[0].1.contains("pass_env[0] must be a string"),
+            "{}",
+            found[0].1
         );
-        assert!(result.is_err());
-        assert!(result
+    }
+
+    #[test]
+    fn familiar_operator_names_suggest_the_tarn_spelling() {
+        for (written, suggested) in [
+            ("equals", "eq"),
+            ("not_equals", "not_eq"),
+            ("regex", "matches"),
+            ("includes", "contains"),
+            ("min_length", "length_gte"),
+        ] {
+            let yaml = format!(
+                "name: t\nsteps:\n  - name: a\n    request: {{ method: GET, url: http://x }}\n    assert:\n      body:\n        \"$.a\": {{ {written}: 1 }}\n"
+            );
+            let err = parse_yaml(&yaml).unwrap_err().to_string();
+            assert!(
+                err.contains(&format!("Unknown field '{written}'"))
+                    && err.contains(&format!("Did you mean '{suggested}'?")),
+                "{written}: {err}"
+            );
+        }
+        // A synonym only applies where its target is a valid field.
+        let err = parse_yaml("name: t\nequals: 1\nsteps:\n  - name: a\n    request: { method: GET, url: http://x }\n")
             .unwrap_err()
-            .to_string()
-            .contains("cannot have both 'body' and 'form'"));
+            .to_string();
+        assert!(!err.contains("'eq'"), "{err}");
+    }
+
+    #[test]
+    fn two_body_sources_on_one_request_are_rejected_at_the_second() {
+        let source = |name: &str| match name {
+            "body" => "      body: { name: test }\n",
+            "body_file" => "      body_file: ./b.json\n",
+            "form" => "      form: { email: a@b.c }\n",
+            "graphql" => "      graphql: { query: \"{ a }\" }\n",
+            "multipart" => "      multipart: { fields: [{ name: t, value: v }] }\n",
+            other => panic!("no fixture for {other}"),
+        };
+        for (i, first) in BODY_SOURCES.iter().enumerate() {
+            for second in &BODY_SOURCES[i + 1..] {
+                let yaml = format!(
+                    "name: c\nsteps:\n  - name: s\n    request:\n      method: POST\n      url: http://x\n{}{}",
+                    source(first),
+                    source(second)
+                );
+                let err = parse_yaml(&yaml).unwrap_err().to_string();
+                assert!(
+                    err.contains(&format!(
+                        "test.tarn.yaml:8:7: root.steps[0].request sets both `{first}` and `{second}` — use only one"
+                    )),
+                    "{first} + {second}: {err}"
+                );
+            }
+        }
     }
 
     #[test]
