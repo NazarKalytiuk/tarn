@@ -1,9 +1,9 @@
 use crate::error::{AppError, AppResult};
-use crate::sidecar;
+use crate::sidecar::{self, RunSpec};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, State};
 use uuid::Uuid;
 
@@ -41,23 +41,67 @@ pub struct OkResponse {
     pub ok: bool,
 }
 
-/// Available environment, as exposed in the toolbar Env picker.
-/// `name` is the suffix after `tarn.env.` in the filename — e.g.
-/// `tarn.env.staging.yaml` → `"staging"`. The base file `tarn.env.yaml`
-/// is represented separately as `is_base = true` with `name = "default"`.
-#[derive(Debug, Clone, Serialize)]
+/// A named environment, as `tarn env --json` lists it: a config profile
+/// or a `tarn.env.<name>.yaml` file. Running without one uses the
+/// default env file.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Environment {
     pub name: String,
-    pub file: String,
-    pub is_base: bool,
+    pub source_file: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct EnvList {
+    environments: Vec<Environment>,
+}
+
+/// One archived run, as `tarn runs --format json` lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RunEntry {
+    pub run_id: String,
+    pub started_at: String,
+    pub duration_ms: u64,
+    pub exit_code: i32,
+    pub totals: Counts,
+    pub failed: Counts,
+    /// Absolute path of the run's `report.json`.
+    pub report: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Counts {
+    pub files: u64,
+    pub tests: u64,
+    pub steps: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct RunList {
+    runs: Vec<RunEntry>,
+}
+
+/// The `tarn` binary Studio runs.
+#[derive(Debug, Clone, Serialize)]
+pub struct BinaryInfo {
+    pub path: String,
+    /// `tarn --version`, e.g. `tarn 0.14.1`.
+    pub version: String,
+    /// Whether it was chosen in Settings rather than found.
+    pub chosen: bool,
 }
 
 #[tauri::command]
-pub async fn discover_tests(project: String) -> AppResult<DiscoverResult> {
-    let dir = PathBuf::from(&project);
-    let raw = sidecar::list_tests(&dir).await?;
-    let value: DiscoverResult = serde_json::from_str(&raw)?;
-    Ok(value)
+pub async fn discover_tests(
+    state: State<'_, AppState>,
+    project: String,
+) -> AppResult<DiscoverResult> {
+    let raw = sidecar::tarn_output(
+        &state.tarn()?,
+        Path::new(&project),
+        &["list", "--format", "json"],
+    )
+    .await?;
+    Ok(serde_json::from_str(&raw)?)
 }
 
 #[tauri::command]
@@ -67,101 +111,175 @@ pub async fn run_tests(
     project: String,
     selector: RunSelector,
 ) -> AppResult<RunStartedResponse> {
-    let dir = PathBuf::from(&project);
     let run_id = Uuid::new_v4().to_string();
-    let vars: Vec<(String, String)> = selector
-        .vars
-        .into_iter()
-        .map(|kv| (kv.key, kv.value))
-        .collect();
-
-    let handle = sidecar::run_tests(
-        app,
-        &dir,
-        run_id.clone(),
-        selector.selectors,
-        selector.env,
-        selector.tag,
-        vars,
-    )
-    .await?;
-
-    state.runs.insert(run_id.clone(), handle);
-
+    let spec = RunSpec {
+        selectors: selector.selectors,
+        env: selector.env,
+        tag: selector.tag,
+        vars: selector
+            .vars
+            .into_iter()
+            .map(|kv| (kv.key, kv.value))
+            .collect(),
+    };
+    sidecar::run_tests(app, &state, Path::new(&project), run_id.clone(), spec).await?;
     Ok(RunStartedResponse { run_id })
 }
 
+/// Cancel a run: the first call stops it gracefully, the next at once.
 #[tauri::command]
 pub async fn cancel_run(state: State<'_, AppState>, run_id: String) -> AppResult<OkResponse> {
-    let (_, mut handle) = state
+    let cancelled = state
         .runs
-        .remove(&run_id)
-        .ok_or_else(|| AppError::RunNotFound(run_id.clone()))?;
-
-    if let Some(cancel) = handle.cancel.take() {
-        let _ = cancel.send(());
+        .get(&run_id)
+        .map(|run| run.cancel())
+        .unwrap_or(false);
+    if !cancelled {
+        return Err(AppError::RunNotFound(run_id));
     }
-
     Ok(OkResponse { ok: true })
 }
 
+/// The environments `tarn run --env` accepts in `project`.
 #[tauri::command]
-pub async fn get_run_report(project: String) -> AppResult<Option<Value>> {
-    let dir = PathBuf::from(&project);
-    sidecar::read_last_run_report(&dir).await
+pub async fn list_environments(
+    state: State<'_, AppState>,
+    project: String,
+) -> AppResult<Vec<Environment>> {
+    let raw = sidecar::tarn_output(&state.tarn()?, Path::new(&project), &["env", "--json"]).await?;
+    parse_environments(&raw)
 }
 
+/// The project's most recent archived runs, newest first.
 #[tauri::command]
-pub async fn list_environments(project: String) -> AppResult<Vec<Environment>> {
-    let dir = PathBuf::from(&project);
-    let mut entries = tokio::fs::read_dir(&dir).await.map_err(AppError::Io)?;
-    let mut out = Vec::new();
+pub async fn list_runs(
+    state: State<'_, AppState>,
+    project: String,
+    limit: usize,
+) -> AppResult<Vec<RunEntry>> {
+    let limit = limit.to_string();
+    let raw = sidecar::tarn_output(
+        &state.tarn()?,
+        Path::new(&project),
+        &["runs", "--format", "json", "--limit", &limit],
+    )
+    .await?;
+    parse_runs(&raw)
+}
 
-    while let Some(entry) = entries.next_entry().await.map_err(AppError::Io)? {
-        let path = entry.path();
-        let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
+/// A run's report, at the path `list_runs` gave.
+#[tauri::command]
+pub async fn read_run_report(report: String) -> AppResult<Value> {
+    sidecar::read_report(Path::new(&report)).await
+}
 
-        // `tarn.env.local.yaml` is intentionally excluded from the
-        // picker — it is a developer's per-machine override, not a
-        // named environment. Tarn's env resolution already overlays it
-        // on top of any chosen env, so surfacing it would mislead.
-        if file_name == "tarn.env.local.yaml" {
-            continue;
-        }
+/// The `tarn` binary Studio runs, and its version.
+#[tauri::command]
+pub async fn get_tarn_binary(state: State<'_, AppState>) -> AppResult<BinaryInfo> {
+    let chosen = state
+        .chosen_binary
+        .read()
+        .expect("binary setting lock poisoned")
+        .is_some();
+    binary_info(&state.tarn()?, chosen).await
+}
 
-        if file_name == "tarn.env.yaml" {
-            out.push(Environment {
-                name: "default".into(),
-                file: file_name.into(),
-                is_base: true,
-            });
-            continue;
-        }
+/// Run `path` as `tarn` from now on — once it answers `--version` — or,
+/// with `None`, the binary Studio finds itself.
+#[tauri::command]
+pub async fn set_tarn_binary(
+    state: State<'_, AppState>,
+    path: Option<String>,
+) -> AppResult<BinaryInfo> {
+    let info = match &path {
+        Some(path) => binary_info(Path::new(path), true).await?,
+        None => binary_info(&sidecar::binary::resolve_tarn(None)?, false).await?,
+    };
+    *state
+        .chosen_binary
+        .write()
+        .expect("binary setting lock poisoned") = path.map(PathBuf::from);
+    Ok(info)
+}
 
-        if let Some(rest) = file_name
-            .strip_prefix("tarn.env.")
-            .and_then(|r| r.strip_suffix(".yaml"))
-        {
-            if !rest.is_empty() {
-                out.push(Environment {
-                    name: rest.into(),
-                    file: file_name.into(),
-                    is_base: false,
-                });
-            }
-        }
+async fn binary_info(binary: &Path, chosen: bool) -> AppResult<BinaryInfo> {
+    if !binary.is_file() {
+        return Err(AppError::BinaryOverrideMissing(binary.to_path_buf()));
+    }
+    let version = sidecar::tarn_output(binary, &std::env::temp_dir(), &["--version"]).await?;
+    Ok(BinaryInfo {
+        path: binary.display().to_string(),
+        version: version.trim().to_owned(),
+        chosen,
+    })
+}
+
+fn parse_environments(raw: &str) -> AppResult<Vec<Environment>> {
+    Ok(serde_json::from_str::<EnvList>(raw)?.environments)
+}
+
+fn parse_runs(raw: &str) -> AppResult<Vec<RunEntry>> {
+    Ok(serde_json::from_str::<RunList>(raw)?.runs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environments_come_from_tarn_env_json() {
+        let raw = r#"{
+            "default_env_file": "tarn.env.yaml",
+            "environments": [
+                {"name": "local", "source_file": "tarn.env.local-dev.yaml", "vars": {}},
+                {"name": "staging", "source_file": "envs/staging.yaml", "vars": {"token": "***"}}
+            ],
+            "project_root": "/p"
+        }"#;
+        assert_eq!(
+            parse_environments(raw).unwrap(),
+            [
+                Environment {
+                    name: "local".into(),
+                    source_file: "tarn.env.local-dev.yaml".into()
+                },
+                Environment {
+                    name: "staging".into(),
+                    source_file: "envs/staging.yaml".into()
+                },
+            ]
+        );
+        assert!(parse_environments("{}").is_err());
     }
 
-    out.sort_by(|a, b| {
-        // Base env first, then named envs alphabetically.
-        match (a.is_base, b.is_base) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.name.cmp(&b.name),
-        }
-    });
+    #[test]
+    fn runs_come_from_tarn_runs_json() {
+        let raw = r#"{"schema_version": 1, "runs": [{
+            "run_id": "20261209-053113-821215-2c8473",
+            "started_at": "2026-12-09T05:31:13.821338+00:00",
+            "ended_at": "2026-12-09T05:31:13.824216+00:00",
+            "duration_ms": 2,
+            "exit_code": 3,
+            "totals": {"files": 1, "tests": 1, "steps": 1},
+            "failed": {"files": 1, "tests": 1, "steps": 1},
+            "failed_files": ["/p/api/a.tarn.yaml"],
+            "report": "/p/.tarn/runs/20261209-053113-821215-2c8473/report.json"
+        }]}"#;
+        let runs = parse_runs(raw).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].exit_code, 3);
+        assert_eq!(runs[0].failed.steps, 1);
+        assert_eq!(
+            runs[0].report,
+            "/p/.tarn/runs/20261209-053113-821215-2c8473/report.json"
+        );
+    }
 
-    Ok(out)
+    #[tokio::test]
+    async fn binary_info_rejects_a_missing_file() {
+        let err = binary_info(Path::new("/no/such/tarn"), true)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AppError::BinaryOverrideMissing(_)));
+    }
 }

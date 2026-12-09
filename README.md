@@ -185,6 +185,7 @@ A reproducible write → run → read-failure → fix loop for any of these live
 - [JSON Schema](#json-schema)
 - [VS Code Extension](#vs-code-extension)
 - [Zed Extension](#zed-extension)
+- [Tarn Studio](#tarn-studio)
 - [Shell Completions](#shell-completions)
 - [Development](#development)
 
@@ -2059,6 +2060,10 @@ Coverage:
 Zed has no custom UI surface for extensions, so the VS Code-only features (Test Explorer tree, environment picker, run-history panel, HTML report viewer, walkthrough) are not ported. Users who need them stay on VS Code; Zed users rely on LSP-driven feedback and the task runner.
 
 See [`editors/zed/README.md`](./editors/zed/README.md) for install and configuration.
+
+## Tarn Studio
+
+Tarn Studio is a desktop app (macOS, Windows, Linux) in [`tarn-desktop`](./tarn-desktop) that runs a project's tests through the bundled `tarn` CLI: a file → test → step tree with live status, each step's request, response and failed assertions, and an environment picker. Builds are on the [releases page](https://github.com/NazarKalytiuk/tarn/releases) under `studio-v*` tags, starting with [studio-v0.1.0](https://github.com/NazarKalytiuk/tarn/releases/tag/studio-v0.1.0); they are not code-signed yet. Runs started from Studio are archived like any other, so `tarn failures` and `tarn inspect` work on them. See [`tarn-desktop/README.md`](./tarn-desktop/README.md).
 
 ## Shell Completions
 

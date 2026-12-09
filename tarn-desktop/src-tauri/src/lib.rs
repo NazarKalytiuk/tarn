@@ -17,8 +17,11 @@ pub fn run() {
             ipc::discover_tests,
             ipc::run_tests,
             ipc::cancel_run,
-            ipc::get_run_report,
             ipc::list_environments,
+            ipc::list_runs,
+            ipc::read_run_report,
+            ipc::get_tarn_binary,
+            ipc::set_tarn_binary,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

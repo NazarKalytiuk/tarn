@@ -98,6 +98,10 @@ export interface RunDoneEvent {
   event: "done";
   duration_ms: number;
   summary: unknown;
+  /** The run's id in the project's `.tarn/runs/`, when it was archived. */
+  archive_run_id?: string;
+  /** Absolute path of the run's `report.json`, when it was archived. */
+  report?: string;
 }
 
 export interface RunReportReadyEvent {
@@ -116,20 +120,65 @@ export interface RunStartedEvent {
   project: string;
 }
 
+/** A named environment, as `tarn env --json` lists it. Running
+ *  without one uses the default env file. */
 export interface Environment {
   name: string;
-  file: string;
-  is_base: boolean;
+  source_file: string;
+}
+
+export interface Counts {
+  files: number;
+  tests: number;
+  steps: number;
+}
+
+/** One archived run, as `tarn runs --format json` lists it. */
+export interface RunEntry {
+  run_id: string;
+  started_at: string;
+  duration_ms: number;
+  exit_code: number;
+  totals: Counts;
+  failed: Counts;
+  /** Absolute path of the run's `report.json`. */
+  report: string;
+}
+
+/** The `tarn` binary Studio runs. */
+export interface BinaryInfo {
+  path: string;
+  /** `tarn --version`, e.g. `tarn 0.14.1`. */
+  version: string;
+  /** Whether it was chosen in Settings rather than found. */
+  chosen: boolean;
+}
+
+/** How a failed command reaches the frontend. `binary_not_found` means
+ *  Studio has no `tarn` to run; `exit` that tarn ran and failed. */
+export interface AppError {
+  kind:
+    | "binary_not_found"
+    | "spawn"
+    | "io"
+    | "serde"
+    | "run_not_found"
+    | "exit"
+    | "other";
+  message: string;
 }
 
 // ---------------------------------------------------------------------
-// .tarn/last-run.json report shape (the JSON artifact, NOT the NDJSON
+// A run's report.json shape (the JSON artifact, NOT the NDJSON
 // stream). Only the subset Studio consumes is declared. Extra keys are
 // preserved by `Record<string, unknown>` typings on container nodes.
 // ---------------------------------------------------------------------
 
 export interface RunReport {
   args?: string[];
+  run_id?: string;
+  start_time?: string;
+  end_time?: string;
   duration_ms?: number;
   env_name?: string | null;
   files: ReportFile[];

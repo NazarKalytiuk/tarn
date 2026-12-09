@@ -1,6 +1,7 @@
 import { createStore } from "solid-js/store";
 import type {
   AssertionFailure,
+  ReportStep,
   RunReport,
   StepFinishedEvent,
 } from "../ipc/types";
@@ -39,10 +40,14 @@ export type RunState = {
   files: Record<string, FileRunState>;
   /** Stream of stderr lines from the sidecar. Capped to last 200. */
   log: string[];
-  /** The most recent `.tarn/last-run.json` payload, populated after
-   *  the `test:run-report-ready` event fires. `null` while running or
-   *  before the first run completes. */
+  /** The report of the run shown: the last run's, once the
+   *  `test:run-report-ready` event fires, or a past run's picked from
+   *  the history. `null` while running or before the first run. */
   report: RunReport | null;
+  /** The shown run's id in the project's `.tarn/runs/`, once known. */
+  archiveRunId: string | null;
+  /** Cancel was pressed during the current run. */
+  cancelRequested: boolean;
 };
 
 const initialRun = (): RunState => ({
@@ -54,6 +59,8 @@ const initialRun = (): RunState => ({
   files: {},
   log: [],
   report: null,
+  archiveRunId: null,
+  cancelRequested: false,
 });
 
 export const [runState, setRunState] = createStore<RunState>(initialRun());
@@ -76,6 +83,7 @@ export function resetStepsForRun(scope: "all" | string[]) {
       steps: {},
       files: {},
       report: null,
+      archiveRunId: null,
       startedAt: null,
       finishedAt: null,
       status: "idle",
@@ -106,7 +114,13 @@ export function markRunStarted(runId: string) {
     finishedAt: null,
     status: "running",
     log: [],
+    archiveRunId: null,
+    cancelRequested: false,
   });
+}
+
+export function markCancelRequested() {
+  setRunState("cancelRequested", true);
 }
 
 export function markFileStarted(file: string) {
@@ -130,11 +144,66 @@ export function markFileFinished(file: string, status: string, durationMs: numbe
   setRunState("files", file, { status: normalizeStatus(status), durationMs });
 }
 
-export function finishRun(status: "passed" | "failed") {
+export function finishRun(status: "passed" | "failed", archiveRunId: string | null) {
   setRunState({
     status,
     finishedAt: Date.now(),
+    archiveRunId,
   });
+}
+
+/**
+ * Show a past run: every step's and file's state comes from its
+ * report, replacing what the tree showed.
+ */
+export function showArchivedRun(archiveRunId: string, report: RunReport) {
+  const { steps, files } = statesFromReport(report);
+  const startedAt = report.start_time ? Date.parse(report.start_time) : NaN;
+  const finishedAt = report.end_time ? Date.parse(report.end_time) : NaN;
+  setRunState({
+    runId: null,
+    status: files.every((f) => f[1].status !== "failed") ? "passed" : "failed",
+    startedAt: Number.isNaN(startedAt) ? null : startedAt,
+    finishedAt: Number.isNaN(finishedAt) ? null : finishedAt,
+    steps: Object.fromEntries(steps),
+    files: Object.fromEntries(files),
+    report,
+    archiveRunId,
+    cancelRequested: false,
+  });
+}
+
+/** The tree's step and file states, as a report records them. */
+export function statesFromReport(report: RunReport): {
+  steps: [string, StepState][];
+  files: [string, FileRunState][];
+} {
+  const steps: [string, StepState][] = [];
+  const files: [string, FileRunState][] = [];
+  const stepState = (step: ReportStep): StepState => ({
+    status: normalizeStatus(step.status ?? ""),
+    durationMs: step.duration_ms,
+    errorCode: step.error_code,
+    failureCategory: step.failure_category,
+    assertionFailures: (step.assertions?.failures ?? []).map((f) => ({
+      assertion: f.assertion,
+      expected: f.expected,
+      actual: f.actual,
+      message: f.message,
+    })),
+  });
+  for (const file of report.files) {
+    files.push([file.file, { status: normalizeStatus(file.status), durationMs: file.duration_ms }]);
+    for (const test of file.tests) {
+      test.steps.forEach((step, idx) =>
+        steps.push([stepKey(file.file, test.name, idx), stepState(step)]),
+      );
+    }
+    file.steps.forEach((step, idx) =>
+      steps.push([stepKey(file.file, null, idx), stepState(step)]),
+    );
+  }
+  return { steps, files };
 }
 
 export function setReport(report: RunReport) {

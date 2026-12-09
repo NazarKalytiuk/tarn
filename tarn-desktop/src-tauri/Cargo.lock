@@ -3355,6 +3355,7 @@ name = "tarn-desktop"
 version = "0.1.0"
 dependencies = [
  "dashmap",
+ "libc",
  "serde",
  "serde_json",
  "tauri",
@@ -3363,6 +3364,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-opener",
  "tauri-plugin-store",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "uuid",

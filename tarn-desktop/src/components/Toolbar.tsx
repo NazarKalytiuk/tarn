@@ -147,13 +147,18 @@ export default function Toolbar(props: Props) {
           size="md"
           onClick={props.onCancel}
           kbd="⌘."
+          title={
+            runState.cancelRequested
+              ? "Stop at once; the rest of teardown does not run"
+              : "Stop after the step in flight; teardown still runs"
+          }
           icon={
             <svg width="11" height="11" viewBox="0 0 12 12">
               <rect x="3" y="3" width="6" height="6" fill="currentColor" rx="0.8" />
             </svg>
           }
         >
-          Cancel
+          {runState.cancelRequested ? "Stop now" : "Cancel"}
         </Button>
       </Show>
     </div>

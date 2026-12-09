@@ -1,19 +1,61 @@
 use crate::error::{AppError, AppResult};
-use crate::sidecar::binary;
 use crate::sidecar::event::TarnEvent;
+use crate::state::AppState;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::oneshot;
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use tokio::sync::mpsc;
 
-/// Handle returned to callers of `run_tests`. Only carries the cancel
-/// channel — the child process and report-reading lifecycle are owned
-/// by the background streaming task that this call spawned.
+/// A live run, as `cancel_run` reaches it. The child process and its
+/// lifecycle are owned by the task streaming its output.
 pub struct RunHandle {
-    pub cancel: Option<oneshot::Sender<()>>,
+    cancel: mpsc::UnboundedSender<()>,
+}
+
+impl RunHandle {
+    /// Ask the run to stop: the first time gracefully (tarn finishes the
+    /// step in flight and runs teardown), the second time at once.
+    /// `false` when the run has already ended.
+    pub fn cancel(&self) -> bool {
+        self.cancel.send(()).is_ok()
+    }
+}
+
+/// What to run: `tarn run`'s selection and environment.
+#[derive(Debug, Clone, Default)]
+pub struct RunSpec {
+    /// `FILE[::TEST[::STEP]]` selectors; mirrors `tarn run --select`.
+    pub selectors: Vec<String>,
+    pub env: Option<String>,
+    pub tag: Option<String>,
+    pub vars: Vec<(String, String)>,
+}
+
+impl RunSpec {
+    /// The `tarn run` arguments. `--verbose-responses` puts full
+    /// request/response bodies in the report for every step; the NDJSON
+    /// stream does not carry bodies (ADR 0002 section 7).
+    fn args(&self) -> Vec<String> {
+        let mut args: Vec<String> = ["run", "--ndjson", "--verbose-responses"]
+            .map(String::from)
+            .to_vec();
+        for selector in &self.selectors {
+            args.extend(["--select".into(), selector.clone()]);
+        }
+        if let Some(env) = &self.env {
+            args.extend(["--env".into(), env.clone()]);
+        }
+        if let Some(tag) = &self.tag {
+            args.extend(["--tag".into(), tag.clone()]);
+        }
+        for (k, v) in &self.vars {
+            args.extend(["--var".into(), format!("{k}={v}")]);
+        }
+        args
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,85 +84,58 @@ pub struct RunReportReady<'a> {
     pub report: serde_json::Value,
 }
 
-/// Run `tarn list --format json` in `project_dir` and return the raw
-/// stdout. Schema mirrors `tarn list --format json` 1:1.
-pub async fn list_tests(project_dir: &Path) -> AppResult<String> {
-    let binary_path = binary::resolve_tarn()?;
-    let output = Command::new(&binary_path)
-        .args(["list", "--format", "json"])
+/// Run `tarn <args>` in `project_dir` and return its stdout, or the
+/// exit status and stderr when it fails.
+pub async fn tarn_output(binary: &Path, project_dir: &Path, args: &[&str]) -> AppResult<String> {
+    let output = Command::new(binary)
+        .args(args)
         .current_dir(project_dir)
+        .stdin(Stdio::null())
         .output()
         .await
         .map_err(|source| AppError::Spawn {
-            binary: binary_path.display().to_string(),
+            binary: binary.display().to_string(),
             source,
         })?;
-
     if !output.status.success() {
         return Err(AppError::Exit {
             code: output.status.code(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         });
     }
-
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// Read the always-on `.tarn/last-run.json` artifact for `project_dir`.
-/// Returns `Ok(None)` when the file does not exist yet (no run has
-/// produced an artifact, or `--no-last-run-json` was passed).
-pub async fn read_last_run_report(project_dir: &Path) -> AppResult<Option<serde_json::Value>> {
-    let path = project_dir.join(".tarn").join("last-run.json");
-    match tokio::fs::read_to_string(&path).await {
-        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(AppError::Io(err)),
-    }
+/// Read a run's JSON report.
+pub async fn read_report(path: &Path) -> AppResult<serde_json::Value> {
+    let text = tokio::fs::read_to_string(path).await?;
+    Ok(serde_json::from_str(&text)?)
 }
 
-/// Spawn `tarn run --ndjson --verbose-responses [selectors...]`. The
-/// child process and its lifecycle (streaming → child wait → read
-/// `.tarn/last-run.json`) are owned by a background tokio task.
-///
-/// `--verbose-responses` is required so the JSON artifact contains
-/// full request/response bodies for every step. The NDJSON stream
-/// itself does not carry payload bodies — see ADR 0002 section 7.
+/// Spawn `tarn run --ndjson` for `spec` in `project_dir` and stream it
+/// to the frontend from a background task, which also owns the child
+/// and removes the run from `state` once it has exited. When the run
+/// ends, the report its `done` event names is read and sent.
 pub async fn run_tests(
     app: AppHandle,
+    state: &AppState,
     project_dir: &Path,
     run_id: String,
-    selectors: Vec<String>,
-    env_name: Option<String>,
-    tag: Option<String>,
-    vars: Vec<(String, String)>,
-) -> AppResult<RunHandle> {
-    let binary_path = binary::resolve_tarn()?;
-
-    let mut cmd = Command::new(&binary_path);
-    cmd.arg("run").arg("--ndjson").arg("--verbose-responses");
-    for selector in &selectors {
-        cmd.arg("--select").arg(selector);
-    }
-    if let Some(env) = env_name.as_deref() {
-        cmd.arg("--env").arg(env);
-    }
-    if let Some(tag) = tag.as_deref() {
-        cmd.arg("--tag").arg(tag);
-    }
-    for (k, v) in &vars {
-        cmd.arg("--var").arg(format!("{k}={v}"));
-    }
-    cmd.current_dir(project_dir)
+    spec: RunSpec,
+) -> AppResult<()> {
+    let binary = state.tarn()?;
+    let mut child = Command::new(&binary)
+        .args(spec.args())
+        .current_dir(project_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd.spawn().map_err(|source| AppError::Spawn {
-        binary: binary_path.display().to_string(),
-        source,
-    })?;
-
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|source| AppError::Spawn {
+            binary: binary.display().to_string(),
+            source,
+        })?;
     let stdout = child
         .stdout
         .take()
@@ -130,21 +145,8 @@ pub async fn run_tests(
         .take()
         .ok_or_else(|| AppError::Other("tarn child has no stderr".into()))?;
 
-    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
-    let app_for_stream = app.clone();
-    let run_id_for_stream = run_id.clone();
-    let project_for_stream = project_dir.to_path_buf();
-
-    tokio::spawn(stream_lifecycle(
-        app_for_stream,
-        run_id_for_stream,
-        project_for_stream,
-        child,
-        stdout,
-        stderr,
-        cancel_rx,
-    ));
-
+    let (cancel, cancelled) = mpsc::unbounded_channel();
+    state.runs.insert(run_id.clone(), RunHandle { cancel });
     let _ = app.emit(
         "test:run-started",
         RunStarted {
@@ -152,148 +154,288 @@ pub async fn run_tests(
             project: &project_dir.display().to_string(),
         },
     );
-
-    Ok(RunHandle {
-        cancel: Some(cancel_tx),
-    })
+    tokio::spawn(
+        RunStream {
+            app,
+            state: state.clone(),
+            run_id,
+            child,
+            cancelled,
+        }
+        .follow(stdout, stderr),
+    );
+    Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn stream_lifecycle(
+/// A running `tarn run --ndjson`, followed to its end.
+struct RunStream {
     app: AppHandle,
+    state: AppState,
     run_id: String,
-    project_dir: PathBuf,
-    mut child: tokio::process::Child,
-    stdout: tokio::process::ChildStdout,
-    stderr: tokio::process::ChildStderr,
-    mut cancel: oneshot::Receiver<()>,
-) {
-    let mut reader = BufReader::new(stdout).lines();
-    let mut err_reader = BufReader::new(stderr).lines();
-    let mut cancelled = false;
+    child: Child,
+    /// One message per press of Cancel.
+    cancelled: mpsc::UnboundedReceiver<()>,
+}
 
-    loop {
-        tokio::select! {
-            biased;
+impl RunStream {
+    async fn follow(mut self, stdout: ChildStdout, stderr: ChildStderr) {
+        let mut lines = BufReader::new(stdout).lines();
+        let mut err_lines = BufReader::new(stderr).lines();
+        let mut cancels = 0usize;
+        let mut report: Option<PathBuf> = None;
 
-            _ = &mut cancel => {
-                cancelled = true;
-                let _ = child.start_kill();
-                break;
-            }
+        loop {
+            tokio::select! {
+                biased;
 
-            line = reader.next_line() => {
-                match line {
+                Some(()) = self.cancelled.recv() => {
+                    cancels += 1;
+                    self.cancel(cancels);
+                }
+
+                line = lines.next_line() => match line {
                     Ok(Some(text)) => {
-                        if text.is_empty() {
-                            continue;
-                        }
-                        match serde_json::from_str::<TarnEvent>(&text) {
-                            Ok(event) => {
-                                let topic = match &event {
-                                    TarnEvent::FileStarted(_) => "test:file-started",
-                                    TarnEvent::StepFinished(_) => "test:step-finished",
-                                    TarnEvent::TestFinished(_) => "test:test-finished",
-                                    TarnEvent::FileFinished(_) => "test:file-finished",
-                                    TarnEvent::Done(_) => "test:run-done",
-                                    TarnEvent::Other => "test:other",
-                                };
-                                let _ = app.emit(topic, WrappedEvent { run_id: &run_id, event });
-                            }
-                            Err(err) => {
-                                let _ = app.emit(
-                                    "sidecar:log",
-                                    SidecarLog {
-                                        run_id: &run_id,
-                                        level: "warn",
-                                        message: format!("ndjson parse error: {err} — line: {text}"),
-                                    },
-                                );
-                            }
+                        if let Some(path) = self.forward(&text) {
+                            report = Some(path);
                         }
                     }
                     Ok(None) => break,
                     Err(err) => {
-                        let _ = app.emit(
-                            "sidecar:log",
-                            SidecarLog {
-                                run_id: &run_id,
-                                level: "error",
-                                message: format!("stdout read error: {err}"),
-                            },
-                        );
+                        self.log("error", format!("stdout read error: {err}"));
                         break;
                     }
-                }
-            }
+                },
 
-            err_line = err_reader.next_line() => {
-                if let Ok(Some(text)) = err_line {
-                    if !text.is_empty() {
-                        let _ = app.emit(
-                            "sidecar:log",
-                            SidecarLog {
-                                run_id: &run_id,
-                                level: "info",
-                                message: text,
-                            },
-                        );
+                err_line = err_lines.next_line() => {
+                    if let Ok(Some(text)) = err_line {
+                        if !text.is_empty() {
+                            self.log("info", text);
+                        }
                     }
                 }
             }
+        }
+
+        // Drain any remaining stderr lines until the child fully exits, so
+        // panic backtraces or shutdown logs don't get silently dropped.
+        let _ = self.child.wait().await;
+        while let Ok(Some(text)) = err_lines.next_line().await {
+            if !text.is_empty() {
+                self.log("info", text);
+            }
+        }
+        self.state.runs.remove(&self.run_id);
+
+        match report {
+            Some(path) => match read_report(&path).await {
+                Ok(report) => {
+                    let _ = self.app.emit(
+                        "test:run-report-ready",
+                        RunReportReady {
+                            run_id: &self.run_id,
+                            report,
+                        },
+                    );
+                }
+                Err(err) => self.log(
+                    "error",
+                    format!("failed to read the report {}: {err}", path.display()),
+                ),
+            },
+            None => self.log(
+                "warn",
+                "the run named no report (archiving is off, or the tarn binary predates Studio), so step details are unavailable".into(),
+            ),
         }
     }
 
-    // Drain any remaining stderr lines until the child fully exits, so
-    // panic backtraces or shutdown logs don't get silently dropped.
-    let _ = child.wait().await;
-    while let Ok(Some(text)) = err_reader.next_line().await {
+    /// Send one NDJSON line to the frontend. Returns the report path a
+    /// `done` event names.
+    fn forward(&self, text: &str) -> Option<PathBuf> {
         if text.is_empty() {
-            continue;
+            return None;
         }
-        let _ = app.emit(
+        let event = match serde_json::from_str::<TarnEvent>(text) {
+            Ok(event) => event,
+            Err(err) => {
+                self.log("warn", format!("ndjson parse error: {err} — line: {text}"));
+                return None;
+            }
+        };
+        let (topic, report) = match &event {
+            TarnEvent::FileStarted(_) => ("test:file-started", None),
+            TarnEvent::StepFinished(_) => ("test:step-finished", None),
+            TarnEvent::TestFinished(_) => ("test:test-finished", None),
+            TarnEvent::FileFinished(_) => ("test:file-finished", None),
+            TarnEvent::Done(done) => ("test:run-done", done.report.as_ref().map(PathBuf::from)),
+            TarnEvent::Other => ("test:other", None),
+        };
+        let _ = self.app.emit(
+            topic,
+            WrappedEvent {
+                run_id: &self.run_id,
+                event,
+            },
+        );
+        report
+    }
+
+    /// The `nth` press of Cancel: the first asks tarn to stop
+    /// gracefully, the next stops it at once.
+    fn cancel(&mut self, nth: usize) {
+        if nth == 1 {
+            match request_stop(&mut self.child) {
+                Ok(()) if GRACEFUL_STOP => self.log(
+                    "info",
+                    "Cancelling: tarn finishes the step in flight, then runs teardown. Cancel again to stop at once.".into(),
+                ),
+                Ok(()) => self.log(
+                    "warn",
+                    "Cancelled: tarn was stopped at once; teardown did not run.".into(),
+                ),
+                Err(err) => self.log("error", format!("failed to cancel the run: {err}")),
+            }
+        } else if let Err(err) = self.child.start_kill() {
+            self.log("error", format!("failed to stop the run: {err}"));
+        } else {
+            self.log(
+                "warn",
+                "Stopped at once; the rest of teardown did not run.".into(),
+            );
+        }
+    }
+
+    fn log(&self, level: &'static str, message: String) {
+        let _ = self.app.emit(
             "sidecar:log",
             SidecarLog {
-                run_id: &run_id,
-                level: "info",
-                message: text,
+                run_id: &self.run_id,
+                level,
+                message,
             },
         );
     }
+}
 
-    if cancelled {
-        return;
+/// Whether [`request_stop`] lets tarn stop gracefully — finish the step
+/// in flight and run teardown — rather than killing it.
+const GRACEFUL_STOP: bool = cfg!(unix);
+
+/// Ask tarn to stop gracefully: SIGINT, which tarn answers by finishing
+/// the step in flight and running teardown.
+#[cfg(unix)]
+fn request_stop(child: &mut Child) -> std::io::Result<()> {
+    let pid = child
+        .id()
+        .ok_or_else(|| std::io::Error::other("the run has already exited"))?;
+    let pid = libc::pid_t::try_from(pid).map_err(std::io::Error::other)?;
+    // SAFETY: `kill` has no memory-safety preconditions; `pid` is our
+    // own child, which has not been reaped (`id()` returned it).
+    if unsafe { libc::kill(pid, libc::SIGINT) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A GUI app on Windows cannot send Ctrl-C to a console child, so the
+/// run is stopped at once there.
+#[cfg(not(unix))]
+fn request_stop(child: &mut Child) -> std::io::Result<()> {
+    child.start_kill()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wrapped_done_event_keeps_studios_run_id() {
+        let line = r#"{"event":"done","duration_ms":4,"summary":{},"run_id":"tarn-archive-id","report":"/p/r.json"}"#;
+        let wrapped = WrappedEvent {
+            run_id: "studio-id",
+            event: serde_json::from_str(line).unwrap(),
+        };
+        let value = serde_json::to_value(&wrapped).unwrap();
+        assert_eq!(value["run_id"], "studio-id");
+        assert_eq!(value["archive_run_id"], "tarn-archive-id");
+        assert_eq!(value["report"], "/p/r.json");
+        assert_eq!(
+            serde_json::to_string(&wrapped)
+                .unwrap()
+                .matches("\"run_id\"")
+                .count(),
+            1
+        );
     }
 
-    match read_last_run_report(&project_dir).await {
-        Ok(Some(report)) => {
-            let _ = app.emit(
-                "test:run-report-ready",
-                RunReportReady {
-                    run_id: &run_id,
-                    report,
-                },
-            );
-        }
-        Ok(None) => {
-            let _ = app.emit(
-                "sidecar:log",
-                SidecarLog {
-                    run_id: &run_id,
-                    level: "warn",
-                    message: ".tarn/last-run.json not found after run finished".into(),
-                },
-            );
-        }
-        Err(err) => {
-            let _ = app.emit(
-                "sidecar:log",
-                SidecarLog {
-                    run_id: &run_id,
-                    level: "error",
-                    message: format!("failed to read last-run.json: {err}"),
-                },
-            );
-        }
+    #[test]
+    fn run_args_carry_the_selection_and_environment() {
+        let spec = RunSpec {
+            selectors: vec!["a.tarn.yaml::login".into()],
+            env: Some("staging".into()),
+            tag: Some("smoke".into()),
+            vars: vec![("user".into(), "ann".into())],
+        };
+        assert_eq!(
+            spec.args(),
+            [
+                "run",
+                "--ndjson",
+                "--verbose-responses",
+                "--select",
+                "a.tarn.yaml::login",
+                "--env",
+                "staging",
+                "--tag",
+                "smoke",
+                "--var",
+                "user=ann"
+            ]
+        );
+        assert_eq!(
+            RunSpec::default().args(),
+            ["run", "--ndjson", "--verbose-responses"]
+        );
+    }
+
+    #[tokio::test]
+    async fn tarn_output_reports_a_failing_command_with_its_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = if cfg!(windows) { "cmd" } else { "sh" };
+        let args: &[&str] = if cfg!(windows) {
+            &["/C", "echo bad 1>&2 & exit 2"]
+        } else {
+            &["-c", "echo bad >&2; exit 2"]
+        };
+        let err = tarn_output(Path::new(shell), dir.path(), args)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, AppError::Exit { code: Some(2), stderr } if stderr.trim() == "bad"),
+            "{err:?}"
+        );
+        let out = tarn_output(
+            Path::new(shell),
+            dir.path(),
+            if cfg!(windows) {
+                &["/C", "echo ok"]
+            } else {
+                &["-c", "echo ok"]
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.trim(), "ok");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn request_stop_sends_sigint() {
+        use std::os::unix::process::ExitStatusExt;
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        request_stop(&mut child).unwrap();
+        let status = child.wait().await.unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGINT));
     }
 }

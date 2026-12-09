@@ -36,9 +36,7 @@ export default function RunDashboard(props: Props) {
 
   const running = () => runState.status === "running";
   const hasRun = () => runState.status !== "idle" || runState.report !== null;
-  const cancelled = () => runState.status === "passed" || runState.status === "failed"
-    ? false
-    : false; // cancellation flag isn't tracked separately; left for future
+  const cancelled = () => !running() && runState.cancelRequested;
   const duration = () => {
     if (runState.startedAt == null) return null;
     const end = runState.finishedAt ?? Date.now();

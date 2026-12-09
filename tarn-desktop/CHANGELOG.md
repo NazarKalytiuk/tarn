@@ -4,6 +4,22 @@ Tarn Studio is a native desktop app for running and investigating Tarn API tests
 
 ## Unreleased
 
+### Added
+
+- **Run history**: the clock in the title bar lists the project's last 10 runs (`tarn runs`); picking one shows its results in the tree.
+- **Settings**: choose the `tarn` binary Studio runs; the choice is remembered. A missing binary offers *Locate binary…* and the install command.
+- The test list is re-read when the window regains focus, so edits made in an editor show up without reopening the project.
+- A Studio README.
+
+### Changed
+
+- **Cancel stops gracefully**: tarn finishes the step in flight and runs teardown; a second press (*Stop now*) stops it at once. On Windows a run is still stopped at once.
+- Step details come from the report the run names in its `done` event, so they appear for a project opened at any folder, not only one holding `.tarn/last-run.json`.
+- The environment picker lists what `tarn env` lists, including `environments:` in `tarn.config.yaml`.
+- A project whose tests do not parse shows tarn's error and a retry, rather than "Binary not found".
+- The bundle identifier is now `io.github.nazarkalytiuk.tarnstudio`. Studio keeps its settings under it, so the recent-projects list starts empty once.
+- Needs a `tarn` that names the run's report in its `done` event and has `tarn runs`; the bundled binary does.
+
 ## 0.1.0 — First public scaffold
 
 The first release of Tarn Studio. Ships the foundation that turns the Tarn CLI into a calm, dark, native API-testing surface: discover tests, run them, watch their status stream live, drill into failures.
