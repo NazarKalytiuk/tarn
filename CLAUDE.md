@@ -112,6 +112,7 @@ Full format supports: `env`, `defaults`, `setup`, `teardown`, `tests` (with `ste
 - 1: one or more tests failed
 - 2: configuration/parse error
 - 3: a request got no response (connection refused, DNS, TLS, request timeout, too many redirects); capture misses and unmet `poll:` conditions are 1
+- 130: the run was interrupted (SIGINT / SIGTERM); steps not started are `skipped_due_to_interrupt`, teardowns still run
 
 ## Project Status
 

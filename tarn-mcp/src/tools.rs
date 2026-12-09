@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 use tarn::assert::types::RunResult;
 use tarn::config;
 use tarn::fix_plan::generate_fix_plan_from_report;
-use tarn::model::HttpTransportConfig;
 use tarn::parser;
 use tarn::project::Project;
 use tarn::report;
@@ -691,23 +690,16 @@ fn parse_vars(params: &Value) -> Result<Vec<(String, String)>, ToolError> {
 }
 
 fn build_run_opts_with(allow_exec: bool) -> RunOptions {
+    // Fixtures are switched on under the run's workspace root by
+    // `execute_and_persist`, which knows it.
     RunOptions {
-        verbose: false,
-        dry_run: false,
-        http: HttpTransportConfig::default(),
-        cookie_jar_per_test: false,
-        fail_fast_within_test: false,
-        verbose_responses: false,
-        max_body_bytes: runner::DEFAULT_MAX_BODY_BYTES,
-        // Switched on under the run's workspace root by
-        // `execute_and_persist`, which knows it.
-        fixtures: FixtureWriteConfig::default(),
         // NAZ-464: shell `command:` steps remain inert by default in
         // the MCP path. Agents must pass `allow_exec: true` in their
         // tool params to opt in — the agent is the human's proxy
         // here, so we lean on the same explicit-opt-in semantics as
         // the CLI's `--allow-exec` flag.
         allow_exec,
+        ..RunOptions::default()
     }
 }
 

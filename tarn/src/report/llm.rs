@@ -127,6 +127,7 @@ fn render_failure_block(
         step.error_category,
         Some(FailureCategory::SkippedDueToFailedCapture)
             | Some(FailureCategory::SkippedDueToFailFast)
+            | Some(FailureCategory::SkippedDueToInterrupt)
     ) {
         "SKIP"
     } else {
@@ -188,6 +189,7 @@ fn render_asserts(
             step.error_category,
             Some(FailureCategory::SkippedDueToFailedCapture)
                 | Some(FailureCategory::SkippedDueToFailFast)
+                | Some(FailureCategory::SkippedDueToInterrupt)
         ) {
             let sanitized = sanitize_assertion(assertion, redaction, secrets);
             out.push_str(&format!("  reason:   {}\n", sanitized.message));

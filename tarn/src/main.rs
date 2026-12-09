@@ -1175,7 +1175,12 @@ fn run_command(
         // user-owned repos. Both are off by default — `command:`
         // steps stay inert until someone explicitly opts in.
         allow_exec: allow_exec_cli || project.config.allow_exec,
+        interrupt: tarn::interrupt::Interrupt::new(),
     };
+    // A watch loop keeps the default: Ctrl-C stops watching at once.
+    if !watch {
+        install_interrupt_handler(&run_opts.interrupt);
+    }
     let effective_parallel = parallel || jobs.is_some() || project.config.parallel;
 
     if effective_parallel && !no_parallel_warning {
@@ -1514,6 +1519,7 @@ fn execute_run(
         bail,
     } = plan;
     let selectors = settings.selection.selectors;
+    let interrupt = settings.run_opts.interrupt.clone();
     let started_at = chrono::Utc::now();
     let start = std::time::Instant::now();
 
@@ -1664,7 +1670,11 @@ fn execute_run(
         return 3;
     }
 
-    let exit_code = run_result_exit_code(&run_result);
+    let exit_code = if interrupt.is_requested() {
+        tarn::interrupt::INTERRUPTED_EXIT_CODE
+    } else {
+        run_result_exit_code(&run_result)
+    };
     emit_run_completed_event(events_ref, &run_result, exit_code);
     write_state_sidecar(&run_result, started_at, exit_code, state_context);
     mirror_events_stream_to_pointer(events_ref, state_context);
@@ -5150,6 +5160,25 @@ fn default_named_env_path(env_file: &str, name: &str) -> String {
 // helper so the MCP server and the CLI bin always agree on the exit
 // code category precedence. The original in-binary implementation was
 // promoted to the library in NAZ-407 to fulfil that parity requirement.
+/// SIGINT / SIGTERM (Ctrl-C): the first stops the run gracefully — the
+/// step in flight finishes, teardown runs, see [`tarn::interrupt`] — the
+/// second exits at once.
+fn install_interrupt_handler(interrupt: &tarn::interrupt::Interrupt) {
+    let interrupt = interrupt.clone();
+    let installed = ctrlc::set_handler(move || {
+        if interrupt.is_requested() {
+            std::process::exit(tarn::interrupt::INTERRUPTED_EXIT_CODE);
+        }
+        interrupt.request();
+        eprintln!(
+            "\nInterrupted: finishing the step in flight, then running teardown. Interrupt again to stop at once."
+        );
+    });
+    if let Err(e) = installed {
+        eprintln!("Warning: cannot handle interrupts ({e}); an interrupt stops the run at once, skipping teardown.");
+    }
+}
+
 fn run_result_exit_code(run_result: &RunResult) -> i32 {
     tarn::report::compute_exit_code(run_result)
 }

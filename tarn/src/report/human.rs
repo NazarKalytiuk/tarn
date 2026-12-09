@@ -225,9 +225,11 @@ fn render_step_into(
         step.error_category,
         Some(FailureCategory::SkippedDueToFailedCapture)
             | Some(FailureCategory::SkippedDueToFailFast)
+            | Some(FailureCategory::SkippedDueToInterrupt)
     ) {
-        // Skipped-cascade steps use a distinct glyph so operators can
-        // tell cascade fallout apart from primary failures at a glance.
+        // Steps that did not run (cascade fallout, an interrupt) use a
+        // distinct glyph so operators can tell them apart from primary
+        // failures at a glance.
         output.push_str(&format!(
             "   {} {}{} (skipped)\n",
             "⊘".yellow(),

@@ -412,6 +412,9 @@ pub fn fingerprint_for(entry: &FailureEntry) -> String {
         | FailureCategory::SkippedByPolicy
         | FailureCategory::SkippedByMark => unclassified_fingerprint(entry),
         FailureCategory::CommandFailed => "command_failed".to_string(),
+        // Not a failure to fix: every step the interrupt left unrun is
+        // one group.
+        FailureCategory::SkippedDueToInterrupt => "interrupted".to_string(),
     }
 }
 
@@ -504,27 +507,9 @@ fn fingerprint_connection_error(entry: &FailureEntry) -> String {
 fn unclassified_fingerprint(entry: &FailureEntry) -> String {
     let cat = entry
         .failure_category
-        .map(category_label)
+        .map(FailureCategory::as_str)
         .unwrap_or("unknown");
     format!("unclassified:{}:{:x}", cat, truncated_hash(&entry.message))
-}
-
-fn category_label(cat: FailureCategory) -> &'static str {
-    match cat {
-        FailureCategory::AssertionFailed => "assertion_failed",
-        FailureCategory::ResponseShapeMismatch => "response_shape_mismatch",
-        FailureCategory::ConnectionError => "connection_error",
-        FailureCategory::Timeout => "timeout",
-        FailureCategory::ParseError => "parse_error",
-        FailureCategory::CaptureError => "capture_error",
-        FailureCategory::UnresolvedTemplate => "unresolved_template",
-        FailureCategory::SkippedDueToFailedCapture => "skipped_due_to_failed_capture",
-        FailureCategory::SkippedDueToFailFast => "skipped_due_to_fail_fast",
-        FailureCategory::SkippedByCondition => "skipped_by_condition",
-        FailureCategory::SkippedByPolicy => "skipped_by_policy",
-        FailureCategory::SkippedByMark => "skipped_by_mark",
-        FailureCategory::CommandFailed => "command_failed",
-    }
 }
 
 /// Stable, low-collision hash of a message for the unclassified

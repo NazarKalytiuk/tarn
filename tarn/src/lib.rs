@@ -16,6 +16,7 @@ pub mod http;
 pub mod hurl_import;
 pub mod impact;
 pub mod interpolation;
+pub mod interrupt;
 pub mod jsonpath;
 pub mod lint;
 pub mod model;

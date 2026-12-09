@@ -490,6 +490,12 @@ fn remediation_hints(step: &StepResult) -> Vec<String> {
                     .to_string(),
             );
         }
+        Some(ErrorCode::Interrupted) => {
+            hints.push(
+                "The run was interrupted before this step started; run it again to get its result."
+                    .to_string(),
+            );
+        }
         None => {}
     }
 

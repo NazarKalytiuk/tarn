@@ -125,7 +125,7 @@ impl<'a> DiffFilters<'a> {
         if let Some(cat) = self.category {
             let entry_cat = entry
                 .failure_category
-                .map(failure_category_as_str)
+                .map(crate::assert::types::FailureCategory::as_str)
                 .unwrap_or("");
             if !entry_cat.eq_ignore_ascii_case(cat) {
                 return false;
@@ -316,29 +316,10 @@ impl FingerprintEntry {
                 "category": self
                     .exemplar
                     .failure_category
-                    .map(failure_category_as_str),
+                    .map(crate::assert::types::FailureCategory::as_str),
                 "message": self.exemplar.message,
             },
         })
-    }
-}
-
-fn failure_category_as_str(cat: crate::assert::types::FailureCategory) -> &'static str {
-    use crate::assert::types::FailureCategory::*;
-    match cat {
-        AssertionFailed => "assertion_failed",
-        ConnectionError => "connection_error",
-        Timeout => "timeout",
-        ParseError => "parse_error",
-        CaptureError => "capture_error",
-        UnresolvedTemplate => "unresolved_template",
-        ResponseShapeMismatch => "response_shape_mismatch",
-        SkippedDueToFailedCapture => "skipped_due_to_failed_capture",
-        SkippedDueToFailFast => "skipped_due_to_fail_fast",
-        SkippedByCondition => "skipped_by_condition",
-        SkippedByPolicy => "skipped_by_policy",
-        SkippedByMark => "skipped_by_mark",
-        CommandFailed => "command_failed",
     }
 }
 

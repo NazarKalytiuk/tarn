@@ -48,6 +48,10 @@ pub enum FailureCategory {
     /// because another test of its file is marked `only:`. Reported with
     /// `passed: true`: the author chose the skip.
     SkippedByMark,
+    /// The step was not run because the run was interrupted (SIGINT /
+    /// SIGTERM, see [`crate::interrupt`]) before it started. Reported
+    /// with `passed: false`: it did not pass, though nothing failed.
+    SkippedDueToInterrupt,
     /// A `command:` step exited non-zero, was terminated by a signal,
     /// or its stdout regex capture missed without `optional: true`.
     /// Distinct from `AssertionFailed` because the failure is rooted
@@ -55,6 +59,46 @@ pub enum FailureCategory {
     /// `Timeout` because the runner does not currently impose its own
     /// time bound on child processes.
     CommandFailed,
+}
+
+impl FailureCategory {
+    /// Every category.
+    pub const ALL: [FailureCategory; 14] = [
+        FailureCategory::AssertionFailed,
+        FailureCategory::ConnectionError,
+        FailureCategory::Timeout,
+        FailureCategory::ParseError,
+        FailureCategory::CaptureError,
+        FailureCategory::UnresolvedTemplate,
+        FailureCategory::ResponseShapeMismatch,
+        FailureCategory::SkippedDueToFailedCapture,
+        FailureCategory::SkippedDueToFailFast,
+        FailureCategory::SkippedByCondition,
+        FailureCategory::SkippedByPolicy,
+        FailureCategory::SkippedByMark,
+        FailureCategory::SkippedDueToInterrupt,
+        FailureCategory::CommandFailed,
+    ];
+
+    /// The category's name in reports and events, as serde writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FailureCategory::AssertionFailed => "assertion_failed",
+            FailureCategory::ConnectionError => "connection_error",
+            FailureCategory::Timeout => "timeout",
+            FailureCategory::ParseError => "parse_error",
+            FailureCategory::CaptureError => "capture_error",
+            FailureCategory::UnresolvedTemplate => "unresolved_template",
+            FailureCategory::ResponseShapeMismatch => "response_shape_mismatch",
+            FailureCategory::SkippedDueToFailedCapture => "skipped_due_to_failed_capture",
+            FailureCategory::SkippedDueToFailFast => "skipped_due_to_fail_fast",
+            FailureCategory::SkippedByCondition => "skipped_by_condition",
+            FailureCategory::SkippedByPolicy => "skipped_by_policy",
+            FailureCategory::SkippedByMark => "skipped_by_mark",
+            FailureCategory::SkippedDueToInterrupt => "skipped_due_to_interrupt",
+            FailureCategory::CommandFailed => "command_failed",
+        }
+    }
 }
 
 /// Stable machine-readable failure code for programmatic handling.
@@ -81,6 +125,9 @@ pub enum ErrorCode {
     /// failed a stdout regex capture. Paired with
     /// `FailureCategory::CommandFailed`.
     CommandFailed,
+    /// Paired with `FailureCategory::SkippedDueToInterrupt`: the run was
+    /// stopped before the step started.
+    Interrupted,
 }
 
 /// Result of a single assertion check.
@@ -277,8 +324,9 @@ impl StepResult {
 
     /// Why the step was not run, if it was skipped: its `if:` /
     /// `unless:` chose to, it is a `command:` step without
-    /// `--allow-exec`, or an earlier failure in its test (a failed
-    /// capture, `fail_fast_within_test`) made it moot.
+    /// `--allow-exec`, an earlier failure in its test (a failed
+    /// capture, `fail_fast_within_test`) made it moot, or the run was
+    /// interrupted.
     pub fn skip_reason(&self) -> Option<&str> {
         match self.error_category? {
             FailureCategory::SkippedByCondition
@@ -288,14 +336,14 @@ impl StepResult {
                     .first()
                     .map_or("skipped", |a| a.actual.as_str()),
             ),
-            FailureCategory::SkippedDueToFailedCapture | FailureCategory::SkippedDueToFailFast => {
-                Some(
-                    self.assertion_results
-                        .iter()
-                        .find(|a| !a.passed)
-                        .map_or("skipped", |a| a.message.as_str()),
-                )
-            }
+            FailureCategory::SkippedDueToFailedCapture
+            | FailureCategory::SkippedDueToFailFast
+            | FailureCategory::SkippedDueToInterrupt => Some(
+                self.assertion_results
+                    .iter()
+                    .find(|a| !a.passed)
+                    .map_or("skipped", |a| a.message.as_str()),
+            ),
             _ => None,
         }
     }
@@ -352,6 +400,7 @@ impl StepResult {
             // So is a test marked `skip:` or left out by `only:`.
             Some(FailureCategory::SkippedByMark) => None,
             Some(FailureCategory::CommandFailed) => Some(ErrorCode::CommandFailed),
+            Some(FailureCategory::SkippedDueToInterrupt) => Some(ErrorCode::Interrupted),
             Some(FailureCategory::ParseError) => {
                 if lower.contains("interpolation") {
                     Some(ErrorCode::InterpolationFailed)
@@ -550,6 +599,36 @@ impl RunResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn as_str_is_the_serde_name_of_every_category() {
+        // `ALL` misses no variant: this match fails to compile when one
+        // is added without being listed.
+        for category in FailureCategory::ALL {
+            match category {
+                FailureCategory::AssertionFailed
+                | FailureCategory::ConnectionError
+                | FailureCategory::Timeout
+                | FailureCategory::ParseError
+                | FailureCategory::CaptureError
+                | FailureCategory::UnresolvedTemplate
+                | FailureCategory::ResponseShapeMismatch
+                | FailureCategory::SkippedDueToFailedCapture
+                | FailureCategory::SkippedDueToFailFast
+                | FailureCategory::SkippedByCondition
+                | FailureCategory::SkippedByPolicy
+                | FailureCategory::SkippedByMark
+                | FailureCategory::SkippedDueToInterrupt
+                | FailureCategory::CommandFailed => {}
+            }
+            assert_eq!(
+                serde_json::to_value(category).unwrap(),
+                serde_json::json!(category.as_str())
+            );
+        }
+        let distinct: std::collections::HashSet<_> = FailureCategory::ALL.iter().collect();
+        assert_eq!(distinct.len(), FailureCategory::ALL.len());
+    }
 
     #[test]
     fn assertion_result_pass() {
