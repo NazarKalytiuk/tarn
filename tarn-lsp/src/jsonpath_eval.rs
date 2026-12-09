@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use lsp_server::{ErrorCode, ResponseError};
-use lsp_types::{ExecuteCommandParams, Url};
+use lsp_types::ExecuteCommandParams;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tarn::jsonpath::{evaluate_path, JsonPathError};
@@ -172,7 +172,7 @@ pub fn resolve_response(
     match args {
         EvaluateArgs::Inline { response, .. } => Ok(ResolvedResponse::Body(response.clone())),
         EvaluateArgs::StepRef { step, .. } => {
-            let path = step_file_to_pathbuf(&step.file);
+            let path = crate::uri::file_arg_to_path(&step.file);
             match source.read(&path, &step.test, &step.step) {
                 Some(body) => Ok(ResolvedResponse::Body(body)),
                 None => Ok(ResolvedResponse::NoFixture(format!(
@@ -184,19 +184,6 @@ pub fn resolve_response(
             }
         }
     }
-}
-
-/// Convert a step-ref `file` field into a filesystem path. Accepts
-/// both bare filesystem strings and `file://` URIs — the latter are
-/// normalised through [`Url::to_file_path`] so Windows drive letters
-/// come through intact.
-fn step_file_to_pathbuf(file: &str) -> PathBuf {
-    if let Ok(url) = Url::parse(file) {
-        if let Ok(p) = url.to_file_path() {
-            return p;
-        }
-    }
-    PathBuf::from(file)
 }
 
 /// Entry point for the `tarn.evaluateJsonpath` dispatch used by the
@@ -416,23 +403,6 @@ mod tests {
             }
             other => panic!("expected Match, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn step_file_to_pathbuf_accepts_plain_path() {
-        let p = step_file_to_pathbuf("/tmp/x.tarn.yaml");
-        assert_eq!(p, PathBuf::from("/tmp/x.tarn.yaml"));
-    }
-
-    #[test]
-    fn step_file_to_pathbuf_accepts_file_url() {
-        // Build the URL from a platform-valid absolute path so this works
-        // on Windows (where `file:///tmp/x.tarn.yaml` is not a valid
-        // file URL — `Url::to_file_path` requires a drive letter).
-        let path = std::env::temp_dir().join("x.tarn.yaml");
-        let url = Url::from_file_path(&path).expect("path is absolute");
-        let p = step_file_to_pathbuf(url.as_str());
-        assert_eq!(p, path);
     }
 
     #[test]

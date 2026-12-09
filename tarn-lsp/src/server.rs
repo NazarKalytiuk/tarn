@@ -3,7 +3,7 @@
 //! This module owns:
 //!   - `run()`: the entry point that wires up stdio, drives the initialize
 //!     handshake, and runs the main message loop until `shutdown` + `exit`.
-//!   - `DocumentStore`: a tiny wrapper around `HashMap<Url, String>` that
+//!   - `DocumentStore`: a tiny wrapper around `HashMap<Uri, String>` that
 //!     `didOpen` / `didChange` / `didClose` mutate.
 //!   - `run_with_connection()`: the same lifecycle loop, but parameterised
 //!     over a `lsp_server::Connection`. This is what the integration tests in
@@ -40,7 +40,7 @@ use lsp_types::request::{
 use lsp_types::{
     CodeActionParams, CodeLensParams, CompletionParams, DocumentFormattingParams,
     DocumentSymbolParams, ExecuteCommandParams, GotoDefinitionParams, HoverParams,
-    InitializeParams, ReferenceParams, RenameParams, TextDocumentPositionParams, Url,
+    InitializeParams, ReferenceParams, RenameParams, TextDocumentPositionParams, Uri,
 };
 
 use crate::capabilities::server_capabilities_for;
@@ -78,20 +78,19 @@ pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// LSP-appropriate empty result for non-Tarn URIs so tarn-lsp stays
 /// silent on foreign YAML instead of emitting bogus diagnostics,
 /// hovers, or completions.
-pub fn is_tarn_file_uri(uri: &Url) -> bool {
-    let path = uri.path();
-    let basename = path.rsplit('/').next().unwrap_or("");
+pub fn is_tarn_file_uri(uri: &Uri) -> bool {
+    let basename = uri.path().as_str().rsplit('/').next().unwrap_or("");
     tarn::runner::is_test_file_name(basename)
 }
 
-/// In-memory store of currently open documents, keyed by LSP `Url`.
+/// In-memory store of currently open documents, keyed by LSP `Uri`.
 ///
 /// Phase L1.1 uses full-document sync, so each `didChange` replaces the entire
 /// text for that URI. When a document is closed the entry is evicted — the
 /// server never reads from disk, which keeps it simple and monorepo-safe.
 #[derive(Debug, Default)]
 pub struct DocumentStore {
-    docs: HashMap<Url, String>,
+    docs: HashMap<Uri, String>,
 }
 
 impl DocumentStore {
@@ -100,7 +99,7 @@ impl DocumentStore {
     }
 
     /// Record the full text of a newly opened document.
-    pub fn open(&mut self, uri: Url, text: String) {
+    pub fn open(&mut self, uri: Uri, text: String) {
         self.docs.insert(uri, text);
     }
 
@@ -109,12 +108,12 @@ impl DocumentStore {
     /// If `didChange` arrives for a URI the server hasn't seen, we still
     /// accept it — some clients send change events before the matching
     /// didOpen if the document was already dirty at startup.
-    pub fn change(&mut self, uri: Url, text: String) {
+    pub fn change(&mut self, uri: Uri, text: String) {
         self.docs.insert(uri, text);
     }
 
     /// Forget a document. Called from `didClose`.
-    pub fn close(&mut self, uri: &Url) {
+    pub fn close(&mut self, uri: &Uri) {
         self.docs.remove(uri);
     }
 
@@ -129,12 +128,12 @@ impl DocumentStore {
     }
 
     /// Fetch the text of an open document, if any.
-    pub fn get(&self, uri: &Url) -> Option<&str> {
+    pub fn get(&self, uri: &Uri) -> Option<&str> {
         self.docs.get(uri).map(String::as_str)
     }
 
     /// Every open document's URL and text, in arbitrary order.
-    pub fn iter(&self) -> impl Iterator<Item = (&Url, &str)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&Uri, &str)> {
         self.docs.iter().map(|(uri, text)| (uri, text.as_str()))
     }
 }
@@ -151,7 +150,7 @@ impl DocumentStore {
 /// only references reaches into the full state.
 #[derive(Default)]
 pub struct ServerState {
-    /// In-memory document store. Keys are LSP `Url`s exactly as the
+    /// In-memory document store. Keys are LSP `Uri`s exactly as the
     /// client sends them.
     pub documents: DocumentStore,
     /// Bounded cross-file cache populated lazily on the first reference
@@ -223,7 +222,7 @@ pub fn run_with_connection(connection: Connection) -> Result<(), Box<dyn Error +
     // (NAZ-298 references and beyond) know where to walk. The LSP spec
     // prefers `workspace_folders` over the deprecated `root_uri`, so
     // we check both — first folder wins when both are populated.
-    let workspace_root: Option<Url> = params
+    let workspace_root: Option<Uri> = params
         .workspace_folders
         .as_ref()
         .and_then(|folders| folders.first().map(|folder| folder.uri.clone()))
@@ -259,7 +258,7 @@ pub fn run_with_connection(connection: Connection) -> Result<(), Box<dyn Error +
 /// can wake itself and flush diagnostics without a separate thread.
 fn main_loop(
     connection: &Connection,
-    workspace_root: Option<Url>,
+    workspace_root: Option<Uri>,
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     let mut state = ServerState::new();
     state.workspace_index.set_root(workspace_root);
@@ -732,18 +731,18 @@ mod tests {
 
     #[test]
     fn is_tarn_file_uri_accepts_compound_tarn_extensions() {
-        let yaml = Url::parse("file:///tmp/flow.tarn.yaml").unwrap();
-        let yml = Url::parse("file:///tmp/flow.tarn.yml").unwrap();
+        let yaml = "file:///tmp/flow.tarn.yaml".parse::<Uri>().unwrap();
+        let yml = "file:///tmp/flow.tarn.yml".parse::<Uri>().unwrap();
         assert!(is_tarn_file_uri(&yaml));
         assert!(is_tarn_file_uri(&yml));
     }
 
     #[test]
     fn is_tarn_file_uri_rejects_bare_yaml_and_other_extensions() {
-        let bare_yaml = Url::parse("file:///tmp/deployment.yaml").unwrap();
-        let bare_yml = Url::parse("file:///tmp/ci.yml").unwrap();
-        let json = Url::parse("file:///tmp/config.json").unwrap();
-        let no_ext = Url::parse("file:///tmp/README").unwrap();
+        let bare_yaml = "file:///tmp/deployment.yaml".parse::<Uri>().unwrap();
+        let bare_yml = "file:///tmp/ci.yml".parse::<Uri>().unwrap();
+        let json = "file:///tmp/config.json".parse::<Uri>().unwrap();
+        let no_ext = "file:///tmp/README".parse::<Uri>().unwrap();
         assert!(!is_tarn_file_uri(&bare_yaml));
         assert!(!is_tarn_file_uri(&bare_yml));
         assert!(!is_tarn_file_uri(&json));
@@ -754,7 +753,9 @@ mod tests {
     fn is_tarn_file_uri_matches_on_basename_not_path_segments() {
         // `.tarn.yaml` in a directory segment must not count — only the
         // trailing basename does.
-        let dir_named = Url::parse("file:///projects/repo.tarn.yaml/deploy.yaml").unwrap();
+        let dir_named = "file:///projects/repo.tarn.yaml/deploy.yaml"
+            .parse::<Uri>()
+            .unwrap();
         assert!(!is_tarn_file_uri(&dir_named));
     }
 
@@ -763,9 +764,10 @@ mod tests {
         // Some clients send `untitled:` URIs for unsaved buffers. As long
         // as the basename ends in `.tarn.yaml` we still match so unsaved
         // Tarn buffers get full intelligence.
-        let untitled = Url::parse("untitled:///Untitled-1.tarn.yaml").unwrap();
-        let vscode_remote =
-            Url::parse("vscode-remote://ssh-remote%2Bbox/home/me/flow.tarn.yaml").unwrap();
+        let untitled = "untitled:///Untitled-1.tarn.yaml".parse::<Uri>().unwrap();
+        let vscode_remote = "vscode-remote://ssh-remote%2Bbox/home/me/flow.tarn.yaml"
+            .parse::<Uri>()
+            .unwrap();
         assert!(is_tarn_file_uri(&untitled));
         assert!(is_tarn_file_uri(&vscode_remote));
     }

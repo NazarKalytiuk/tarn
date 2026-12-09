@@ -31,9 +31,8 @@
 //! `None` and the action simply does not trigger, which is the
 //! documented graceful degradation.
 
-use lsp_types::{CodeAction, CodeActionKind, Position, Range, TextEdit, Url, WorkspaceEdit};
+use lsp_types::{CodeAction, CodeActionKind, Position, Range, TextEdit, Uri, WorkspaceEdit};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 use tarn::outline::{
     find_scalar_at_position, outline_from_str, PathSegment, StepOutline, TestStepPath,
 };
@@ -52,7 +51,7 @@ pub const SCAFFOLD_ASSERT_TITLE: &str = "Scaffold assert.body from last response
 /// every top-level field is already asserted, or the buffer cannot
 /// be parsed far enough to locate an enclosing step.
 pub fn scaffold_assert_code_action(
-    uri: &Url,
+    uri: &Uri,
     source: &str,
     range: Range,
     ctx: &CodeActionContext<'_>,
@@ -89,10 +88,7 @@ pub fn scaffold_assert_code_action(
 
     // 5. Ask the reader. A `None` return means "no recording
     //    available", which is a documented no-op branch.
-    let file_path = uri
-        .to_file_path()
-        .ok()
-        .unwrap_or_else(|| PathBuf::from(uri.path()));
+    let file_path = crate::uri::to_path_lossy(uri);
     let value = reader.read(&file_path, &test_name, &step.name)?;
 
     // 6. Only JSON objects are in scope — top-level fields only.
@@ -129,7 +125,7 @@ pub fn scaffold_assert_code_action(
         render_assert_body_insert(&new_entries, source, &step)?
     };
 
-    let mut changes: HashMap<Url, Vec<TextEdit>> = HashMap::new();
+    let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     changes.insert(uri.clone(), vec![edit]);
     let workspace_edit = WorkspaceEdit {
         changes: Some(changes),
@@ -602,8 +598,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    fn uri() -> Url {
-        Url::parse("file:///tmp/fixture.tarn.yaml").unwrap()
+    fn uri() -> Uri {
+        "file:///tmp/fixture.tarn.yaml".parse::<Uri>().unwrap()
     }
 
     fn empty_env() -> BTreeMap<String, tarn::env::EnvEntry> {
@@ -619,7 +615,7 @@ mod tests {
     }
 
     fn ctx_with_reader<'a>(
-        uri: &'a Url,
+        uri: &'a Uri,
         source: &'a str,
         env: &'a BTreeMap<String, tarn::env::EnvEntry>,
         lsp_ctx: &'a LspCodeActionContext,
@@ -635,7 +631,7 @@ mod tests {
     }
 
     fn ctx_without_reader<'a>(
-        uri: &'a Url,
+        uri: &'a Uri,
         source: &'a str,
         env: &'a BTreeMap<String, tarn::env::EnvEntry>,
         lsp_ctx: &'a LspCodeActionContext,
@@ -650,7 +646,7 @@ mod tests {
     }
 
     fn ctx_with_empty_reader<'a>(
-        uri: &'a Url,
+        uri: &'a Uri,
         source: &'a str,
         env: &'a BTreeMap<String, tarn::env::EnvEntry>,
         lsp_ctx: &'a LspCodeActionContext,

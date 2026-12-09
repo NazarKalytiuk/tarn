@@ -21,7 +21,7 @@ use lsp_types::request::{Initialize, PrepareRenameRequest, Rename, Request as _,
 use lsp_types::{
     ClientCapabilities, DidOpenTextDocumentParams, InitializeParams, InitializedParams, Position,
     PrepareRenameResponse, PublishDiagnosticsParams, RenameParams, TextDocumentIdentifier,
-    TextDocumentItem, TextDocumentPositionParams, Url, WorkDoneProgressParams, WorkspaceEdit,
+    TextDocumentItem, TextDocumentPositionParams, Uri, WorkDoneProgressParams, WorkspaceEdit,
     WorkspaceFolder,
 };
 use tempfile::TempDir;
@@ -91,7 +91,7 @@ fn rename_capture_edits_declaration_and_every_use_site_in_current_file() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let uri = Url::from_file_path(&path).unwrap();
+    let uri = tarn_lsp::uri::from_file_path(&path).unwrap();
     send_did_open(&client_conn, &uri, CAPTURE_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -127,8 +127,8 @@ fn rename_env_key_edits_declaration_and_uses_across_two_files() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let alpha_uri = Url::from_file_path(&alpha_path).unwrap();
-    let beta_uri = Url::from_file_path(&beta_path).unwrap();
+    let alpha_uri = tarn_lsp::uri::from_file_path(&alpha_path).unwrap();
+    let beta_uri = tarn_lsp::uri::from_file_path(&beta_path).unwrap();
     send_did_open(&client_conn, &alpha_uri, ALPHA_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &alpha_uri);
 
@@ -165,7 +165,7 @@ fn rename_sees_files_created_changed_and_deleted_after_the_first_query() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let alpha_uri = Url::from_file_path(&alpha_path).unwrap();
+    let alpha_uri = tarn_lsp::uri::from_file_path(&alpha_path).unwrap();
     send_did_open(&client_conn, &alpha_uri, ALPHA_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &alpha_uri);
     let at = Position::new(9, 20);
@@ -177,7 +177,7 @@ fn rename_sees_files_created_changed_and_deleted_after_the_first_query() {
     // beta appears on disk (a `git checkout`, another editor) — no
     // notification reaches the server for a file it does not have open.
     let beta_path = write(dir.path(), "beta.tarn.yaml", BETA_FIXTURE);
-    let beta_uri = Url::from_file_path(&beta_path).unwrap();
+    let beta_uri = tarn_lsp::uri::from_file_path(&beta_path).unwrap();
     let edit = request_rename(&client_conn, &alpha_uri, at, "api_url").unwrap();
     let changes = edit.changes.unwrap();
     assert_eq!(changes.get(&beta_uri).map(Vec::len), Some(2), "{changes:?}");
@@ -210,7 +210,7 @@ fn rename_with_invalid_identifier_returns_invalid_params_error() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let uri = Url::from_file_path(&path).unwrap();
+    let uri = tarn_lsp::uri::from_file_path(&path).unwrap();
     send_did_open(&client_conn, &uri, CAPTURE_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -236,7 +236,7 @@ fn prepare_rename_for_capture_token_returns_identifier_range() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let uri = Url::from_file_path(&path).unwrap();
+    let uri = tarn_lsp::uri::from_file_path(&path).unwrap();
     send_did_open(&client_conn, &uri, CAPTURE_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -265,7 +265,7 @@ fn prepare_rename_on_builtin_token_returns_null() {
     });
     handshake_with_root(&client_conn, &dir);
 
-    let uri = Url::from_file_path(&path).unwrap();
+    let uri = tarn_lsp::uri::from_file_path(&path).unwrap();
     send_did_open(&client_conn, &uri, BUILTIN_FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -288,7 +288,7 @@ fn write(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
 
 fn request_rename(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
     new_name: &str,
 ) -> Result<WorkspaceEdit, String> {
@@ -301,7 +301,7 @@ fn request_rename(
 
 fn request_rename_raw(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
     new_name: &str,
 ) -> Response {
@@ -339,7 +339,7 @@ fn request_rename_raw(
 
 fn request_prepare_rename(
     client_conn: &Connection,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
 ) -> Option<PrepareRenameResponse> {
     let req_id: RequestId = 9402.into();
@@ -380,12 +380,15 @@ fn request_prepare_rename(
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -403,7 +406,7 @@ fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
 
 fn handshake_with_root(client_conn: &Connection, root: &TempDir) {
     let init_id: RequestId = 1.into();
-    let root_uri = Url::from_directory_path(root.path()).unwrap();
+    let root_uri = tarn_lsp::uri::from_directory_path(root.path()).unwrap();
     #[allow(deprecated)]
     let init_params = InitializeParams {
         capabilities: ClientCapabilities::default(),
@@ -449,7 +452,7 @@ fn handshake_with_root(client_conn: &Connection, root: &TempDir) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

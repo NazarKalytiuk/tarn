@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range, Url};
+use lsp_types::{Hover, HoverContents, MarkupContent, MarkupKind, Position, Range, Uri};
 use tarn::env::{self, EnvEntry, EnvSource};
 use tarn::jsonpath::{evaluate_path, JsonPathError};
 use tarn::model::{Step, TestFile};
@@ -1145,12 +1145,12 @@ fn render_schema_key(key: &str, ctx: &HoverContext) -> String {
 /// of the context so env / builtin / schema hovers still render.
 pub fn build_hover_context(
     source: &str,
-    uri: &Url,
+    uri: &Uri,
     position: Position,
     schema_keys: &HashMap<String, String>,
     response_source: Option<Arc<dyn RecordedResponseSource>>,
 ) -> HoverContext {
-    let path = uri_to_path(uri);
+    let path = crate::uri::to_path_lossy(uri);
     let parse_result = parser::parse_str(source, &path);
     let (visible_captures, all_captures, inline_env, redacted_env_keys, parse_errored) =
         match &parse_result {
@@ -1197,18 +1197,13 @@ pub fn build_hover_context(
     }
 }
 
-fn uri_to_path(uri: &Url) -> std::path::PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()))
-}
-
 /// The `textDocument/hover` request entry point.
 ///
 /// Returns `None` (reported to the client as `Ok(None)`) when the cursor
 /// does not resolve to a known token or when the URI is not currently
 /// tracked in `store`. Does not error for missing documents — LSP clients
 /// occasionally send hover for a stale buffer and expect a silent `null`.
-pub fn text_document_hover(store: &DocumentStore, uri: &Url, position: Position) -> Option<Hover> {
+pub fn text_document_hover(store: &DocumentStore, uri: &Uri, position: Position) -> Option<Hover> {
     if !is_tarn_file_uri(uri) {
         return None;
     }

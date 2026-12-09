@@ -48,7 +48,7 @@ use tarn::env;
 use tarn::parser;
 use tarn::runner::{self, StepByStepOptions, StepControl, StepOutcome, StepPhase};
 
-use crate::run_commands::{parse_file_arg, NotificationSink};
+use crate::run_commands::NotificationSink;
 
 /// Stable command IDs advertised via [`crate::capabilities`].
 pub const DEBUG_TEST_COMMAND: &str = "tarn.debugTest";
@@ -269,7 +269,7 @@ pub fn start_debug_session(
     registry: &SessionRegistry,
     sink: Arc<dyn NotificationSink + Send + Sync>,
 ) -> Result<String, ResponseError> {
-    let file_path = parse_file_arg(&args.file)?;
+    let file_path = crate::uri::file_arg_to_path(&args.file);
     let test_file = parser::parse_file(&file_path)
         .map_err(|e| invalid_params(format!("failed to parse `{}`: {}", file_path.display(), e)))?;
     // Validate the test exists up front so a bad `tarn.debugTest` fails

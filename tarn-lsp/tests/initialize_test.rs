@@ -16,7 +16,7 @@ use lsp_types::{
     ClientCapabilities, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, DidSaveTextDocumentParams, InitializeParams, InitializedParams,
     ServerCapabilities, TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
-    TextDocumentSyncCapability, TextDocumentSyncKind, Url, VersionedTextDocumentIdentifier,
+    TextDocumentSyncCapability, TextDocumentSyncKind, Uri, VersionedTextDocumentIdentifier,
 };
 
 /// Sanity check: `server_capabilities()` is the single source of truth
@@ -207,7 +207,7 @@ fn full_lifecycle_over_memory_transport() {
         .unwrap();
 
     // ---- didOpen ----
-    let uri = Url::parse("file:///tmp/smoke.tarn.yaml").unwrap();
+    let uri = "file:///tmp/smoke.tarn.yaml".parse::<Uri>().unwrap();
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),
@@ -627,7 +627,7 @@ fn a_run_in_flight_does_not_block_other_requests_and_runs_the_buffer() {
     };
     // On disk the step expects 500; the unsaved buffer expects 200.
     std::fs::write(&path, file(500)).unwrap();
-    let uri = Url::from_file_path(&path).unwrap();
+    let uri = tarn_lsp::uri::from_file_path(&path).unwrap();
 
     let (conn, server_thread) = start_server();
     send_notification(

@@ -33,6 +33,7 @@ pub mod schema;
 pub mod server;
 pub mod symbols;
 pub mod token;
+pub mod uri;
 pub mod workspace;
 
 pub use capabilities::{server_capabilities, server_capabilities_for};

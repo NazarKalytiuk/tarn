@@ -30,7 +30,7 @@ use lsp_types::request::{CodeLensRequest, Initialize, Request as _, Shutdown};
 use lsp_types::{
     ClientCapabilities, CodeLens, CodeLensParams, DidOpenTextDocumentParams, InitializeParams,
     InitializedParams, PartialResultParams, PublishDiagnosticsParams, TextDocumentIdentifier,
-    TextDocumentItem, Url, WorkDoneProgressParams,
+    TextDocumentItem, Uri, WorkDoneProgressParams,
 };
 
 /// Fixture with two named tests. The first has one step, the second
@@ -65,7 +65,7 @@ fn code_lens_returns_run_test_and_run_step_lenses_for_every_named_test() {
     });
     handshake(&client_conn);
 
-    let uri = Url::parse("file:///tmp/cl-full.tarn.yaml").unwrap();
+    let uri = "file:///tmp/cl-full.tarn.yaml".parse::<Uri>().unwrap();
     send_did_open(&client_conn, &uri, FIXTURE);
     drain_publish_diagnostics_for(&client_conn, &uri);
 
@@ -135,7 +135,7 @@ fn code_lens_for_non_tarn_uri_returns_empty_array() {
     // `.tarn.yaml` / `.tarn.yml`. It also returns an empty array for
     // unknown URIs the server has never seen — both paths hit the
     // same `Vec::new()` return, and both are part of the contract.
-    let uri = Url::parse("file:///tmp/not-tarn.txt").unwrap();
+    let uri = "file:///tmp/not-tarn.txt".parse::<Uri>().unwrap();
     let lenses = request_code_lens(&client_conn, &uri);
     assert!(
         lenses.is_empty(),
@@ -149,7 +149,7 @@ fn code_lens_for_non_tarn_uri_returns_empty_array() {
 // helpers (mirror the ones in symbols_test.rs / references_test.rs)
 // ---------------------------------------------------------------------
 
-fn request_code_lens(client_conn: &Connection, uri: &Url) -> Vec<CodeLens> {
+fn request_code_lens(client_conn: &Connection, uri: &Uri) -> Vec<CodeLens> {
     let req_id: RequestId = 9301.into();
     let params = CodeLensParams {
         text_document: TextDocumentIdentifier { uri: uri.clone() },
@@ -186,12 +186,15 @@ fn request_code_lens(client_conn: &Connection, uri: &Url) -> Vec<CodeLens> {
     }
 }
 
-fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Url) {
+fn drain_publish_diagnostics_for(client_conn: &Connection, expected: &Uri) {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            panic!("timed out waiting for publishDiagnostics for {expected}");
+            panic!(
+                "timed out waiting for publishDiagnostics for {}",
+                expected.as_str()
+            );
         }
         match client_conn.receiver.recv_timeout(remaining) {
             Ok(Message::Notification(note)) if note.method == PublishDiagnostics::METHOD => {
@@ -248,7 +251,7 @@ fn handshake(client_conn: &Connection) {
         .unwrap();
 }
 
-fn send_did_open(client_conn: &Connection, uri: &Url, text: &str) {
+fn send_did_open(client_conn: &Connection, uri: &Uri, text: &str) {
     let open_params = DidOpenTextDocumentParams {
         text_document: TextDocumentItem {
             uri: uri.clone(),

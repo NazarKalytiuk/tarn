@@ -29,7 +29,7 @@ use std::path::Path;
 use lsp_server::{Connection, Message, Notification};
 use lsp_types::notification::{Notification as _, PublishDiagnostics};
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, NumberOrString, Position, PublishDiagnosticsParams, Range, Url,
+    Diagnostic, DiagnosticSeverity, NumberOrString, Position, PublishDiagnosticsParams, Range, Uri,
 };
 use tarn::lint::{self, Finding, LintOptions, Severity as LintSeverity};
 use tarn::model::Location;
@@ -55,7 +55,7 @@ pub const DIAGNOSTIC_SOURCE: &str = "tarn";
 /// client's diagnostic panel.
 pub fn validate_and_publish(
     store: &DocumentStore,
-    uri: &Url,
+    uri: &Uri,
     connection: &Connection,
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     if !is_tarn_file_uri(uri) {
@@ -64,7 +64,7 @@ pub fn validate_and_publish(
     let Some(source) = store.get(uri) else {
         return Ok(());
     };
-    let path = uri_to_path(uri);
+    let path = crate::uri::to_path_lossy(uri);
     publish(connection, uri, document_diagnostics(&path, source))
 }
 
@@ -128,7 +128,7 @@ fn finding_to_diagnostic(finding: &Finding, source: &str) -> Diagnostic {
 /// there's nothing to clear.
 pub fn publish_empty(
     connection: &Connection,
-    uri: &Url,
+    uri: &Uri,
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     if !is_tarn_file_uri(uri) {
         return Ok(());
@@ -247,7 +247,7 @@ pub(crate) fn token_range(source: &str, line: Option<usize>, column: Option<usiz
 /// Serialize and dispatch a `textDocument/publishDiagnostics` notification.
 fn publish(
     connection: &Connection,
-    uri: &Url,
+    uri: &Uri,
     diagnostics: Vec<Diagnostic>,
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     let params = PublishDiagnosticsParams {
@@ -261,18 +261,6 @@ fn publish(
     };
     connection.sender.send(Message::Notification(note))?;
     Ok(())
-}
-
-/// Convert an LSP `Url` to a `PathBuf` for the validator.
-///
-/// LSP clients send `file://` URIs. `Url::to_file_path` handles the common
-/// case on every platform we care about. When the URI is not a file URI
-/// (e.g. `untitled:` from some clients), we fall back to treating the URI
-/// path segment as the display path — the resulting diagnostics will still
-/// render, they just won't be anchored to a real file on disk.
-fn uri_to_path(uri: &Url) -> std::path::PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| std::path::PathBuf::from(uri.path()))
 }
 
 #[cfg(test)]

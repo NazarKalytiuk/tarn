@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use lsp_types::{
     CodeAction, CodeActionContext as LspCodeActionContext, CodeActionOrCommand, CodeActionParams,
-    CodeActionResponse, Range, Url,
+    CodeActionResponse, Range, Uri,
 };
 use tarn::env::{self, EnvEntry};
 use tarn::parser;
@@ -69,7 +69,7 @@ use response_source::{DiskResponseSource, RecordedResponseSource};
 /// references so providers can read the document without cloning it.
 pub struct CodeActionContext<'a> {
     /// LSP URI of the current buffer.
-    pub uri: &'a Url,
+    pub uri: &'a Uri,
     /// Full text of the current buffer — borrowed from the document
     /// store.
     pub source: &'a str,
@@ -101,7 +101,7 @@ pub struct CodeActionContext<'a> {
 /// synchronous, filesystem-free, and entirely unit-testable against a
 /// synthetic [`CodeActionContext`].
 pub fn code_actions_for_range(
-    uri: &Url,
+    uri: &Uri,
     source: &str,
     range: Range,
     ctx: &CodeActionContext<'_>,
@@ -148,7 +148,7 @@ pub enum Refactor {
 /// `uri` — what its code action there would apply — or `None` when it
 /// does not apply at that position.
 pub fn refactor_edit(
-    uri: &Url,
+    uri: &Uri,
     source: &str,
     position: lsp_types::Position,
     refactor: Refactor,
@@ -219,8 +219,8 @@ pub fn text_document_code_action(
 /// Parse failures and filesystem errors fold gracefully to an empty
 /// map — the renderer only needs collision detection, so a missing
 /// env layer just means fewer names to avoid.
-fn build_env_map(uri: &Url, source: &str) -> std::collections::BTreeMap<String, EnvEntry> {
-    let path = uri_to_path(uri);
+fn build_env_map(uri: &Uri, source: &str) -> std::collections::BTreeMap<String, EnvEntry> {
+    let path = crate::uri::to_path_lossy(uri);
     let parse_result = parser::parse_str(source, &path);
     let inline_env = match &parse_result {
         Ok(tf) => tf.env.clone(),
@@ -239,9 +239,4 @@ fn build_env_map(uri: &Url, source: &str) -> std::collections::BTreeMap<String, 
         &HashMap::new(),
     )
     .unwrap_or_default()
-}
-
-fn uri_to_path(uri: &Url) -> PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| PathBuf::from(uri.path()))
 }

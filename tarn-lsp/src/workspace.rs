@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use lsp_types::Url;
+use lsp_types::Uri;
 use tarn::outline::{outline_document, Outline};
 
 /// Maximum number of `.tarn.yaml` files [`WorkspaceIndex::refresh`]
@@ -100,9 +100,9 @@ pub struct WorkspaceIndex {
     /// Configured workspace root, if the LSP client provided one. When
     /// `None`, [`WorkspaceIndex::refresh`] indexes only open documents and the
     /// references feature degrades gracefully to single-file behaviour.
-    root: Option<Url>,
+    root: Option<Uri>,
     /// Per-URL cache populated by [`WorkspaceIndex::refresh`].
-    cache: HashMap<Url, CachedFile>,
+    cache: HashMap<Uri, CachedFile>,
 }
 
 impl WorkspaceIndex {
@@ -115,7 +115,7 @@ impl WorkspaceIndex {
 
     /// Construct an index already pinned to a workspace root. Used by
     /// tests that need to skip the bootstrap-style two-step setup.
-    pub fn with_root(root: Url) -> Self {
+    pub fn with_root(root: Uri) -> Self {
         Self {
             root: Some(root),
             ..Self::default()
@@ -124,13 +124,13 @@ impl WorkspaceIndex {
 
     /// Replace the workspace root and forget the old tree; the next
     /// [`WorkspaceIndex::refresh`] walks the new one.
-    pub fn set_root(&mut self, root: Option<Url>) {
+    pub fn set_root(&mut self, root: Option<Uri>) {
         self.root = root;
         self.cache.clear();
     }
 
     /// Workspace root URL the index was configured with, if any.
-    pub fn root(&self) -> Option<&Url> {
+    pub fn root(&self) -> Option<&Uri> {
         self.root.as_ref()
     }
 
@@ -139,17 +139,17 @@ impl WorkspaceIndex {
     /// Called from the server's `didChange` / `didSave` / `didClose`
     /// notification handlers; the next [`WorkspaceIndex::refresh`] takes
     /// the file's text again, from the open buffer or from disk.
-    pub fn invalidate(&mut self, uri: &Url) {
+    pub fn invalidate(&mut self, uri: &Uri) {
         self.cache.remove(uri);
     }
 
     /// Look up a cached file by URL.
-    pub fn get(&self, uri: &Url) -> Option<&CachedFile> {
+    pub fn get(&self, uri: &Uri) -> Option<&CachedFile> {
         self.cache.get(uri)
     }
 
-    /// Iterate every cached `(Url, CachedFile)` pair in arbitrary order.
-    pub fn iter(&self) -> impl Iterator<Item = (&Url, &CachedFile)> {
+    /// Iterate every cached `(Uri, CachedFile)` pair in arbitrary order.
+    pub fn iter(&self) -> impl Iterator<Item = (&Uri, &CachedFile)> {
         self.cache.iter()
     }
 
@@ -168,8 +168,8 @@ impl WorkspaceIndex {
     /// Used by the references handler to splice in the freshest copy of
     /// an open buffer before walking the cache. The mtime field falls
     /// back to "now" because we are not reading from disk.
-    pub fn insert_from_source(&mut self, uri: Url, source: String) {
-        let outline = outline_document(&uri_to_path(&uri), &source);
+    pub fn insert_from_source(&mut self, uri: Uri, source: String) {
+        let outline = outline_document(&crate::uri::to_path_lossy(&uri), &source);
         self.cache.insert(
             uri,
             CachedFile {
@@ -194,16 +194,18 @@ impl WorkspaceIndex {
     /// warning on stderr.
     pub fn refresh<'a>(
         &mut self,
-        open: impl IntoIterator<Item = (&'a Url, &'a str)>,
+        open: impl IntoIterator<Item = (&'a Uri, &'a str)>,
     ) -> Result<(), WorkspaceError> {
-        let open: HashMap<&Url, &str> = open
+        let open: HashMap<&Uri, &str> = open
             .into_iter()
-            .filter(|(url, _)| url.to_file_path().is_ok_and(|path| is_tarn_yaml(&path)))
+            .filter(|(url, _)| {
+                crate::uri::to_file_path(url).is_some_and(|path| is_tarn_yaml(&path))
+            })
             .collect();
-        let mut keep: std::collections::HashSet<Url> =
+        let mut keep: std::collections::HashSet<Uri> =
             open.keys().map(|url| (*url).clone()).collect();
 
-        if let Some(root_path) = self.root.as_ref().and_then(|root| root.to_file_path().ok()) {
+        if let Some(root_path) = self.root.as_ref().and_then(crate::uri::to_file_path) {
             if !root_path.exists() {
                 return Err(WorkspaceError::RootUnreadable(
                     root_path.clone(),
@@ -221,7 +223,7 @@ impl WorkspaceIndex {
                     return true;
                 }
                 visited += 1;
-                let Ok(url) = Url::from_file_path(path) else {
+                let Some(url) = crate::uri::from_file_path(path) else {
                     return true;
                 };
                 keep.insert(url.clone());
@@ -330,14 +332,14 @@ fn is_tarn_yaml(path: &Path) -> bool {
 }
 
 /// Read a file from disk, parse its outline, and pair it with a
-/// freshly-derived `Url`.
-fn read_and_cache(path: &Path) -> std::io::Result<(Url, CachedFile)> {
+/// freshly-derived `Uri`.
+fn read_and_cache(path: &Path) -> std::io::Result<(Uri, CachedFile)> {
     let metadata = std::fs::metadata(path)?;
     let source = std::fs::read_to_string(path)?;
     let mtime = metadata.modified().ok();
     let len = Some(metadata.len());
     let outline = outline_document(path, &source);
-    let url = Url::from_file_path(path).map_err(|()| {
+    let url = crate::uri::from_file_path(path).ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("path not convertible to file:// url: {}", path.display()),
@@ -352,11 +354,6 @@ fn read_and_cache(path: &Path) -> std::io::Result<(Url, CachedFile)> {
             len,
         },
     ))
-}
-
-fn uri_to_path(uri: &Url) -> PathBuf {
-    uri.to_file_path()
-        .unwrap_or_else(|_| PathBuf::from(uri.path()))
 }
 
 #[cfg(test)]
@@ -374,8 +371,8 @@ mod tests {
         path
     }
 
-    fn root_url(dir: &TempDir) -> Url {
-        Url::from_directory_path(dir.path()).expect("dir url")
+    fn root_url(dir: &TempDir) -> Uri {
+        crate::uri::from_directory_path(dir.path()).expect("dir url")
     }
 
     const FIXTURE_A: &str = "name: a\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: \"{{ env.base_url }}/a\"\n";
@@ -444,14 +441,16 @@ mod tests {
         fs::remove_file(&beta).unwrap();
         scan(&mut idx).unwrap();
         assert_eq!(idx.len(), 1, "a deleted file leaves the index");
-        assert!(idx.get(&Url::from_file_path(&beta).unwrap()).is_none());
+        assert!(idx
+            .get(&crate::uri::from_file_path(&beta).unwrap())
+            .is_none());
     }
 
     #[test]
     fn refresh_rereads_a_file_changed_on_disk() {
         let dir = TempDir::new().unwrap();
         let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
-        let url = Url::from_file_path(&alpha).unwrap();
+        let url = crate::uri::from_file_path(&alpha).unwrap();
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
         scan(&mut idx).unwrap();
         assert_eq!(idx.get(&url).unwrap().source, FIXTURE_A);
@@ -468,7 +467,7 @@ mod tests {
     fn refresh_keeps_an_unchanged_file_without_rereading_it() {
         let dir = TempDir::new().unwrap();
         let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
-        let url = Url::from_file_path(&alpha).unwrap();
+        let url = crate::uri::from_file_path(&alpha).unwrap();
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
         scan(&mut idx).unwrap();
         // Doctor the cached text: if refresh re-read the unchanged file,
@@ -482,7 +481,7 @@ mod tests {
     fn an_open_buffer_wins_over_its_file_until_it_is_closed() {
         let dir = TempDir::new().unwrap();
         let alpha = write(dir.path(), "alpha.tarn.yaml", FIXTURE_A);
-        let url = Url::from_file_path(&alpha).unwrap();
+        let url = crate::uri::from_file_path(&alpha).unwrap();
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
         let unsaved = "name: unsaved\nsteps: []\n";
         idx.refresh([(&url, unsaved)]).unwrap();
@@ -498,9 +497,9 @@ mod tests {
     fn open_tarn_documents_outside_the_root_are_indexed_others_are_not() {
         let root = TempDir::new().unwrap();
         let elsewhere = TempDir::new().unwrap();
-        let outside = Url::from_file_path(elsewhere.path().join("o.tarn.yaml")).unwrap();
-        let not_tarn = Url::from_file_path(elsewhere.path().join("notes.yaml")).unwrap();
-        let untitled = Url::parse("untitled:Untitled-1").unwrap();
+        let outside = crate::uri::from_file_path(elsewhere.path().join("o.tarn.yaml")).unwrap();
+        let not_tarn = crate::uri::from_file_path(elsewhere.path().join("notes.yaml")).unwrap();
+        let untitled = "untitled:Untitled-1".parse::<Uri>().unwrap();
         let mut idx = WorkspaceIndex::with_root(root_url(&root));
         idx.refresh([
             (&outside, FIXTURE_A),
@@ -518,7 +517,7 @@ mod tests {
     #[test]
     fn without_a_root_only_open_documents_are_indexed() {
         let dir = TempDir::new().unwrap();
-        let url = Url::from_file_path(dir.path().join("a.tarn.yaml")).unwrap();
+        let url = crate::uri::from_file_path(dir.path().join("a.tarn.yaml")).unwrap();
         let mut idx = WorkspaceIndex::new();
         idx.refresh([(&url, FIXTURE_A)]).unwrap();
         assert_eq!(idx.len(), 1);
@@ -534,7 +533,7 @@ mod tests {
         scan(&mut idx).unwrap();
         assert_eq!(idx.len(), 2);
 
-        let alpha_url = Url::from_file_path(&alpha).unwrap();
+        let alpha_url = crate::uri::from_file_path(&alpha).unwrap();
         idx.invalidate(&alpha_url);
         assert_eq!(idx.len(), 1);
         assert!(idx.get(&alpha_url).is_none());
@@ -547,7 +546,7 @@ mod tests {
 
         let mut idx = WorkspaceIndex::with_root(root_url(&dir));
         scan(&mut idx).unwrap();
-        let alpha_url = Url::from_file_path(&alpha).unwrap();
+        let alpha_url = crate::uri::from_file_path(&alpha).unwrap();
 
         let new_source = "name: a-overridden\nsteps: []\n".to_owned();
         idx.insert_from_source(alpha_url.clone(), new_source.clone());
@@ -560,13 +559,13 @@ mod tests {
     fn missing_root_returns_error() {
         // Build the URL from a platform-valid absolute path that is
         // guaranteed not to exist. A hard-coded `/this/path/...` works
-        // on Unix but `Url::from_directory_path` rejects it on Windows
+        // on Unix but `Uri::from_directory_path` rejects it on Windows
         // (no drive letter), which makes `unwrap()` panic before the
         // function under test even runs.
         let nonexistent = std::env::temp_dir()
             .join("tarn-lsp-tests-missing-root-d8a3c1e7")
             .join("does-not-exist");
-        let bogus = Url::from_directory_path(&nonexistent).expect("path is absolute");
+        let bogus = crate::uri::from_directory_path(&nonexistent).expect("path is absolute");
         let mut idx = WorkspaceIndex::with_root(bogus);
         let result = scan(&mut idx);
         assert!(matches!(result, Err(WorkspaceError::RootUnreadable(_, _))));
