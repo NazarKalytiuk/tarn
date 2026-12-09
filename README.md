@@ -1638,12 +1638,14 @@ Tarn does not aim for full Hurl parity. The main intentionally unclosed gaps are
 ## GitHub Action
 
 ```yaml
-- uses: NazarKalytiuk/tarn@v1
+- uses: NazarKalytiuk/tarn@v0.14.1
   with:
     path: tests/
     format: junit
     env: staging
 ```
+
+Pin the action to a release tag. There is no moving `v1` / `v0` tag: while Tarn is 0.x, minor releases can change behaviour. The action's own `version` input picks the `tarn` binary it installs (default `latest`).
 
 **Inputs:**
 

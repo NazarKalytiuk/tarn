@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Docs: the README's GitHub Action example used `@v1`, a tag that does not exist; it now pins the release tag (kept current by `scripts/versions.sh`). The VS Code dev container and remote docs installed the non-existent crate `tarn-cli`; they install `tarn`. The Codex and pi guides ran `cargo install --path .` on the workspace root, which fails; they use `cargo install tarn --locked` or `--path tarn`.
 - `last` and `prev` pick the right run when several start within the same second (watch mode, scripts): run ids now carry microseconds (`20261209-005054-123456-a1b2c3`), so their order is the order the runs started. Before, two runs in one second were ordered by their random suffix.
 - **`tarn bench` checks responses the way `tarn run` does** (issue #9). Every response is evaluated against the step's whole `assert:` block, so `status: { in: [...] }`, ranges, `"2xx"` and body/header assertions now count mismatches as failures; before, only an exact `status: 200` was checked and everything else was reported as success. A step without `assert.status` counts 4xx/5xx as failures.
 - `tarn bench` builds requests through the runner: `graphql`, `multipart` and `body_file` are sent (they were silently dropped), templates are interpolated per request (fresh `$uuid` each time), and the step's `timeout` / redirect settings apply instead of a fixed 30 s.
@@ -51,6 +52,7 @@
 - `tarn bench` runs the file's `setup:` once before benchmarking and `teardown:` after, so authenticated endpoints can be benchmarked with captured tokens. New `--test <NAME>`; `--step` accepts a step name.
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
+- `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
 
 ### Changed
 

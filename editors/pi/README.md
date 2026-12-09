@@ -44,9 +44,13 @@ the agent already knows Tarn.
 
 1. **pi** installed (`pi --version`). See the
    [pi coding agent README](https://github.com/badlogic/pi-mono/tree/main/packages/coding-agent).
-2. **`tarn`** binary on `$PATH`. From a checkout of [NazarKalytiuk/tarn](https://github.com/NazarKalytiuk/tarn):
+2. **`tarn`** binary on `$PATH`. From crates.io:
    ```bash
-   cargo install --path . --bin tarn
+   cargo install tarn --locked
+   ```
+   Or from a checkout of [NazarKalytiuk/tarn](https://github.com/NazarKalytiuk/tarn):
+   ```bash
+   cargo install --path tarn --locked
    ```
    Or symlink a workspace build:
    ```bash

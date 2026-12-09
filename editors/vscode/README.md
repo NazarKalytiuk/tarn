@@ -87,15 +87,15 @@ All four supported remote setups have been audited. The full audit — what was 
 
 ### Dev Container
 
-Copy [`media/remote/devcontainer.json`](media/remote/devcontainer.json) to `.devcontainer/devcontainer.json`. It uses the official Rust dev container image (`mcr.microsoft.com/devcontainers/rust:1-bookworm`), installs `tarn` into `/usr/local/cargo/bin/tarn` via `cargo install tarn-cli --locked` in `postCreateCommand`, and auto-installs both `nazarkalytiuk.tarn-vscode` and `redhat.vscode-yaml` inside the container. Because the base image already puts `/usr/local/cargo/bin` on PATH for the `vscode` user, the extension's default `tarn.binaryPath = "tarn"` resolves without any per-container override.
+Copy [`media/remote/devcontainer.json`](media/remote/devcontainer.json) to `.devcontainer/devcontainer.json`. It uses the official Rust dev container image (`mcr.microsoft.com/devcontainers/rust:1-bookworm`), installs `tarn` into `/usr/local/cargo/bin/tarn` via `cargo install tarn --locked` in `postCreateCommand`, and auto-installs both `nazarkalytiuk.tarn-vscode` and `redhat.vscode-yaml` inside the container. Because the base image already puts `/usr/local/cargo/bin` on PATH for the `vscode` user, the extension's default `tarn.binaryPath = "tarn"` resolves without any per-container override.
 
 ### GitHub Codespaces
 
-Codespaces consumes the exact same `.devcontainer/devcontainer.json` — no second config file is required. The extension is a good candidate for a **Codespaces prebuild**: add the file, then enable prebuilds on the repository so `cargo install tarn-cli` runs ahead of time and new Codespaces start with `tarn` already compiled. The Tarn extension installs automatically via the `customizations.vscode.extensions` list.
+Codespaces consumes the exact same `.devcontainer/devcontainer.json` — no second config file is required. The extension is a good candidate for a **Codespaces prebuild**: add the file, then enable prebuilds on the repository so `cargo install tarn` runs ahead of time and new Codespaces start with `tarn` already compiled. The Tarn extension installs automatically via the `customizations.vscode.extensions` list.
 
 ### WSL
 
-With the extension installed into the WSL distro (VS Code's "Install in WSL" button, or the `Remote-WSL` kind under Extensions), `tarn.binaryPath` defaults to the Linux-side `tarn` on `$PATH` — **not** the Windows-side `tarn.exe`. The extension never branches on `process.platform`, never uses `\\` separators, and builds argv paths via Node's `path` module which runs inside the Linux server and therefore always produces POSIX paths. If you keep the Tarn CLI on PATH inside WSL (`cargo install tarn-cli` or a prebuilt release in `~/.local/bin`), no extra configuration is needed.
+With the extension installed into the WSL distro (VS Code's "Install in WSL" button, or the `Remote-WSL` kind under Extensions), `tarn.binaryPath` defaults to the Linux-side `tarn` on `$PATH` — **not** the Windows-side `tarn.exe`. The extension never branches on `process.platform`, never uses `\\` separators, and builds argv paths via Node's `path` module which runs inside the Linux server and therefore always produces POSIX paths. If you keep the Tarn CLI on PATH inside WSL (`cargo install tarn --locked` or a prebuilt release in `~/.local/bin`), no extra configuration is needed.
 
 ### Remote SSH
 

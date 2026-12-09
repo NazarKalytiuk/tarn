@@ -29,10 +29,14 @@ once, and the agent has Tarn superpowers immediately.
 ## Prerequisites
 
 1. **Codex CLI** installed (`codex --version`). See [developers.openai.com/codex](https://developers.openai.com/codex/).
-2. **`tarn` and `tarn-mcp`** binaries on `$PATH`. From a checkout of [NazarKalytiuk/tarn](https://github.com/NazarKalytiuk/tarn):
+2. **`tarn` and `tarn-mcp`** binaries on `$PATH`. From crates.io:
    ```bash
-   cargo install --path . --bin tarn
-   cargo install --path tarn-mcp
+   cargo install tarn tarn-mcp --locked
+   ```
+   Or from a checkout of [NazarKalytiuk/tarn](https://github.com/NazarKalytiuk/tarn):
+   ```bash
+   cargo install --path tarn --locked
+   cargo install --path tarn-mcp --locked
    ```
    Or symlink a workspace build into `~/.local/bin`:
    ```bash

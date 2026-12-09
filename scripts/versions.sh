@@ -7,8 +7,8 @@
 #
 # Covered: the three crates and their internal `tarn` dependency,
 # Cargo.lock, the VS Code extension (package.json + package-lock.json),
-# the Claude Code plugin manifests and marketplace entries, and the
-# CHANGELOG heading. Zed and Tarn Studio are versioned independently.
+# the Claude Code plugin manifests and marketplace entries, the GitHub
+# Action tag in README.md, and the CHANGELOG heading. Zed and Tarn Studio are versioned independently.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -137,6 +137,13 @@ edit_json(
         (f"plugins[{p['name']}].version", *key("plugins", i, "version"))
         for i, p in enumerate(marketplace["plugins"])
     ],
+)
+
+edit_text(
+    "README.md",
+    r"uses: NazarKalytiuk/tarn@v(?P<v>[0-9][^\s]*)",
+    want,
+    "GitHub Action tag",
 )
 
 changelog = open("CHANGELOG.md", encoding="utf-8").read()

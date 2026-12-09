@@ -127,12 +127,12 @@ Each environment has the same five acceptance criteria from the ticket: activati
 | Check | Expected | Notes |
 |---|---|---|
 | Activation | `onLanguage:tarn` + `workspaceContains:**/*.tarn.yaml` fire when the container opens with a project that contains any `.tarn.yaml`. | Declared in `package.json` `activationEvents`. |
-| Binary resolution | `tarn.binaryPath = "tarn"` resolves via the container's PATH. | Base image `mcr.microsoft.com/devcontainers/rust:1-bookworm` adds `/usr/local/cargo/bin` to PATH for the `vscode` user; `postCreateCommand` installs `tarn-cli` there. |
+| Binary resolution | `tarn.binaryPath = "tarn"` resolves via the container's PATH. | Base image `mcr.microsoft.com/devcontainers/rust:1-bookworm` adds `/usr/local/cargo/bin` to PATH for the `vscode` user; `postCreateCommand` installs `tarn` there (`cargo install tarn --locked`). |
 | Test discovery | `WorkspaceIndex` walks the container filesystem and discovers tests, preferring scoped `tarn list --file`. | Paths inside the container are POSIX; nothing to translate. |
 | Run | `spawn("tarn", args, { cwd })` runs inside the container against POSIX argv. | Same code path as local Linux. |
 | Cancellation | SIGINT then SIGKILL on `CancellationToken`. | No shell wrapping the child, so signals reach Tarn directly. |
 
-**Snippet:** `editors/vscode/media/remote/devcontainer.json` (copy to `.devcontainer/devcontainer.json`). Includes the extension recommendation, the `tarn-cli` install step, and an explicit `PATH += /usr/local/cargo/bin` in `containerEnv`.
+**Snippet:** `editors/vscode/media/remote/devcontainer.json` (copy to `.devcontainer/devcontainer.json`). Includes the extension recommendation, the `cargo install tarn --locked` step, and an explicit `PATH += /usr/local/cargo/bin` in `containerEnv`.
 
 **Smoke-test command (run once the container is open):** `tarn --version && tarn validate tests/health.tarn.yaml`.
 
@@ -160,7 +160,7 @@ Each environment has the same five acceptance criteria from the ticket: activati
 | Run | POSIX argv. | `/mnt/c/...` paths still work — they are valid POSIX paths from WSL's perspective. |
 | Cancellation | SIGINT then SIGKILL. | — |
 
-**Minimum config:** none. Install the extension "in WSL" from the Extensions view, make sure `tarn` is on your WSL `$PATH` (`cargo install tarn-cli` or a prebuilt release dropped into `~/.local/bin`).
+**Minimum config:** none. Install the extension "in WSL" from the Extensions view, make sure `tarn` is on your WSL `$PATH` (`cargo install tarn --locked` or a prebuilt release dropped into `~/.local/bin`).
 
 **Caveat:** if a user sets `tarn.binaryPath` on the *Windows* side (User settings) and then opens a WSL workspace, the WSL-side settings take precedence because `binaryPath` is `machine-overridable`. Good.
 
