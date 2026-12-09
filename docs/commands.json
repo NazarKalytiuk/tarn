@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "envelope": {
-    "description": "Every command returns { \"schema_version\": <int>, \"data\": <payload> } when successful. Soft failures are represented inside `data` (e.g. result: no_fixture, error: no-fixture, error: not_yet_implemented). RPC-level errors (malformed arguments, unknown command) bubble back as JSON-RPC ResponseError with InvalidParams or MethodNotFound codes.",
+    "description": "Every command returns { \"schema_version\": <int>, \"data\": <payload> } when successful. Soft failures are represented inside `data` (e.g. result: no_fixture, error: no-fixture, error: no_baseline). RPC-level errors (malformed arguments, unknown command) bubble back as JSON-RPC ResponseError with InvalidParams or MethodNotFound codes.",
     "schema_version": 1
   },
   "commands": [
