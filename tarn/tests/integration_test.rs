@@ -9451,7 +9451,7 @@ fn assert_report_matches_schema(validator: &jsonschema::Validator, label: &str, 
         .unwrap_or_else(|e| panic!("{label} is not JSON: {e}\n{report}"));
     let errors: Vec<String> = validator
         .iter_errors(&value)
-        .map(|e| format!("{e} at {}", e.instance_path))
+        .map(|e| format!("{e} at {}", e.instance_path()))
         .collect();
     assert!(errors.is_empty(), "{label}:\n{}", errors.join("\n"));
 }
