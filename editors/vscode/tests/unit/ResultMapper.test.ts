@@ -1,11 +1,20 @@
 import { describe, it, expect } from "vitest";
 import {
+  applyReport,
   buildFailureMessages,
   locationFromTarn,
   resolveStepLocation,
 } from "../../src/testing/ResultMapper";
+import { ids } from "../../src/testing/discovery";
 import type { StepResult } from "../../src/util/schemaGuards";
-import { Location, Range, Position, Uri, MarkdownString } from "./__mocks__/vscode";
+import {
+  Location,
+  Range,
+  Position,
+  Uri,
+  MarkdownString,
+  TestMessage,
+} from "./__mocks__/vscode";
 
 function fakeStepItem() {
   return {
@@ -474,5 +483,67 @@ describe("buildFailureMessages with location metadata (NAZ-281)", () => {
     expect(msgs).toHaveLength(1);
     expect(msgs[0].location!.range.start.line).toBe(32);
     expect(msgs[0].location!.range.start.character).toBe(8);
+  });
+});
+
+describe("applyReport", () => {
+  it("reports a failed test teardown step on its test", () => {
+    const uri = Uri.file("/fake/tests/users.tarn.yaml");
+    const testId = ids.test(uri as never, "lifecycle");
+    const failed: Array<{ id: string; messages: TestMessage[] }> = [];
+    const run = {
+      started: () => undefined,
+      passed: () => undefined,
+      failed: (item: { id: string }, messages: TestMessage | TestMessage[]) =>
+        failed.push({ id: item.id, messages: ([] as TestMessage[]).concat(messages) }),
+    };
+    const teardownStep: StepResult = {
+      name: "Delete user",
+      status: "FAILED",
+      duration_ms: 3,
+      failure_category: "assertion_failed",
+      location: { file: uri.fsPath, line: 12, column: 9 },
+      assertions: {
+        total: 1,
+        passed: 0,
+        failed: 1,
+        failures: [{ assertion: "status", passed: false, expected: "204", actual: "500" }],
+      },
+    };
+    applyReport(
+      {
+        files: [
+          {
+            file: uri.fsPath,
+            name: "users",
+            status: "FAILED",
+            duration_ms: 5,
+            summary: { total: 2, passed: 1, failed: 1 },
+            setup: [],
+            tests: [
+              {
+                name: "lifecycle",
+                status: "FAILED",
+                duration_ms: 5,
+                steps: [{ name: "Create user", status: "PASSED", duration_ms: 2 }],
+                teardown: [teardownStep],
+              },
+            ],
+          },
+        ],
+      } as never,
+      {
+        run: run as never,
+        parsedByPath: new Map([[uri.fsPath, fakeParsed() as never]]),
+        testItemsById: new Map([[testId, { id: testId, range: fakeStepItem().range } as never]]),
+      },
+    );
+    expect(failed).toHaveLength(1);
+    expect(failed[0].id).toBe(testId);
+    const [summary, teardown] = failed[0].messages;
+    expect(summary.message).toContain("lifecycle");
+    expect(teardown.expectedOutput).toBe("204");
+    expect(teardown.actualOutput).toBe("500");
+    expect(teardown.location?.range.start.line).toBe(11);
   });
 });

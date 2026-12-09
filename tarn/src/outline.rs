@@ -102,6 +102,64 @@ pub struct TestOutline {
     pub selection_range: OutlineSpan,
     /// Steps declared under this test's `steps:` sequence.
     pub steps: Vec<StepOutline>,
+    /// Steps declared under this test's own `teardown:` sequence.
+    pub teardown: Vec<StepOutline>,
+}
+
+impl TestOutline {
+    /// The step a [`TestStepPath`] into this test points at.
+    pub fn step(&self, at: &TestStepPath<'_>) -> Option<&StepOutline> {
+        let steps = if at.teardown {
+            &self.teardown
+        } else {
+            &self.steps
+        };
+        steps.get(at.index)
+    }
+}
+
+/// A test group's span, its steps and its teardown steps.
+type TestGroupOutline = (OutlineSpan, Vec<StepOutline>, Vec<StepOutline>);
+
+/// A step of a named test, as a document path names it:
+/// `tests.<test>.steps.<index>` or `tests.<test>.teardown.<index>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestStepPath<'a> {
+    pub test: &'a str,
+    /// Whether the step is in the test's `teardown:`, not its `steps:`.
+    pub teardown: bool,
+    pub index: usize,
+}
+
+impl<'a> TestStepPath<'a> {
+    /// Read the step from a path that starts at the document root
+    /// (`[tests, <test>, steps|teardown, <index>, ...]`).
+    pub fn from_path(path: &'a [PathSegment]) -> Option<Self> {
+        let [PathSegment::Key(tests), PathSegment::Key(test), PathSegment::Key(section), PathSegment::Index(index), ..] =
+            path
+        else {
+            return None;
+        };
+        let teardown = match section.as_str() {
+            "steps" => false,
+            "teardown" => true,
+            _ => return None,
+        };
+        (tests == "tests").then_some(Self {
+            test,
+            teardown,
+            index: *index,
+        })
+    }
+
+    /// The label the step's fixtures are recorded under.
+    pub fn fixture_label(&self) -> String {
+        if self.teardown {
+            crate::fixtures::test_teardown_label(self.test)
+        } else {
+            self.test.to_owned()
+        }
+    }
 }
 
 /// File-level outline extracted from a single Tarn test file.
@@ -448,12 +506,15 @@ impl<'a> Cursor<'a> {
                 _ => {
                     let (name, key_mark) = self.read_scalar_key_with_mark()?;
                     let selection_range = Self::point_span(&key_mark);
-                    if let Some((range, steps)) = self.walk_test_group_mapping(&key_mark)? {
+                    if let Some((range, steps, teardown)) =
+                        self.walk_test_group_mapping(&key_mark)?
+                    {
                         groups.push(TestOutline {
                             name,
                             range,
                             selection_range,
                             steps,
+                            teardown,
                         });
                     }
                 }
@@ -465,10 +526,7 @@ impl<'a> Cursor<'a> {
     /// group and its step list. `key_mark` is used to start the span so the
     /// group's "range" covers the key **and** the body — clicking the key
     /// in the LSP outline scrolls to the right place.
-    fn walk_test_group_mapping(
-        &mut self,
-        key_mark: &Marker,
-    ) -> Option<Option<(OutlineSpan, Vec<StepOutline>)>> {
+    fn walk_test_group_mapping(&mut self, key_mark: &Marker) -> Option<Option<TestGroupOutline>> {
         match self.peek()? {
             (Event::MappingStart(_, _), _) => {}
             _ => {
@@ -476,13 +534,14 @@ impl<'a> Cursor<'a> {
                 // symbol so the outline reflects the author's intent.
                 let point = Self::point_span(key_mark);
                 self.skip_node()?;
-                return Some(Some((point, Vec::new())));
+                return Some(Some((point, Vec::new(), Vec::new())));
             }
         }
 
         self.advance(); // consume the MappingStart
 
         let mut steps = Vec::new();
+        let mut teardown = Vec::new();
         let end_mark: Marker;
         loop {
             match self.peek()? {
@@ -493,16 +552,20 @@ impl<'a> Cursor<'a> {
                 }
                 _ => {
                     let (key, _) = self.read_scalar_key_with_mark()?;
-                    if key == "steps" {
-                        steps = self.walk_step_sequence()?;
-                    } else {
-                        self.skip_node()?;
+                    match key.as_str() {
+                        "steps" => steps = self.walk_step_sequence()?,
+                        "teardown" => teardown = self.walk_step_sequence()?,
+                        _ => self.skip_node()?,
                     }
                 }
             }
         }
 
-        Some(Some((Self::span_between(key_mark, &end_mark), steps)))
+        Some(Some((
+            Self::span_between(key_mark, &end_mark),
+            steps,
+            teardown,
+        )))
     }
 }
 
@@ -522,7 +585,8 @@ pub enum CaptureScope<'a> {
     Teardown,
     /// Search only the top-level `steps:` sequence.
     FlatSteps,
-    /// Search only the `tests.<name>.steps:` sequence.
+    /// Search only the `tests.<name>.steps:` and `tests.<name>.teardown:`
+    /// sequences.
     Test(&'a str),
     /// Search every sequence above. Returns every matching declaration.
     Any,
@@ -674,7 +738,7 @@ fn scan_tests_for_captures(
                         Event::Scalar(inner_key, _, _, _) => {
                             let inner_key = inner_key.clone();
                             i += 1;
-                            if inner_key == "steps" {
+                            if inner_key == "steps" || inner_key == "teardown" {
                                 i = scan_step_sequence_for_captures(
                                     events,
                                     i,
@@ -1254,6 +1318,92 @@ mod tests {
             assert!(outline.setup.is_empty());
             assert!(outline.teardown.is_empty());
         }
+    }
+
+    const TEST_TEARDOWN_YAML: &str = "\
+name: Cleanup
+tests:
+  main:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: http://localhost/users
+        capture:
+          user_id: $.id
+    teardown:
+      - name: delete
+        request:
+          method: DELETE
+          url: http://localhost/users
+        capture:
+          deleted: $.ok
+teardown:
+  - name: sweep
+    request:
+      method: DELETE
+      url: http://localhost/all
+";
+
+    #[test]
+    fn a_test_teardown_is_outlined_apart_from_its_steps() {
+        let outline = outline_from_str("c.tarn.yaml", TEST_TEARDOWN_YAML).expect("outline");
+        let main = &outline.tests[0];
+        let names =
+            |steps: &[StepOutline]| steps.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&main.steps), ["create"]);
+        assert_eq!(names(&main.teardown), ["delete"]);
+        assert_eq!(names(&outline.teardown), ["sweep"]);
+    }
+
+    #[test]
+    fn a_test_step_path_names_the_steps_or_the_teardown() {
+        let path = |section: &str| {
+            vec![
+                PathSegment::Key("tests".into()),
+                PathSegment::Key("main".into()),
+                PathSegment::Key(section.into()),
+                PathSegment::Index(0),
+                PathSegment::Key("request".into()),
+            ]
+        };
+        let outline = outline_from_str("c.tarn.yaml", TEST_TEARDOWN_YAML).expect("outline");
+        let steps = path("steps");
+        let at = TestStepPath::from_path(&steps).expect("a test step");
+        assert!(!at.teardown);
+        assert_eq!(outline.tests[0].step(&at).unwrap().name, "create");
+        assert_eq!(at.fixture_label(), "main");
+
+        let teardown = path("teardown");
+        let at = TestStepPath::from_path(&teardown).expect("a teardown step");
+        assert!(at.teardown);
+        assert_eq!(outline.tests[0].step(&at).unwrap().name, "delete");
+        assert_eq!(at.fixture_label(), "main <teardown>");
+
+        assert!(TestStepPath::from_path(&path("tags")).is_none());
+        assert!(TestStepPath::from_path(&steps[..3]).is_none());
+        let mut setup = steps.clone();
+        setup[0] = PathSegment::Key("setup".into());
+        assert!(TestStepPath::from_path(&setup).is_none());
+    }
+
+    #[test]
+    fn a_test_scope_finds_captures_declared_in_its_teardown() {
+        let found = find_capture_declarations(
+            TEST_TEARDOWN_YAML,
+            "c.tarn.yaml",
+            "deleted",
+            &CaptureScope::Test("main"),
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].line, 17);
+        let in_file_teardown = find_capture_declarations(
+            TEST_TEARDOWN_YAML,
+            "c.tarn.yaml",
+            "deleted",
+            &CaptureScope::Teardown,
+        );
+        assert!(in_file_teardown.is_empty());
     }
 
     #[test]

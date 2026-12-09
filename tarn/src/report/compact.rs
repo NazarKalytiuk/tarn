@@ -171,7 +171,17 @@ fn render_test_failures(
 ) {
     let mut printed_anything = false;
 
-    for step in &test.step_results {
+    let teardown = format!("{} teardown", test.name);
+    let steps = test
+        .step_results
+        .iter()
+        .map(|step| (test.name.as_str(), step))
+        .chain(
+            test.teardown_results
+                .iter()
+                .map(|step| (teardown.as_str(), step)),
+        );
+    for (group, step) in steps {
         if step.passed {
             continue;
         }
@@ -189,7 +199,7 @@ fn render_test_failures(
             "  {} {}{} — {} — {}\n",
             "FAIL:".red().bold(),
             progress,
-            test.name,
+            group,
             step.name,
             message
         ));
@@ -359,6 +369,7 @@ mod tests {
                 duration_ms: 10,
                 step_results: steps,
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         }
@@ -465,6 +476,7 @@ mod tests {
             duration_ms: 10,
             step_results: vec![failing_step("login", 500)],
             captures: HashMap::new(),
+            teardown_results: vec![],
         };
         tr.captures.insert("token".into(), json!("abc"));
         tr.captures.insert("user_id".into(), json!(42));
@@ -502,6 +514,7 @@ mod tests {
             duration_ms: 10,
             step_results: vec![failing_step("login", 500)],
             captures: HashMap::new(),
+            teardown_results: vec![],
         };
         tr.captures.insert("payload".into(), json!("a".repeat(200)));
         let file = FileResult {

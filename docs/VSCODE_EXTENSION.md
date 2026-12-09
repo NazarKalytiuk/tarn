@@ -113,7 +113,7 @@ The fallback notification is latched for the extension-host session so the user 
 
 Feature summary grouped by area. See [`editors/vscode/README.md`](../editors/vscode/README.md) and [`editors/vscode/CHANGELOG.md`](../editors/vscode/CHANGELOG.md) for screenshots and per-release notes.
 
-**Test Explorer.** Hierarchical discovery (workspace → file → test → step), `Run` and `Dry Run` profiles, streaming updates from `tarn run --ndjson`, cancellation via `SIGINT`, per-test and per-step execution via `tarn run --select`, failure peek with expected/actual diff, request, response, failure category, error code, remediation hints. Setup and teardown render as virtual collapsible nodes under each file.
+**Test Explorer.** Hierarchical discovery (workspace → file → test → step), `Run` and `Dry Run` profiles, streaming updates from `tarn run --ndjson`, cancellation via `SIGINT`, per-test and per-step execution via `tarn run --select`, failure peek with expected/actual diff, request, response, failure category, error code, remediation hints. Setup and teardown render as virtual collapsible nodes under each file. A failed step of a test's own `teardown:` is reported on that test.
 
 **Editor.** CodeLens above every test and step (`Run`, `Dry Run`, `Run step`), schema validation for `*.tarn.yaml` via `redhat.vscode-yaml` and the bundled schema, `tarn-*` snippet library, Tarn-aware syntax highlighting for interpolation and JSONPath, document symbols, gutter icons, diagnostics anchored to the failing assertion line.
 
@@ -180,8 +180,8 @@ The `tarn-lsp` crate carries its own copy of `testfile.json` at `tarn-lsp/schema
 
 ```jsonl
 {"event":"file_started","file":"...","timestamp":"..."}
-{"event":"step_started","file":"...","test":"...","step":"...","phase":"setup|test|teardown","step_index":0}
-{"event":"step_finished","file":"...","test":"...","step":"...","phase":"setup|test|teardown","status":"PASSED","duration_ms":12}
+{"event":"step_started","file":"...","test":"...","step":"...","phase":"setup|test|test_teardown|teardown","step_index":0}
+{"event":"step_finished","file":"...","test":"...","step":"...","phase":"setup|test|test_teardown|teardown","status":"PASSED","duration_ms":12}
 {"event":"test_finished","file":"...","test":"...","status":"FAILED"}
 {"event":"file_finished","file":"...","summary":{...}}
 {"event":"done","summary":{...}}

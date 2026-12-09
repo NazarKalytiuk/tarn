@@ -11,7 +11,7 @@ import * as vscode from "vscode";
 export interface CaptureStatePayload {
   sessionId: string;
   stepIndex: number;
-  phase: "setup" | "test" | "teardown" | "finished";
+  phase: "setup" | "test" | "test_teardown" | "teardown" | "finished";
   captures: Record<string, unknown>;
   lastResponse: unknown | null;
   lastStep: {

@@ -773,12 +773,17 @@ pub fn tarn_list(params: &Value) -> Result<Value, ToolError> {
                 }
 
                 for (name, group) in &tf.tests {
-                    tests.push(json!({
+                    let mut test = json!({
                         "name": name,
                         "description": group.description,
                         "tags": group.tags,
                         "steps": group.steps.iter().map(|s| &s.name).collect::<Vec<_>>(),
-                    }));
+                    });
+                    if !group.teardown.is_empty() {
+                        test["teardown"] =
+                            json!(group.teardown.iter().map(|s| &s.name).collect::<Vec<_>>());
+                    }
+                    tests.push(test);
                 }
 
                 file_list.push(json!({
@@ -2153,6 +2158,27 @@ mod tests {
         assert!(!resolved.explicit);
         assert!(resolved.path.is_absolute());
         assert!(resolved.path.exists());
+    }
+
+    #[test]
+    fn tarn_list_names_a_test_teardown_only_when_there_is_one() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("tarn.config.yaml"), "test_dir: .\n").unwrap();
+        std::fs::write(
+            tmp.path().join("users.tarn.yaml"),
+            "name: users\ntests:\n  lifecycle:\n    steps:\n      - name: create\n        request: { method: POST, url: http://x }\n    teardown:\n      - name: delete\n        request: { method: DELETE, url: http://x }\n  plain:\n    steps:\n      - name: read\n        request: { method: GET, url: http://x }\n",
+        )
+        .unwrap();
+        let listed = tarn_list(&json!({
+            "cwd": tmp.path().display().to_string(),
+            "path": "users.tarn.yaml",
+        }))
+        .unwrap();
+        let tests = &listed["files"][0]["tests"];
+        assert_eq!(tests[0]["name"], "lifecycle");
+        assert_eq!(tests[0]["teardown"], json!(["delete"]));
+        assert_eq!(tests[1]["name"], "plain");
+        assert!(tests[1].get("teardown").is_none(), "{listed}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::model::RedactionConfig;
 use crate::report::redaction::{
     redact_headers, sanitize_assertion, sanitize_json, sanitize_string,
 };
+use crate::runner::StepPhase;
 
 /// Maximum characters rendered for an assertion message in the compact
 /// summary. LLM format uses a different cap via `format_assertion_line`.
@@ -178,23 +179,26 @@ pub fn group_failures(run: &RunResult) -> Vec<(String, usize)> {
     entries
 }
 
-/// Visit every step (setup, tests, teardown) in a file in source order.
-/// The closure receives the owning test name when applicable (setup and
-/// teardown pass `None`).
+/// Visit every step of a file in run order: setup, each test's steps
+/// and its teardown, then the file's teardown. The closure receives the
+/// owning test (`None` for the file's setup and teardown) and the phase.
 pub fn for_each_step<'a>(
     file: &'a FileResult,
-    visit: &mut dyn FnMut(Option<&'a TestResult>, bool, &'a StepResult),
+    visit: &mut dyn FnMut(Option<&'a TestResult>, StepPhase, &'a StepResult),
 ) {
     for step in &file.setup_results {
-        visit(None, false, step);
+        visit(None, StepPhase::Setup, step);
     }
     for test in &file.test_results {
         for step in &test.step_results {
-            visit(Some(test), false, step);
+            visit(Some(test), StepPhase::Test, step);
+        }
+        for step in &test.teardown_results {
+            visit(Some(test), StepPhase::TestTeardown, step);
         }
     }
     for step in &file.teardown_results {
-        visit(None, true, step);
+        visit(None, StepPhase::Teardown, step);
     }
 }
 
@@ -270,7 +274,7 @@ fn failure_label(step: &StepResult) -> String {
 /// (depended on failed capture 'id')` lines.
 pub fn skip_cascade_summary(test: &TestResult) -> Vec<(String, usize)> {
     let mut groups: std::collections::BTreeMap<String, usize> = Default::default();
-    for step in &test.step_results {
+    for step in test.all_steps() {
         if !matches!(
             step.error_category,
             Some(FailureCategory::SkippedDueToFailedCapture)
@@ -367,6 +371,7 @@ mod tests {
                         failing_step_with_status("s404", 404),
                     ],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],

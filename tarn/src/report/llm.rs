@@ -20,6 +20,7 @@ use crate::report::failure::{
 };
 use crate::report::redaction::sanitize_assertion;
 use crate::report::RenderOptions;
+use crate::runner::StepPhase;
 
 /// Render with default options (no filtering, no color override).
 pub fn render(result: &RunResult) -> String {
@@ -80,17 +81,10 @@ pub fn render_summary_line(result: &RunResult) -> String {
 
 fn render_file_failures(out: &mut String, file: &FileResult) {
     // Walk every step in source order so the output is deterministic.
-    for_each_step(file, &mut |test, is_teardown, step| {
+    for_each_step(file, &mut |test, phase, step| {
         if step.passed {
             return;
         }
-        let phase = if test.is_some() {
-            None
-        } else if is_teardown {
-            Some("teardown")
-        } else {
-            Some("setup")
-        };
         render_failure_block(out, file, test.map(|t| t.name.as_str()), phase, step);
     });
 
@@ -114,13 +108,17 @@ fn render_failure_block(
     out: &mut String,
     file: &FileResult,
     test_name: Option<&str>,
-    phase: Option<&str>,
+    phase: StepPhase,
     step: &StepResult,
 ) {
+    // `FILE::TEST::STEP`, as `--select` takes it; the file's setup and
+    // teardown, and a test's teardown, name their phase in `<>`.
     let label = match (test_name, phase) {
+        (Some(name), StepPhase::TestTeardown) => {
+            format!("{}::{}::<teardown>::{}", file.file, name, step.name)
+        }
         (Some(name), _) => format!("{}::{}::{}", file.file, name, step.name),
-        (None, Some(phase)) => format!("{}::<{}>::{}", file.file, phase, step.name),
-        (None, None) => format!("{}::{}", file.file, step.name),
+        (None, phase) => format!("{}::<{}>::{}", file.file, phase.as_str(), step.name),
     };
 
     // Cascade skips use a distinct tag so downstream tools can filter
@@ -276,6 +274,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -324,6 +323,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -395,6 +395,7 @@ mod tests {
                     ..Default::default()
                 }],
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         });

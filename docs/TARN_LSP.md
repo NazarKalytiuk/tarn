@@ -112,7 +112,7 @@ steps:
 | Token class                | Example                    | Hover body                                                                                                                |
 | -------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | **Environment reference**  | `{{ env.base_url }}`       | Effective value (via `tarn::env::resolve_env_with_sources`), the source layer (inline, default file, named, local, CLI), the source file path when applicable, the active environment name, and a `Redacted: yes/no` flag driven by the test file's `redaction.env:` block. |
-| **Capture reference**      | `{{ capture.token }}`      | The declaring step (name + index + section — setup / flat steps / named test / teardown), the capture source (JSONPath, header, cookie, status, URL, whole body, or regex), and a distinct "out of scope" branch when the identifier is declared elsewhere in the file but not visible from the cursor. |
+| **Capture reference**      | `{{ capture.token }}`      | The declaring step (name + index + section — setup / flat steps / named test / a test's teardown / the file's teardown), the capture source (JSONPath, header, cookie, status, URL, whole body, or regex), and a distinct "out of scope" branch when the identifier is declared elsewhere in the file but not visible from the cursor. |
 | **Built-in function**      | `{{ $uuid }}`              | The canonical call signature and a one-sentence docstring for each Tarn built-in — `$uuid`, `$uuid_v4`, `$uuid_v7`, `$timestamp`, `$now_iso`, `$random_hex(n)`, `$random_int(min, max)`, plus the faker generators added in NAZ-398 (`$email`, `$first_name`, `$last_name`, `$name`, `$username`, `$phone`, `$word`, `$words(n)`, `$sentence`, `$slug`, `$alpha(n)`, `$alnum(n)`, `$choice(a, b, …)`, `$bool`, `$ipv4`, `$ipv6`). Unknown names get a friendly "not a recognized Tarn built-in" hint listing every supported function. |
 | **Top-level schema key**   | `status`, `body`, `env`, … | The `description` field from `schemas/v1/testfile.json` (local `$ref` chains resolved), cached in a `OnceLock` so the schema is parsed exactly once per server process. |
 
@@ -167,7 +167,7 @@ tests:
 
 - **File root** (`SymbolKind::Namespace`) — the file-level `name:` value (or the URI basename if `name:` is absent).
 - **Named tests** (`SymbolKind::Module`) — every key under the top-level `tests:` mapping, in source order.
-- **Steps** (`SymbolKind::Function`) — every entry under `setup:`, `teardown:`, top-level `steps:`, and each test's `steps:` block. Steps without a `name:` (e.g. `include:` entries) get a synthetic `<step N>` placeholder so the outline still reflects source ordering.
+- **Steps** (`SymbolKind::Function`) — every entry under `setup:`, `teardown:`, top-level `steps:`, and each test's `steps:` block. A test's own `teardown:` steps are listed after its steps with the detail `teardown`. Steps without a `name:` (e.g. `include:` entries) get a synthetic `<step N>` placeholder so the outline still reflects source ordering.
 
 Each symbol's `range` covers the full YAML node (so clicking the symbol selects the whole step), and `selection_range` covers just the `name:` value (so go-to-symbol lands on the name). The ranges come from the same `yaml-rust2` second-pass scanner as NAZ-260 runtime locations, so the outline stays in lockstep with diagnostics on every line.
 

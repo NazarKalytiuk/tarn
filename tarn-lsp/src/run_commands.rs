@@ -148,8 +148,9 @@ pub struct ProgressPayload {
     /// Name of the step that just finished. `None` for the trailing
     /// `finished` notification.
     pub step: Option<String>,
-    /// Phase identifier: `"setup"`, `"test"`, `"teardown"`, or
-    /// `"finished"` (for the end-of-run sentinel).
+    /// Phase identifier: `"setup"`, `"test"`, `"test_teardown"` (a
+    /// test's own teardown), `"teardown"`, or `"finished"` (for the
+    /// end-of-run sentinel).
     pub stage: String,
     /// Whether the step's assertions passed. `None` for stage =
     /// `"finished"`.
@@ -285,6 +286,7 @@ impl ProgressReporter for ProgressSinkReporter<'_> {
             *cur = Some(test.name.clone());
         }
         self.emit_step_batch("test", &test.step_results);
+        self.emit_step_batch("test_teardown", &test.teardown_results);
         {
             let mut cur = self.current_test.lock().expect("progress reporter mutex");
             *cur = None;

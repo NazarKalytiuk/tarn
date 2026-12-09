@@ -89,6 +89,28 @@ describe("parseYamlFile", () => {
     expect(r.teardown[0].name).toBe("Clean up");
   });
 
+  it("collects a test's own teardown apart from its steps", () => {
+    const r = parseYamlFile(`name: Cleanup
+tests:
+  lifecycle:
+    steps:
+      - name: Create user
+        request: { method: POST, url: "http://x" }
+    teardown:
+      - name: Delete user
+        request: { method: DELETE, url: "http://x" }
+  plain:
+    steps:
+      - name: Read
+        request: { method: GET, url: "http://x" }
+`);
+    expect(r.tests[0].steps.map((s) => s.name)).toEqual(["Create user"]);
+    expect(r.tests[0].teardown?.map((s) => s.name)).toEqual(["Delete user"]);
+    expect(r.tests[0].teardown?.[0].nameRange.start.line).toBe(7);
+    expect(r.tests[1].teardown).toBeUndefined();
+    expect(r.teardown).toEqual([]);
+  });
+
   it("anchors step names to non-zero ranges", () => {
     const r = parseYamlFile(fullFile);
     const firstStep = r.tests[0].steps[0];

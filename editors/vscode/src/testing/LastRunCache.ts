@@ -1,4 +1,10 @@
-import type { Report, StepResult, TestResult, FileResult } from "../util/schemaGuards";
+import type {
+  Report,
+  StepPhase,
+  StepResult,
+  TestResult,
+  FileResult,
+} from "../util/schemaGuards";
 
 /**
  * Stable step key combining the file path, test name, and 0-based
@@ -20,7 +26,7 @@ export interface StepSnapshot {
   stepName: string;
   fileName: string;
   testDescription?: string;
-  phase: "setup" | "test" | "teardown";
+  phase: StepPhase;
   step: StepResult;
 }
 
@@ -67,6 +73,9 @@ export class LastRunCache {
     }
     for (const test of file.tests) {
       this.indexSteps(file, test, "test", test.steps);
+      if (test.teardown) {
+        this.indexSteps(file, test, "test_teardown", test.teardown);
+      }
     }
     if (file.teardown) {
       this.indexSteps(file, undefined, "teardown", file.teardown);
@@ -76,11 +85,14 @@ export class LastRunCache {
   private indexSteps(
     file: FileResult,
     test: TestResult | undefined,
-    phase: "setup" | "test" | "teardown",
+    phase: StepPhase,
     steps: readonly StepResult[],
   ): void {
     steps.forEach((step, index) => {
-      const testName = test?.name ?? phase;
+      // A test's own teardown is keyed apart from its steps, under the
+      // label Tarn records its fixtures with.
+      const testName =
+        phase === "test_teardown" && test ? `${test.name} <teardown>` : (test?.name ?? phase);
       const key: StepKey = {
         file: file.file,
         test: testName,

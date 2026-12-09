@@ -115,6 +115,20 @@ pub fn render_test_block(test: &TestResult, ctx: &ReportContext, opts: RenderOpt
         }
         render_step_into(&mut out, step, ctx.redaction, ctx.redacted_values);
     }
+    let teardown: Vec<&StepResult> = test
+        .teardown_results
+        .iter()
+        .filter(|s| !(opts.only_failed && s.passed))
+        .collect();
+    if !teardown.is_empty() {
+        out.push_str(&format!(
+            "   {}\n",
+            format!("{} teardown", test.name).dimmed()
+        ));
+        for step in teardown {
+            render_step_into(&mut out, step, ctx.redaction, ctx.redacted_values);
+        }
+    }
     out
 }
 
@@ -336,6 +350,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -457,6 +472,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -507,6 +523,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -579,6 +596,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -653,6 +671,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -717,6 +736,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -770,6 +790,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -857,6 +878,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -959,6 +981,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],

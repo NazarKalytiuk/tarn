@@ -23,11 +23,16 @@
 //! - `file_started` — `file`, `file_id`
 //! - `file_completed` — `file`, `file_id`, `passed`, `duration_ms`, `test_count`, `failed_test_count`
 //! - `test_started` — `file`, `file_id`, `test`, `test_id`
-//! - `test_completed` — identifiers + `passed`, `duration_ms`, `step_count`, `failed_step_count`
-//! - `step_started` — identifiers + `step`, `step_index`, `method`, `url`; fired when the step starts, so the URL is as written in the file (templates unresolved, no env values)
-//! - `step_completed` — identifiers + `passed`, `status` (null when never sent), `failure_category` (snake_case, matches `failures.json`) or null, `duration_ms`, `assertion_count`, `failed_assertion_count`
-//! - `capture_failure` — identifiers + `message`, `missing: [name]`
-//! - `polling_timeout` — identifiers + `elapsed_ms`, `attempts`, `last_status` (u16 or null)
+//! - `test_completed` — identifiers + `passed`, `duration_ms`, `step_count`, `failed_step_count` (both count the test's teardown steps)
+//! - `step_started` — step identifiers + `method`, `url`; fired when the step starts, so the URL is as written in the file (templates unresolved, no env values)
+//! - `step_completed` — step identifiers + `passed`, `status` (null when never sent), `failure_category` (snake_case, matches `failures.json`) or null, `duration_ms`, `assertion_count`, `failed_assertion_count`
+//! - `capture_failure` — step identifiers + `message`, `missing: [name]`
+//! - `polling_timeout` — step identifiers + `elapsed_ms`, `attempts`, `last_status` (u16 or null)
+//!
+//! Step identifiers are the test identifiers + `phase` (`setup`, `test`,
+//! `test_teardown` or `teardown`), `step` and `step_index` (within its
+//! phase). The file's setup and teardown steps carry the test `setup` /
+//! `teardown`; a test's own teardown steps carry the test's name.
 //! - `run_completed` — `passed`, `exit_code`, `duration_ms`, `summary: { files, tests, steps, failed_files, failed_tests, failed_steps }`
 //!
 //! Bodies are intentionally absent. The archive's `report.json` holds
@@ -42,6 +47,7 @@
 //! so an early crash still produces a correct line-bounded prefix.
 
 use crate::assert::types::{FailureCategory, FileResult, StepResult, TestResult};
+use crate::runner::StepPhase;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
@@ -220,7 +226,6 @@ impl EventStream {
     }
 
     pub fn emit_test_completed(&self, file_path: &str, test: &TestResult) {
-        let failed_step_count = test.step_results.iter().filter(|s| !s.passed).count();
         self.emit(
             EventKind::TestCompleted,
             json!({
@@ -230,43 +235,20 @@ impl EventStream {
                 "test_id": test_id(file_path, &test.name),
                 "passed": test.passed,
                 "duration_ms": test.duration_ms,
-                "step_count": test.step_results.len(),
-                "failed_step_count": failed_step_count,
+                "step_count": test.total_steps(),
+                "failed_step_count": test.failed_steps(),
             }),
         );
     }
 
-    pub fn emit_step_started(
-        &self,
-        file_path: &str,
-        test_name: &str,
-        step_index: usize,
-        step_name: &str,
-        method: &str,
-        url: &str,
-    ) {
-        self.emit(
-            EventKind::StepStarted,
-            json!({
-                "file": file_path,
-                "file_id": file_id(file_path),
-                "test": test_name,
-                "test_id": test_id(file_path, test_name),
-                "step": step_name,
-                "step_index": step_index,
-                "method": method,
-                "url": url,
-            }),
-        );
+    pub fn emit_step_started(&self, coords: StepCoords<'_>, method: &str, url: &str) {
+        let mut payload = coords.identifiers();
+        payload["method"] = json!(method);
+        payload["url"] = json!(url);
+        self.emit(EventKind::StepStarted, payload);
     }
 
-    pub fn emit_step_completed(
-        &self,
-        file_path: &str,
-        test_name: &str,
-        step_index: usize,
-        step: &StepResult,
-    ) {
+    pub fn emit_step_completed(&self, coords: StepCoords<'_>, step: &StepResult) {
         let failure_category: Value = match step.error_category {
             Some(c) => Value::String(failure_category_name(c).to_string()),
             None => Value::Null,
@@ -276,67 +258,32 @@ impl EventStream {
             None => Value::Null,
         };
         let failed_assertion_count = step.assertion_results.iter().filter(|a| !a.passed).count();
-        self.emit(
-            EventKind::StepCompleted,
-            json!({
-                "file": file_path,
-                "file_id": file_id(file_path),
-                "test": test_name,
-                "test_id": test_id(file_path, test_name),
-                "step": step.name,
-                "step_index": step_index,
-                "passed": step.passed,
-                "status": status,
-                "failure_category": failure_category,
-                "duration_ms": step.duration_ms,
-                "assertion_count": step.assertion_results.len(),
-                "failed_assertion_count": failed_assertion_count,
-            }),
-        );
+        let mut payload = coords.identifiers();
+        payload["passed"] = json!(step.passed);
+        payload["status"] = status;
+        payload["failure_category"] = failure_category;
+        payload["duration_ms"] = json!(step.duration_ms);
+        payload["assertion_count"] = json!(step.assertion_results.len());
+        payload["failed_assertion_count"] = json!(failed_assertion_count);
+        self.emit(EventKind::StepCompleted, payload);
     }
 
     /// Emit a `capture_failure` event. `missing` is the list of capture
     /// *names* (or JSONPath expressions) that did not resolve — the same
     /// names downstream steps will cascade-skip on.
-    pub fn emit_capture_failure(
-        &self,
-        file_path: &str,
-        test_name: &str,
-        step_index: usize,
-        step_name: &str,
-        message: &str,
-        missing: &[String],
-    ) {
-        self.emit(
-            EventKind::CaptureFailure,
-            json!({
-                "file": file_path,
-                "file_id": file_id(file_path),
-                "test": test_name,
-                "test_id": test_id(file_path, test_name),
-                "step": step_name,
-                "step_index": step_index,
-                "message": message,
-                "missing": missing,
-            }),
-        );
+    pub fn emit_capture_failure(&self, coords: StepCoords<'_>, message: &str, missing: &[String]) {
+        let mut payload = coords.identifiers();
+        payload["message"] = json!(message);
+        payload["missing"] = json!(missing);
+        self.emit(EventKind::CaptureFailure, payload);
     }
 
     pub fn emit_polling_timeout(&self, coords: StepCoords<'_>, timeout: PollingTimeoutInfo) {
-        self.emit(
-            EventKind::PollingTimeout,
-            json!({
-                "file": coords.file,
-                "file_id": file_id(coords.file),
-                "test": coords.test,
-                "test_id": test_id(coords.file, coords.test),
-                "step": coords.step,
-                "step_index": coords.step_index,
-                "elapsed_ms": timeout.elapsed_ms,
-                "attempts": timeout.attempts,
-                "last_status": timeout.last_status,
-            }),
-        );
+        let mut payload = coords.identifiers();
+        payload["elapsed_ms"] = json!(timeout.elapsed_ms);
+        payload["attempts"] = json!(timeout.attempts);
+        payload["last_status"] = json!(timeout.last_status);
+        self.emit(EventKind::PollingTimeout, payload);
     }
 
     pub fn emit_run_completed(&self, outcome: RunOutcome) {
@@ -366,8 +313,25 @@ impl EventStream {
 pub struct StepCoords<'a> {
     pub file: &'a str,
     pub test: &'a str,
+    pub phase: StepPhase,
     pub step: &'a str,
+    /// Index within the step's phase.
     pub step_index: usize,
+}
+
+impl StepCoords<'_> {
+    /// The fields every step-level event starts with.
+    fn identifiers(&self) -> Value {
+        json!({
+            "file": self.file,
+            "file_id": file_id(self.file),
+            "test": self.test,
+            "test_id": test_id(self.file, self.test),
+            "phase": self.phase.as_str(),
+            "step": self.step,
+            "step_index": self.step_index,
+        })
+    }
 }
 
 /// Polling timeout metadata. Carried alongside [`StepCoords`] so
@@ -566,7 +530,7 @@ mod tests {
     fn step_completed_maps_failure_category_to_snake_case_string() {
         let tmp = TempDir::new().unwrap();
         let (stream, path) = fixture_stream(&tmp, "r1");
-        stream.emit_step_completed("a.tarn.yaml", "t1", 0, &failing_step("s1"));
+        stream.emit_step_completed(coords(), &failing_step("s1"));
         let lines = read_lines(&path);
         assert_eq!(lines[0]["event"], "step_completed");
         assert_eq!(lines[0]["failure_category"], "assertion_failed");
@@ -580,7 +544,7 @@ mod tests {
     fn step_completed_on_pass_nulls_failure_category() {
         let tmp = TempDir::new().unwrap();
         let (stream, path) = fixture_stream(&tmp, "r1");
-        stream.emit_step_completed("a.tarn.yaml", "t1", 0, &passing_step("s1"));
+        stream.emit_step_completed(coords(), &passing_step("s1"));
         let lines = read_lines(&path);
         assert!(lines[0]["failure_category"].is_null());
         assert_eq!(lines[0]["status"], 200);
@@ -593,10 +557,11 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let (stream, path) = fixture_stream(&tmp, "r1");
         stream.emit_capture_failure(
-            "a.tarn.yaml",
-            "t1",
-            2,
-            "fetch user",
+            StepCoords {
+                step: "fetch user",
+                step_index: 2,
+                ..coords()
+            },
             "jsonpath $.user.id missed",
             &["user_id".into(), "user_email".into()],
         );
@@ -612,9 +577,30 @@ mod tests {
         StepCoords {
             file: "a.tarn.yaml",
             test: "t1",
+            phase: StepPhase::Test,
             step: "s1",
             step_index: 0,
         }
+    }
+
+    #[test]
+    fn step_events_name_their_phase() {
+        let tmp = TempDir::new().unwrap();
+        let (stream, path) = fixture_stream(&tmp, "r1");
+        let teardown = StepCoords {
+            phase: StepPhase::TestTeardown,
+            ..coords()
+        };
+        stream.emit_step_started(teardown, "DELETE", "{{ env.base_url }}/users/1");
+        stream.emit_step_completed(teardown, &passing_step("s1"));
+        let lines = read_lines(&path);
+        for line in &lines {
+            assert_eq!(line["phase"], "test_teardown", "{line}");
+            assert_eq!(line["test"], "t1", "{line}");
+            assert_eq!(line["step_index"], 0, "{line}");
+        }
+        assert_eq!(lines[0]["method"], "DELETE");
+        assert_eq!(lines[1]["passed"], true);
     }
 
     #[test]
@@ -725,6 +711,7 @@ mod tests {
             duration_ms: 100,
             step_results: vec![passing_step("s1")],
             captures: HashMap::new(),
+            teardown_results: vec![],
         };
         stream.emit_test_completed("a.tarn.yaml", &test);
         let lines = read_lines(&path);

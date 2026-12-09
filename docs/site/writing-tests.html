@@ -82,7 +82,7 @@
   - <span class="key">include</span>: <span class="str">./shared/auth.tarn.yaml</span>
 
 <span class="key">tests</span>:
-  - <span class="key">name</span>: <span class="str">Create user</span>
+  <span class="key">create_user</span>:
     <span class="key">steps</span>:
       - <span class="key">name</span>: <span class="str">POST /users</span>
         <span class="key">request</span>:
@@ -98,12 +98,18 @@
           <span class="key">status</span>: <span class="value">201</span>
           <span class="key">body</span>:
             <span class="str">"$.name"</span>: <span class="str">"Jane Doe"</span>
+    <span class="key">teardown</span>:
+      - <span class="key">name</span>: <span class="str">Delete user</span>
+        <span class="key">if</span>: <span class="str">"{{ capture.user_id }}"</span>
+        <span class="key">request</span>:
+          <span class="key">method</span>: <span class="str">DELETE</span>
+          <span class="key">url</span>: <span class="str">"{{ env.base_url }}/users/{{ capture.user_id }}"</span>
 
 <span class="key">teardown</span>:
-  - <span class="key">name</span>: <span class="str">Cleanup</span>
+  - <span class="key">name</span>: <span class="str">Reset fixtures</span>
     <span class="key">request</span>:
-      <span class="key">method</span>: <span class="str">DELETE</span>
-      <span class="key">url</span>: <span class="str">"{{ env.base_url }}/users/{{ capture.user_id }}"</span></pre>
+      <span class="key">method</span>: <span class="str">POST</span>
+      <span class="key">url</span>: <span class="str">"{{ env.base_url }}/test/cleanup"</span></pre>
             </div>
 
             <p><strong>Key structural elements:</strong></p>
@@ -114,8 +120,8 @@
               <li><code class="ic">env</code> &mdash; Inline environment variables</li>
               <li><code class="ic">cookies</code> &mdash; Cookie handling policy: "auto" (default), "off", or "per-test"</li>
               <li><code class="ic">setup</code> &mdash; Steps run before all tests</li>
-              <li><code class="ic">teardown</code> &mdash; Steps run after all tests</li>
-              <li><code class="ic">tests</code> &mdash; Named test groups with their own steps</li>
+              <li><code class="ic">teardown</code> &mdash; Steps run after all tests, even when they fail; they see the setup's captures</li>
+              <li><code class="ic">tests</code> &mdash; Named test groups with their own steps, and an optional <code class="ic">teardown</code> that runs after them however they end and sees their captures (the place to delete what the test created)</li>
               <li><code class="ic">steps</code> &mdash; Flat (unnamed) steps (use this OR <code class="ic">tests</code>)</li>
             </ul>
 
@@ -763,7 +769,7 @@
             <p><strong>Include placement:</strong></p>
             <ul>
               <li>In <code class="ic">setup</code> &mdash; for shared auth, data seeding</li>
-              <li>In <code class="ic">teardown</code> &mdash; for shared cleanup</li>
+              <li>In <code class="ic">teardown</code> (the file's or a test's) &mdash; for shared cleanup</li>
               <li>In <code class="ic">steps</code> / <code class="ic">tests</code> &mdash; for reusable request patterns</li>
             </ul>
 

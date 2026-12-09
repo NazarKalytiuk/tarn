@@ -281,7 +281,7 @@ fn collect_endpoint_matches(
 
     // Named tests.
     for (test_name, group) in &tf.tests {
-        for step in &group.steps {
+        for step in group.steps.iter().chain(&group.teardown) {
             let Some(request) = step.request.as_ref() else {
                 continue;
             };
@@ -522,6 +522,7 @@ fn collect_substring_matches(
             let step_urls = group
                 .steps
                 .iter()
+                .chain(&group.teardown)
                 .map(|s| {
                     let url = s.request.as_ref().map(|r| r.url.as_str()).unwrap_or("");
                     format!("{} {}", s.name, url)
@@ -691,6 +692,41 @@ tests:
         assert_eq!(m.confidence, Confidence::High);
         assert_eq!(m.test.as_deref(), Some("get_user"));
         assert!(m.reasons[0].contains("GET /users/:id matches"));
+    }
+
+    #[test]
+    fn an_endpoint_a_test_only_cleans_up_through_still_impacts_it() {
+        let yaml = r#"
+name: Users
+tests:
+  lifecycle:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+    teardown:
+      - name: delete
+        request:
+          method: DELETE
+          url: "{{ env.base_url }}/users/42"
+"#;
+        let (tf, src) = load(yaml, "tests/users.tarn.yaml");
+        let tests = vec![LoadedTest {
+            path: "tests/users.tarn.yaml".into(),
+            parsed: &tf,
+            source: &src,
+        }];
+        let report = analyze(
+            &ChangeSet {
+                endpoints: endpoints(&[("DELETE", "/users/:id")]),
+                ..ChangeSet::default()
+            },
+            &tests,
+        );
+        assert_eq!(report.matches.len(), 1, "{:?}", report.matches);
+        assert_eq!(report.matches[0].confidence, Confidence::High);
+        assert_eq!(report.matches[0].test.as_deref(), Some("lifecycle"));
     }
 
     #[test]

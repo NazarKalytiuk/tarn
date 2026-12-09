@@ -62,6 +62,10 @@ fn render_file(xml: &mut String, file: &FileResult) {
         for step in &test.step_results {
             render_test_case(xml, &test.name, step, file);
         }
+        let teardown = format!("{} teardown", test.name);
+        for step in &test.teardown_results {
+            render_test_case(xml, &teardown, step, file);
+        }
     }
 
     // Teardown steps
@@ -172,6 +176,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],
@@ -328,6 +333,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],

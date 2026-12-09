@@ -57,3 +57,20 @@ describe("handleNdjsonEvent step_started", () => {
     expect(handle(stepStarted({ step_index: 7 }))).toEqual([]);
   });
 });
+
+describe("handleNdjsonEvent step_finished", () => {
+  it("writes a test teardown step as an output line naming its test", () => {
+    const calls = handle({
+      event: "step_finished",
+      file: "tests/users.tarn.yaml",
+      phase: "test_teardown",
+      test: "login",
+      step: "DELETE /session",
+      step_index: 1,
+      status: "PASSED",
+      duration_ms: 4,
+    });
+    // Index 1 of the test's teardown is not the test's step 1.
+    expect(calls).toEqual(["output [tarn]   ✓ login teardown: DELETE /session (4ms)"]);
+  });
+});

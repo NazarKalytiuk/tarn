@@ -119,6 +119,36 @@ describe("LastRunCache", () => {
     expect(second!.step.assertions?.failures?.[0].expected).toBe("200");
   });
 
+  it("keys a test's own teardown steps apart from its steps", () => {
+    const cache = new LastRunCache();
+    cache.loadFromReport({
+      ...SAMPLE_REPORT,
+      files: [
+        {
+          ...SAMPLE_REPORT.files[0],
+          tests: [
+            {
+              ...SAMPLE_REPORT.files[0].tests[0],
+              teardown: [{ name: "DELETE /users/1", status: "PASSED", duration_ms: 5 }],
+            },
+          ],
+        },
+      ],
+    });
+    const teardown = cache.get({
+      file: "tests/users.tarn.yaml",
+      test: "create_user <teardown>",
+      stepIndex: 0,
+    });
+    expect(teardown?.phase).toBe("test_teardown");
+    expect(teardown?.stepName).toBe("DELETE /users/1");
+    expect(teardown?.testDescription).toBe("Create then verify");
+    // Step 0 of the test itself is untouched.
+    expect(
+      cache.get({ file: "tests/users.tarn.yaml", test: "create_user", stepIndex: 0 })?.stepName,
+    ).toBe("POST /users");
+  });
+
   it("loadFromReport replaces previous entries", () => {
     const cache = new LastRunCache();
     cache.loadFromReport(SAMPLE_REPORT);

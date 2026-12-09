@@ -74,6 +74,28 @@ tests:
     ]);
   });
 
+  it("collects a test's own teardown captures under that test", () => {
+    const index = buildCaptureIndex(`name: T
+tests:
+  lifecycle:
+    steps:
+      - name: Create
+        request: { method: POST, url: "http://x" }
+        capture:
+          user_id: "$.id"
+    teardown:
+      - name: Delete
+        request: { method: DELETE, url: "http://x/{{ capture.user_id }}" }
+        capture:
+          deleted: "$.ok"
+`);
+    const deleted = index!.findByName("deleted");
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0].phase).toBe("test");
+    expect(deleted[0].testName).toBe("lifecycle");
+    expect(deleted[0].stepName).toBe("Delete");
+  });
+
   it("records correct phase and test name for each declaration", () => {
     const index = buildCaptureIndex(SOURCE);
     expect(index).toBeDefined();

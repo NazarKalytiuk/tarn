@@ -167,6 +167,17 @@ pub fn generate_fix_plan_from_report(report: &Value, max_items: usize) -> Vec<Re
                     items.push(item);
                 }
             }
+            let teardown_scope = format!("{test_name} teardown");
+            for step in test
+                .get("teardown")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(item) = report_item(&file_name, &teardown_scope, step) {
+                    items.push(item);
+                }
+            }
         }
 
         for step in file
@@ -723,6 +734,30 @@ mod tests {
         assert_eq!(item.priority, "normal");
         assert_eq!(item.priority_rank, 5);
         assert_eq!(item.summary, "Expected HTTP 201, got 400");
+    }
+
+    #[test]
+    fn report_fix_plan_lists_a_failed_test_teardown_step_under_its_test() {
+        let report = serde_json::json!({
+            "files": [{
+                "file": "tests/users.tarn.yaml",
+                "tests": [{
+                    "name": "lifecycle",
+                    "steps": [{ "name": "Create user", "status": "PASSED" }],
+                    "teardown": [{
+                        "name": "Delete user",
+                        "status": "FAILED",
+                        "failure_category": "assertion_failed",
+                        "assertions": {"failures": [{"message": "Expected HTTP 204, got 500"}]}
+                    }]
+                }]
+            }]
+        });
+        let items = generate_fix_plan_from_report(&report, 10);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].scope, "lifecycle teardown");
+        assert_eq!(items[0].step, "Delete user");
+        assert_eq!(items[0].summary, "Expected HTTP 204, got 500");
     }
 
     #[test]

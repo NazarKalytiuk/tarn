@@ -59,10 +59,17 @@ function applyTest(parsed: ParsedFile, test: TestResult, ctx: MapContext): void 
   if (test.status === "PASSED") {
     ctx.run.passed(testItem, test.duration_ms);
   } else {
-    const message = new vscode.TestMessage(
-      vscode.l10n.t('Test "{0}" failed', test.name),
-    );
-    ctx.run.failed(testItem, message, test.duration_ms);
+    const messages = [
+      new vscode.TestMessage(vscode.l10n.t('Test "{0}" failed', test.name)),
+    ];
+    // The test's own teardown steps have no TestItems: their failures
+    // are reported on the test, anchored at each step.
+    for (const step of test.teardown ?? []) {
+      if (step.status === "FAILED") {
+        messages.push(...buildFailureMessages(step, testItem, parsed));
+      }
+    }
+    ctx.run.failed(testItem, messages, test.duration_ms);
   }
 }
 

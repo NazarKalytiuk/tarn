@@ -111,6 +111,7 @@ fn parse_test(value: &Value) -> Result<TestResult, ParseError> {
         .unwrap_or_default();
 
     let step_results = parse_step_array(obj.get("steps"))?;
+    let teardown_results = parse_step_array(obj.get("teardown"))?;
 
     Ok(TestResult {
         name,
@@ -119,6 +120,7 @@ fn parse_test(value: &Value) -> Result<TestResult, ParseError> {
         duration_ms,
         step_results,
         captures,
+        teardown_results,
     })
 }
 
@@ -337,6 +339,7 @@ mod tests {
                 ..Default::default()
             }],
             captures: HashMap::new(),
+            teardown_results: vec![],
         };
         tr.captures.insert("token".into(), serde_json::json!("abc"));
 

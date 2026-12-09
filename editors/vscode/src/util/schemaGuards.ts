@@ -95,12 +95,20 @@ export const stepResultSchema = z.object({
   response: responseSchema.optional(),
 });
 
+/**
+ * Where a step runs: the file's setup, a test's steps, a test's own
+ * `teardown:`, or the file's teardown.
+ */
+export type StepPhase = "setup" | "test" | "test_teardown" | "teardown";
+
 export const testResultSchema = z.object({
   name: z.string(),
   description: z.string().nullable().optional(),
   status: statusEnum,
   duration_ms: z.number(),
   steps: z.array(stepResultSchema),
+  /** The test's own `teardown:` steps; absent when it has none. */
+  teardown: z.array(stepResultSchema).optional(),
   captures: z.record(z.unknown()).optional(),
 });
 
@@ -234,7 +242,8 @@ export function parseBenchResult(raw: string): BenchResult {
 // well-parsed YAML is:
 //   { file, name, tags, setup[], steps[], tests[], teardown[] }
 // where every step and test carries `{ name }` (tests additionally
-// expose `description` and their own `steps[]` / `tags[]`).
+// expose `description` and their own `steps[]` / `tags[]`, and
+// `teardown[]` when they have one).
 //
 // When Tarn cannot parse a scoped path it emits a degraded file
 // entry of the shape `{ file, error }` with no `name` / `setup` /
@@ -254,6 +263,8 @@ const scopedListTestSchema = z.object({
   description: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
   steps: z.array(scopedListStepSchema),
+  /** The test's own `teardown:` steps; absent when it has none. */
+  teardown: z.array(scopedListStepSchema).optional(),
 });
 
 export const scopedListFileSchema = z.object({

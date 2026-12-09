@@ -34,7 +34,9 @@
 use lsp_types::{CodeAction, CodeActionKind, Position, Range, TextEdit, Url, WorkspaceEdit};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use tarn::outline::{find_scalar_at_position, outline_from_str, PathSegment, StepOutline};
+use tarn::outline::{
+    find_scalar_at_position, outline_from_str, PathSegment, StepOutline, TestStepPath,
+};
 
 use crate::code_actions::jsonpath_name::infer_type;
 use crate::code_actions::CodeActionContext;
@@ -168,7 +170,12 @@ enum StepLocator {
     Setup(usize),
     Teardown(usize),
     FlatSteps(usize),
-    Test { name: String, index: usize },
+    /// A step of a named test: in its `steps:`, or its `teardown:`.
+    Test {
+        name: String,
+        teardown: bool,
+        index: usize,
+    },
 }
 
 fn locate_step_from_path(path: &[PathSegment]) -> Option<StepLocator> {
@@ -186,21 +193,11 @@ fn locate_step_from_path(path: &[PathSegment]) -> Option<StepLocator> {
             _ => None,
         },
         PathSegment::Key(k) if k == "tests" => {
-            let PathSegment::Key(name) = path.get(1)? else {
-                return None;
-            };
-            let PathSegment::Key(steps_key) = path.get(2)? else {
-                return None;
-            };
-            if steps_key != "steps" {
-                return None;
-            }
-            let PathSegment::Index(i) = path.get(3)? else {
-                return None;
-            };
+            let at = TestStepPath::from_path(path)?;
             Some(StepLocator::Test {
-                name: name.clone(),
-                index: *i,
+                name: at.test.to_owned(),
+                teardown: at.teardown,
+                index: at.index,
             })
         }
         _ => None,
@@ -232,11 +229,22 @@ fn resolve_step_and_test(
             .get(*i)
             .cloned()
             .map(|s| (s, "<flat>".to_owned())),
-        StepLocator::Test { name, index } => outline
-            .tests
-            .iter()
-            .find(|t| &t.name == name)
-            .and_then(|t| t.steps.get(*index).cloned().map(|s| (s, name.clone()))),
+        StepLocator::Test {
+            name,
+            teardown,
+            index,
+        } => {
+            let at = TestStepPath {
+                test: name,
+                teardown: *teardown,
+                index: *index,
+            };
+            outline
+                .tests
+                .iter()
+                .find(|t| &t.name == name)
+                .and_then(|t| t.step(&at).cloned().map(|s| (s, at.fixture_label())))
+        }
     }
 }
 

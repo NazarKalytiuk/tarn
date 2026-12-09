@@ -472,6 +472,7 @@ fn pick_capture_scope(
     consider(CaptureScopeOwned::FlatSteps, &test_file.steps);
     for (test_name, group) in &test_file.tests {
         consider(CaptureScopeOwned::Test(test_name.clone()), &group.steps);
+        consider(CaptureScopeOwned::Test(test_name.clone()), &group.teardown);
     }
     consider(CaptureScopeOwned::Teardown, &test_file.teardown);
 

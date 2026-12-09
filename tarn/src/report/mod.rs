@@ -58,13 +58,9 @@ fn all_steps(run_result: &RunResult) -> impl Iterator<Item = &StepResult> {
     run_result.file_results.iter().flat_map(|file| {
         file.setup_results
             .iter()
-            .chain(file.test_results.iter().flat_map(steps_from_test))
+            .chain(file.test_results.iter().flat_map(TestResult::all_steps))
             .chain(file.teardown_results.iter())
     })
-}
-
-fn steps_from_test(test: &TestResult) -> impl Iterator<Item = &StepResult> {
-    test.step_results.iter()
 }
 
 /// Options that tweak how test results are rendered.

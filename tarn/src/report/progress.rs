@@ -149,8 +149,9 @@ fn live_step_line(step: &StepStart<'_>) -> String {
         .map(|(index, total)| format!("[{index}/{total}] "))
         .unwrap_or_default();
     let group = match step.phase {
-        StepPhase::Test => step.test,
-        phase => phase.as_str(),
+        StepPhase::Test => step.test.to_string(),
+        StepPhase::TestTeardown => format!("{} teardown", step.test),
+        phase => phase.as_str().to_string(),
     };
     let text = format!("{position}{group} › {}", step.step);
     let text = if text.chars().count() > LIVE_LINE_MAX_CHARS {
@@ -259,7 +260,7 @@ impl ProgressReporter for HumanProgress {
 /// Event schema:
 ///
 /// - `{"event":"file_started","file":"...","file_name":"..."}`
-/// - `{"event":"step_finished","file":"...","phase":"setup|test|teardown","test":"<test_name>","step":"...","step_index":N,"status":"PASSED|FAILED","duration_ms":N,...}`
+/// - `{"event":"step_finished","file":"...","phase":"setup|test|test_teardown|teardown","test":"<test_name>","step":"...","step_index":N,"status":"PASSED|FAILED","duration_ms":N,...}`
 /// - `{"event":"test_finished","file":"...","test":"...","status":"...","duration_ms":N,"steps":{"total":N,"passed":N,"failed":N}}`
 /// - `{"event":"file_finished","file":"...","status":"...","duration_ms":N,"summary":{"total":N,"passed":N,"failed":N}}`
 /// - `{"event":"done","duration_ms":N,"summary":{"files":N,"tests":N,"steps":{"total":N,"passed":N,"failed":N},"status":"..."}}`
@@ -365,12 +366,6 @@ impl NdjsonProgress {
 
         self.emit(obj);
     }
-
-    fn step_pass_fail_counts(steps: &[StepResult]) -> (usize, usize) {
-        let passed = steps.iter().filter(|s| s.passed).count();
-        let failed = steps.len() - passed;
-        (passed, failed)
-    }
 }
 
 impl NdjsonProgress {
@@ -391,7 +386,8 @@ impl NdjsonProgress {
     }
 
     fn emit_test_finished(&self, file_path: &str, test: &TestResult) {
-        let (passed, failed) = Self::step_pass_fail_counts(&test.step_results);
+        let passed = test.passed_steps();
+        let failed = test.failed_steps();
         self.emit(json!({
             "event": "test_finished",
             "file": file_path,
@@ -399,7 +395,7 @@ impl NdjsonProgress {
             "status": if test.passed { "PASSED" } else { "FAILED" },
             "duration_ms": test.duration_ms,
             "steps": {
-                "total": test.step_results.len(),
+                "total": test.total_steps(),
                 "passed": passed,
                 "failed": failed,
             },
@@ -422,10 +418,11 @@ impl NdjsonProgress {
     }
 }
 
-/// NDJSON names setup and teardown steps' test `""`.
+/// NDJSON names the file's setup and teardown steps' test `""`; a
+/// test's own teardown steps carry the test's name.
 fn ndjson_test_name<'a>(step: &StepStart<'a>) -> &'a str {
     match step.phase {
-        StepPhase::Test => step.test,
+        StepPhase::Test | StepPhase::TestTeardown => step.test,
         StepPhase::Setup | StepPhase::Teardown => "",
     }
 }
@@ -502,6 +499,9 @@ impl ProgressReporter for NdjsonProgress {
                 for test in &file.test_results {
                     for (idx, step) in test.step_results.iter().enumerate() {
                         self.step_event(&file.file, "test", &test.name, idx, step);
+                    }
+                    for (idx, step) in test.teardown_results.iter().enumerate() {
+                        self.step_event(&file.file, "test_teardown", &test.name, idx, step);
                     }
                     self.emit_test_finished(&file.file, test);
                 }
@@ -590,6 +590,7 @@ mod tests {
                 ..Default::default()
             }],
             captures: HashMap::new(),
+            teardown_results: vec![],
         }
     }
 

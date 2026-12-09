@@ -638,6 +638,7 @@ mod tests {
                 duration_ms: 1,
                 step_results: steps,
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         }

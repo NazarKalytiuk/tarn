@@ -152,16 +152,20 @@ pub fn outline_to_document_symbols(outline: &Outline, uri: &Url) -> Vec<Document
     vec![root]
 }
 
-/// Build the symbol for a named test group, including its nested steps.
+/// Build the symbol for a named test group, including its nested steps
+/// and then its own teardown steps.
 ///
 /// Every test becomes `SymbolKind::MODULE` — the closest match in the
 /// standard LSP kind set to "a grouping of related steps". The VS Code
 /// provider uses `Class`, but the ticket pins us to `Module` so the LSP
 /// surface is consistent regardless of which client renders it.
 fn test_to_symbol(test: &TestOutline) -> DocumentSymbol {
-    let mut children = Vec::with_capacity(test.steps.len());
+    let mut children = Vec::with_capacity(test.steps.len() + test.teardown.len());
     for step in &test.steps {
         children.push(step_to_symbol(step, "step"));
+    }
+    for step in &test.teardown {
+        children.push(step_to_symbol(step, "teardown"));
     }
 
     DocumentSymbol {
@@ -330,6 +334,7 @@ mod tests {
                 range: span(3, 10),
                 selection_range: OutlineSpan::point(3, 3),
                 steps: vec![sample_step("alpha", 5, 6), sample_step("beta", 7, 8)],
+                teardown: vec![sample_step("cleanup", 9, 10)],
             }],
             ..Outline::default()
         };
@@ -344,11 +349,15 @@ mod tests {
         assert_eq!(test_symbol.name, "main");
         assert_eq!(test_symbol.kind, SymbolKind::MODULE);
         let step_children = test_symbol.children.as_ref().unwrap();
-        assert_eq!(step_children.len(), 2);
+        assert_eq!(step_children.len(), 3);
         assert_eq!(step_children[0].name, "alpha");
         assert_eq!(step_children[0].kind, SymbolKind::FUNCTION);
         assert_eq!(step_children[1].name, "beta");
         assert_eq!(step_children[1].kind, SymbolKind::FUNCTION);
+        // The test's own teardown follows its steps, labelled as such.
+        assert_eq!(step_children[2].name, "cleanup");
+        assert_eq!(step_children[2].detail.as_deref(), Some("teardown"));
+        assert_eq!(step_children[1].detail.as_deref(), Some("step"));
     }
 
     #[test]

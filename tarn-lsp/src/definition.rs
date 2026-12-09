@@ -233,6 +233,7 @@ fn pick_capture_scope(
     consider(CaptureScopeOwned::FlatSteps, &test_file.steps);
     for (test_name, group) in &test_file.tests {
         consider(CaptureScopeOwned::Test(test_name.clone()), &group.steps);
+        consider(CaptureScopeOwned::Test(test_name.clone()), &group.teardown);
     }
     consider(CaptureScopeOwned::Teardown, &test_file.teardown);
 
@@ -273,9 +274,9 @@ impl CaptureScopeOwned {
 ///
 /// Setup captures are always visible (the same way hover's
 /// `collect_visible_captures` treats them) so when the cursor is inside
-/// a named test we search both that test and setup. The same is true
-/// for teardown, which can reference any prior capture — that case
-/// falls back to `CaptureScope::Any`.
+/// a named test (its steps or its own teardown) we search both that
+/// test and setup. The file's teardown sees only the setup's captures
+/// and its own, as the runner gives it.
 fn collect_capture_locations(
     source: &str,
     display_path: &str,
@@ -311,21 +312,28 @@ fn collect_capture_locations(
         }
         CaptureScopeOwned::Test(test_name) => {
             if let Some(group) = test_file.tests.get(test_name.as_str()) {
-                for step in &group.steps {
+                for step in group.steps.iter().chain(&group.teardown) {
                     for name in step.capture.keys() {
                         push_unique(name, &mut wanted);
                     }
                 }
             }
         }
-        CaptureScopeOwned::Teardown | CaptureScopeOwned::Any => {
+        CaptureScopeOwned::Teardown => {
+            for step in &test_file.teardown {
+                for name in step.capture.keys() {
+                    push_unique(name, &mut wanted);
+                }
+            }
+        }
+        CaptureScopeOwned::Any => {
             for step in &test_file.steps {
                 for name in step.capture.keys() {
                     push_unique(name, &mut wanted);
                 }
             }
             for group in test_file.tests.values() {
-                for step in &group.steps {
+                for step in group.steps.iter().chain(&group.teardown) {
                     for name in step.capture.keys() {
                         push_unique(name, &mut wanted);
                     }
@@ -727,6 +735,62 @@ tests:
         let entries = ctx.captures.get("token").expect("token location");
         assert!(!entries.is_empty());
         assert_eq!(entries[0].line, 10);
+    }
+
+    /// A file whose test creates a user and cleans it up in its own
+    /// teardown, and whose file teardown references the same capture.
+    const TEARDOWN_YAML: &str = "\
+name: Teardown scopes
+tests:
+  main:
+    steps:
+      - name: create
+        request:
+          method: POST
+          url: http://x/users
+        capture:
+          user_id: $.id
+    teardown:
+      - name: delete
+        request:
+          method: DELETE
+          url: \"http://x/users/{{ capture.user_id }}\"
+teardown:
+  - name: sweep
+    request:
+      method: DELETE
+      url: \"http://x/users/{{ capture.user_id }}\"
+";
+
+    fn line_of(text: &str, needle: &str, nth: usize) -> u32 {
+        text.lines()
+            .enumerate()
+            .filter(|(_, line)| line.contains(needle))
+            .nth(nth)
+            .map(|(index, _)| index as u32)
+            .expect("needle in text")
+    }
+
+    #[test]
+    fn a_test_teardown_step_sees_its_test_captures() {
+        let uri = Url::parse("file:///tmp/def-teardown.tarn.yaml").unwrap();
+        let line = line_of(TEARDOWN_YAML, "capture.user_id", 0);
+        let ctx = build_definition_context(TEARDOWN_YAML, &uri, Position::new(line, 40));
+        let entries = ctx.captures.get("user_id").expect("user_id is visible");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].line, 10, "points at the `user_id:` key");
+    }
+
+    #[test]
+    fn the_file_teardown_does_not_see_a_test_capture() {
+        let uri = Url::parse("file:///tmp/def-teardown.tarn.yaml").unwrap();
+        let line = line_of(TEARDOWN_YAML, "capture.user_id", 1);
+        let ctx = build_definition_context(TEARDOWN_YAML, &uri, Position::new(line, 40));
+        assert!(
+            !ctx.captures.contains_key("user_id"),
+            "tests work on copies of the setup captures: {:?}",
+            ctx.captures
+        );
     }
 
     #[test]

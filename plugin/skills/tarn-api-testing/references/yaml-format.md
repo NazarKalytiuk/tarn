@@ -15,7 +15,7 @@ Complete reference for the `.tarn.yaml` test file structure.
 | `redaction` | object | No | Header/value redaction policy for reports |
 | `defaults` | object | No | Default settings for all requests |
 | `setup` | step[] | No | Steps run once before all tests |
-| `teardown` | step[] | No | Steps run after all tests (even on failure) |
+| `teardown` | step[] | No | Steps run after all tests (even on failure); they see the setup's captures, not a test's |
 | `tests` | object | One required | Named test groups (grouped format) |
 | `steps` | step[] | One required | Flat step list (simple format) |
 | `serial_only` | boolean | No | When true, file is pinned onto the serial worker under `--parallel` |
@@ -133,6 +133,7 @@ setup:
 | `description` | string | No | Description of the test group |
 | `tags` | string[] | No | Group-level tags |
 | `steps` | step[] | Yes | Steps inside the group |
+| `teardown` | step[] | No | Steps run right after the group's steps, however they ended (failure and fail-fast included). They see the setup's and the group's captures; every one runs even after one fails, and a failed one fails the group. Use it to delete what the group created |
 | `serial_only` | boolean | No | When true, promotes the entire enclosing file to serial (file is the parallel isolation unit) |
 
 ## Truthy / falsy rules for `if:` and `unless:`

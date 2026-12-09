@@ -14,7 +14,7 @@ use crate::model::{
     StepCookies, TestFile,
 };
 use crate::parser;
-use crate::report::event_stream::EventStream;
+use crate::report::event_stream::{EventStream, StepCoords};
 use crate::report::fixture_writer::{self, FixtureWriteConfig};
 use crate::report::progress::{ProgressReporter, ReportContext, StepStart};
 use crate::scripting;
@@ -691,57 +691,35 @@ pub fn run_file_with_observers(
     let mut test_results = Vec::new();
 
     if !setup_failed {
+        let mut run = |spec: TestSpec<'_>, cookie_jars: &mut HashMap<String, CookieJar>| {
+            run_test(
+                spec,
+                file,
+                TestState {
+                    setup_captures: &captures,
+                    setup_optional_unset: &optional_unset,
+                    redacted_values: &mut redacted_values,
+                    cookie_jars,
+                },
+                watch,
+                progress_counter,
+            )
+        };
         if !test_file.steps.is_empty()
             && selector::any_matches_test(selectors, file_path, &test_file.name)
         {
             // Simple format: flat steps (treated as a single "default" test
             // whose name is the file's own name).
-            let selected_steps =
-                filter_steps(&test_file.steps, selectors, file_path, &test_file.name);
-            let mut step_captures = captures.clone();
-            let mut step_optional_unset = optional_unset.clone();
-            // A flat file is a single test named like the file.
-            if let Some(ev) = events {
-                ev.emit_test_started(file_path, &test_file.name);
-            }
-            let step_results = run_steps(
-                &selected_steps,
-                file,
-                StepState {
-                    captures: &mut step_captures,
-                    optional_unset: &mut step_optional_unset,
-                    redacted_values: &mut redacted_values,
-                    cookie_jars,
+            test_results.push(run(
+                TestSpec {
+                    name: &test_file.name,
+                    description: test_file.description.clone(),
+                    steps: filter_steps(&test_file.steps, selectors, file_path, &test_file.name),
+                    teardown: &[],
+                    fixture_label: fixtures::FLAT_TEST_SLUG,
                 },
-                FixtureScope {
-                    file_path,
-                    test_label: fixtures::FLAT_TEST_SLUG,
-                },
-                watch.phase(StepPhase::Test, &test_file.name, progress_counter),
-            )?;
-            let passed = step_results.iter().all(|s| s.passed);
-            let duration_ms = step_results.iter().map(|s| s.duration_ms).sum();
-            let test_result = TestResult {
-                name: test_file.name.clone(),
-                description: test_file.description.clone(),
-                passed,
-                duration_ms,
-                step_results,
-                captures: step_captures.clone(),
-            };
-            if let Some(p) = progress {
-                let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
-                let ctx = ReportContext {
-                    file_name: &test_file.name,
-                    redaction: &redaction,
-                    redacted_values: &snapshot,
-                };
-                p.test_finished(&test_result, &ctx);
-            }
-            if let Some(ev) = events {
-                ev.emit_test_completed(file_path, &test_result);
-            }
-            test_results.push(test_result);
+                cookie_jars,
+            )?);
         }
 
         // Full format: named test groups (with tag filtering)
@@ -772,50 +750,18 @@ pub fn run_file_with_observers(
                 cookie_jars.remove(DEFAULT_JAR_NAME);
             }
 
-            let selected_steps = filter_steps(&test_group.steps, selectors, file_path, name);
-            let mut test_captures = captures.clone();
-            let mut test_optional_unset = optional_unset.clone();
-            if let Some(ev) = events {
-                ev.emit_test_started(file_path, name);
-            }
-            let step_results = run_steps(
-                &selected_steps,
-                file,
-                StepState {
-                    captures: &mut test_captures,
-                    optional_unset: &mut test_optional_unset,
-                    redacted_values: &mut redacted_values,
-                    cookie_jars,
+            // A step selector narrows the test's steps, never its
+            // teardown: whatever the chosen steps create is cleaned up.
+            test_results.push(run(
+                TestSpec {
+                    name,
+                    description: test_group.description.clone(),
+                    steps: filter_steps(&test_group.steps, selectors, file_path, name),
+                    teardown: &test_group.teardown,
+                    fixture_label: name,
                 },
-                FixtureScope {
-                    file_path,
-                    test_label: name,
-                },
-                watch.phase(StepPhase::Test, name, progress_counter),
-            )?;
-            let passed = step_results.iter().all(|s| s.passed);
-            let duration_ms = step_results.iter().map(|s| s.duration_ms).sum();
-            let test_result = TestResult {
-                name: name.clone(),
-                description: test_group.description.clone(),
-                passed,
-                duration_ms,
-                step_results,
-                captures: test_captures.clone(),
-            };
-            if let Some(p) = progress {
-                let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
-                let ctx = ReportContext {
-                    file_name: &test_file.name,
-                    redaction: &redaction,
-                    redacted_values: &snapshot,
-                };
-                p.test_finished(&test_result, &ctx);
-            }
-            if let Some(ev) = events {
-                ev.emit_test_completed(file_path, &test_result);
-            }
-            test_results.push(test_result);
+                cookie_jars,
+            )?);
         }
     }
 
@@ -877,9 +823,7 @@ pub fn run_file_with_observers(
 /// `step_completed`.
 fn emit_step_outcome(
     events: &Arc<EventStream>,
-    file_path: &str,
-    test_name: &str,
-    index: usize,
+    coords: StepCoords<'_>,
     step: &Step,
     result: &StepResult,
 ) {
@@ -891,24 +835,12 @@ fn emit_step_outcome(
         match category {
             FailureCategory::CaptureError | FailureCategory::SkippedDueToFailedCapture => {
                 let (message, missing) = capture_failure_details(result, Some(step));
-                events.emit_capture_failure(
-                    file_path,
-                    test_name,
-                    index,
-                    &result.name,
-                    &message,
-                    &missing,
-                );
+                events.emit_capture_failure(coords, &message, &missing);
             }
             FailureCategory::Timeout if result.is_poll_timeout() => {
                 let (attempts, last_status) = poll_metadata(result);
                 events.emit_polling_timeout(
-                    crate::report::event_stream::StepCoords {
-                        file: file_path,
-                        test: test_name,
-                        step: &result.name,
-                        step_index: index,
-                    },
+                    coords,
                     crate::report::event_stream::PollingTimeoutInfo {
                         elapsed_ms: result.duration_ms,
                         attempts,
@@ -920,7 +852,7 @@ fn emit_step_outcome(
         }
     }
 
-    events.emit_step_completed(file_path, test_name, index, result);
+    events.emit_step_completed(coords, result);
 }
 
 /// Extract the primary human-readable message and the list of missing
@@ -1118,6 +1050,111 @@ struct StepState<'a> {
     cookie_jars: &'a mut HashMap<String, CookieJar>,
 }
 
+/// One test of a file, as [`run_test`] runs it.
+struct TestSpec<'a> {
+    name: &'a str,
+    description: Option<String>,
+    /// The steps the selectors chose.
+    steps: Vec<Step>,
+    /// The test's `teardown:`, run in full whatever its steps did.
+    teardown: &'a [Step],
+    /// The label its fixtures are stored under.
+    fixture_label: &'a str,
+}
+
+/// What a test starts from: the setup's captures, which it copies, and
+/// the state every test of the file shares.
+struct TestState<'a> {
+    setup_captures: &'a HashMap<String, serde_json::Value>,
+    setup_optional_unset: &'a HashSet<String>,
+    redacted_values: &'a mut BTreeSet<String>,
+    cookie_jars: &'a mut HashMap<String, CookieJar>,
+}
+
+/// Run one test: its steps on a copy of the setup's captures, then its
+/// teardown with the captures they left, in the same cookie jar. The
+/// test passes when every step of both does. Reported to the observers
+/// of `watch` as it starts and ends.
+fn run_test(
+    spec: TestSpec<'_>,
+    file: FileEnv<'_>,
+    state: TestState<'_>,
+    watch: StepWatch<'_>,
+    counter: Option<&Arc<ProgressCounter>>,
+) -> Result<TestResult, TarnError> {
+    let TestState {
+        setup_captures,
+        setup_optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
+    let mut captures = setup_captures.clone();
+    let mut optional_unset = setup_optional_unset.clone();
+    if let Some(events) = watch.events {
+        events.emit_test_started(watch.file_path, spec.name);
+    }
+    let step_results = run_steps(
+        &spec.steps,
+        file,
+        StepState {
+            captures: &mut captures,
+            optional_unset: &mut optional_unset,
+            redacted_values,
+            cookie_jars,
+        },
+        FixtureScope {
+            file_path: watch.file_path,
+            test_label: spec.fixture_label,
+        },
+        watch.phase(StepPhase::Test, spec.name, counter),
+    )?;
+    let teardown_label = fixtures::test_teardown_label(spec.name);
+    let teardown_results = run_steps(
+        spec.teardown,
+        file,
+        StepState {
+            captures: &mut captures,
+            optional_unset: &mut optional_unset,
+            redacted_values,
+            cookie_jars,
+        },
+        FixtureScope {
+            file_path: watch.file_path,
+            test_label: &teardown_label,
+        },
+        watch.phase(StepPhase::TestTeardown, spec.name, None),
+    )?;
+    let test_result = TestResult {
+        name: spec.name.to_string(),
+        description: spec.description,
+        passed: step_results
+            .iter()
+            .chain(&teardown_results)
+            .all(|s| s.passed),
+        duration_ms: step_results
+            .iter()
+            .chain(&teardown_results)
+            .map(|s| s.duration_ms)
+            .sum(),
+        step_results,
+        captures,
+        teardown_results,
+    };
+    if let Some(progress) = watch.progress {
+        let snapshot: Vec<String> = redacted_values.iter().cloned().collect();
+        let ctx = ReportContext {
+            file_name: &file.test_file.name,
+            redaction: file.redaction,
+            redacted_values: &snapshot,
+        };
+        progress.test_finished(&test_result, &ctx);
+    }
+    if let Some(events) = watch.events {
+        events.emit_test_completed(watch.file_path, &test_result);
+    }
+    Ok(test_result)
+}
+
 fn run_steps(
     steps: &[Step],
     file: FileEnv<'_>,
@@ -1149,7 +1186,7 @@ fn run_steps(
         // `fail_fast_within_test`: once any step in this scope has
         // failed, short-circuit the remaining ones so reports stop at
         // the root cause.
-        if opts.fail_fast_within_test && any_step_failed {
+        if opts.fail_fast_within_test && watch.phase.stops_at_failure() && any_step_failed {
             let mut skipped = fail_fast_skipped_step(step);
             watch.finish(step_index, step, &mut skipped, position);
             results.push(skipped);
@@ -1283,6 +1320,17 @@ impl<'a> StepWatch<'a> {
         }
     }
 
+    /// Where a step is, as the event stream names it.
+    fn coords<'s>(&'s self, step_index: usize, step: &'s Step) -> StepCoords<'s> {
+        StepCoords {
+            file: self.file_path,
+            test: self.test_name,
+            phase: self.phase,
+            step: &step.name,
+            step_index,
+        }
+    }
+
     /// Announce a step that is about to run (or be skipped) and reserve
     /// its position in the run.
     fn start(&self, step_index: usize, step: &Step) -> Option<(u32, u32)> {
@@ -1297,14 +1345,7 @@ impl<'a> StepWatch<'a> {
                 .request
                 .as_ref()
                 .map_or(("", ""), |r| (r.method.as_str(), r.url.as_str()));
-            events.emit_step_started(
-                self.file_path,
-                self.test_name,
-                step_index,
-                &step.name,
-                method,
-                url,
-            );
+            events.emit_step_started(self.coords(step_index, step), method, url);
         }
         position
     }
@@ -1325,14 +1366,7 @@ impl<'a> StepWatch<'a> {
             progress.step_finished(&self.step_start(step_index, step, position), result);
         }
         if let Some(events) = self.events {
-            emit_step_outcome(
-                events,
-                self.file_path,
-                self.test_name,
-                step_index,
-                step,
-                result,
-            );
+            emit_step_outcome(events, self.coords(step_index, step), step, result);
         }
     }
 }
@@ -3753,16 +3787,28 @@ pub enum StepPhase {
     /// a previous step triggered [`StepControl::Stop`] so users can still
     /// see clean-up results.
     Teardown,
+    /// A step in the targeted test's own `teardown:` block
+    /// (`tests.<name>.teardown`), run after the test's steps.
+    TestTeardown,
 }
 
 impl StepPhase {
-    /// `setup`, `test` or `teardown`, as reports and events name it.
+    /// `setup`, `test`, `teardown` or `test_teardown`, as reports and
+    /// events name it.
     pub fn as_str(self) -> &'static str {
         match self {
             StepPhase::Setup => "setup",
             StepPhase::Test => "test",
             StepPhase::Teardown => "teardown",
+            StepPhase::TestTeardown => "test_teardown",
         }
+    }
+
+    /// Whether `fail_fast_within_test` skips the rest of this phase
+    /// after a failed step. Clean-up phases run every step: one failed
+    /// delete must not leave the other records behind.
+    pub fn stops_at_failure(self) -> bool {
+        matches!(self, StepPhase::Setup | StepPhase::Test)
     }
 }
 
@@ -3816,9 +3862,13 @@ pub struct StepByStepReport {
     pub setup_results: Vec<StepResult>,
     /// Results from the targeted test's steps.
     pub test_results: Vec<StepResult>,
-    /// Results from teardown steps.
+    /// Results from the targeted test's own `teardown:` steps.
+    pub test_teardown_results: Vec<StepResult>,
+    /// Results from the file's teardown steps.
     pub teardown_results: Vec<StepResult>,
-    /// Captures visible at the end of the session.
+    /// The test's captures at the end of the session: the setup's, plus
+    /// those its steps and its own teardown set. (The file's teardown
+    /// works on the setup's, as in a full run.)
     pub captures: HashMap<String, serde_json::Value>,
     /// True when the callback returned [`StepControl::Stop`] at any
     /// point so the caller can tell an aborted session from a
@@ -3867,16 +3917,17 @@ where
     // enclosing test: either a named group (`tests.<name>`), the file's
     // flat `steps:` block (test_name == test_file.name), or an empty
     // lookup error.
-    let test_steps: Vec<Step> = if let Some(group) = test_file.tests.get(test_name) {
-        group.steps.clone()
-    } else if test_file.name == test_name && !test_file.steps.is_empty() {
-        test_file.steps.clone()
-    } else {
-        return Err(TarnError::Config(format!(
-            "run_test_steps: no test named `{}` in `{}`",
-            test_name, file_path
-        )));
-    };
+    let (test_steps, test_teardown): (&[Step], &[Step]) =
+        if let Some(group) = test_file.tests.get(test_name) {
+            (&group.steps, &group.teardown)
+        } else if test_file.name == test_name && !test_file.steps.is_empty() {
+            (&test_file.steps, &[])
+        } else {
+            return Err(TarnError::Config(format!(
+                "run_test_steps: no test named `{}` in `{}`",
+                test_name, file_path
+            )));
+        };
 
     let mut captures: HashMap<String, serde_json::Value> = HashMap::new();
     let mut optional_unset: HashSet<String> = HashSet::new();
@@ -3910,17 +3961,21 @@ where
         aborted |= outcome.aborted;
     }
 
-    // Phase 2: target test. Still run even when setup failed — the LSP
-    // debugger wants to show the user each failed step so they can retry
-    // after a fix, not silently skip to teardown.
+    // Phase 2: target test, on a copy of the setup's captures as in a
+    // full run, so the file's teardown sees only the setup's. Still run
+    // even when setup failed — the LSP debugger wants to show the user
+    // each failed step so they can retry after a fix, not silently skip
+    // to teardown.
+    let mut test_captures = captures.clone();
+    let mut test_optional_unset = optional_unset.clone();
     if !aborted {
         let outcome = drive_phase_steps(
-            &test_steps,
+            test_steps,
             StepPhase::Test,
             file,
             StepState {
-                captures: &mut captures,
-                optional_unset: &mut optional_unset,
+                captures: &mut test_captures,
+                optional_unset: &mut test_optional_unset,
                 redacted_values: &mut redacted_values,
                 cookie_jars: &mut cookie_jars,
             },
@@ -3930,10 +3985,27 @@ where
         aborted |= outcome.aborted;
     }
 
-    // Phase 3: teardown. Always runs (like the regular runner) unless the
-    // caller explicitly disables it. Teardown ignores `aborted` — it's a
-    // clean-up pass that should fire whether or not the user stopped the
-    // debug session early.
+    // Phases 3 and 4: the test's teardown, with the test's captures,
+    // then the file's. Both always run (like the regular runner) unless
+    // the caller explicitly disables them, and ignore `aborted` — they
+    // are clean-up passes that should fire whether or not the user
+    // stopped the debug session early.
+    if !opts.skip_teardown && !test_teardown.is_empty() {
+        let outcome = drive_phase_steps(
+            test_teardown,
+            StepPhase::TestTeardown,
+            file,
+            StepState {
+                captures: &mut test_captures,
+                optional_unset: &mut test_optional_unset,
+                redacted_values: &mut redacted_values,
+                cookie_jars: &mut cookie_jars,
+            },
+            &mut on_step,
+        )?;
+        report.test_teardown_results = outcome.results;
+        aborted |= outcome.aborted;
+    }
     if !opts.skip_teardown && !test_file.teardown.is_empty() {
         let outcome = drive_phase_steps(
             &test_file.teardown,
@@ -3951,7 +4023,7 @@ where
         aborted |= outcome.aborted;
     }
 
-    report.captures = captures;
+    report.captures = test_captures;
     report.aborted = aborted;
     Ok(report)
 }
@@ -6134,6 +6206,80 @@ tests:
         // The final report only records the advancing result — retries
         // are discarded so the final view shows one row per step.
         assert_eq!(report.test_results.len(), 3);
+    }
+
+    #[test]
+    fn run_test_steps_runs_the_test_teardown_with_its_captures_then_the_file_teardown() {
+        let tf = crate::parser::parse_str(
+            r#"
+name: Debug teardown
+setup:
+  - name: seed
+    command:
+      run: "echo seed=S1"
+      capture:
+        seed: { stdout_regex: "seed=(\\S+)" }
+tests:
+  scenario:
+    steps:
+      - name: create
+        command:
+          run: "echo id=42"
+          capture:
+            id: { stdout_regex: "id=(\\d+)" }
+    teardown:
+      - name: delete
+        command:
+          run: "echo deleted {{ capture.id }}"
+teardown:
+  - name: sweep
+    command:
+      run: "echo sweep {{ capture.seed }}"
+"#,
+            Path::new("debug.tarn.yaml"),
+        )
+        .unwrap();
+        let opts = StepByStepOptions {
+            run: RunOptions {
+                allow_exec: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut seen = Vec::new();
+        let report = run_test_steps(
+            &tf,
+            "debug.tarn.yaml",
+            &HashMap::new(),
+            "scenario",
+            &opts,
+            |outcome| {
+                let mut names: Vec<String> = outcome.captures.keys().cloned().collect();
+                names.sort();
+                seen.push((outcome.phase, outcome.result.name.clone(), names));
+                StepControl::Continue
+            },
+        )
+        .unwrap();
+        let ids = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            seen,
+            [
+                (StepPhase::Setup, "seed".to_string(), ids(&["seed"])),
+                (StepPhase::Test, "create".to_string(), ids(&["id", "seed"])),
+                (
+                    StepPhase::TestTeardown,
+                    "delete".to_string(),
+                    ids(&["id", "seed"])
+                ),
+                // The file's teardown works on the setup's captures, as
+                // in a full run.
+                (StepPhase::Teardown, "sweep".to_string(), ids(&["seed"])),
+            ]
+        );
+        assert!(report.test_teardown_results[0].passed);
+        assert_eq!(report.teardown_results.len(), 1);
+        assert_eq!(report.captures["id"], serde_json::json!("42"));
     }
 
     #[test]

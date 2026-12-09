@@ -60,6 +60,7 @@ fn mk_run(passing: bool) -> RunResult {
                     ..Default::default()
                 }],
                 captures: HashMap::new(),
+                teardown_results: vec![],
             }],
             teardown_results: vec![],
         }],

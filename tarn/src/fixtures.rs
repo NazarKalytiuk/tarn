@@ -61,6 +61,12 @@ pub const TEARDOWN_TEST_SLUG: &str = "teardown";
 /// user-supplied test names and legally filesystem-safe.
 pub const FLAT_TEST_SLUG: &str = "<flat>";
 
+/// The label a named test's own `teardown:` steps are recorded under,
+/// apart from its steps (which use the test's name).
+pub fn test_teardown_label(test: &str) -> String {
+    format!("{test} <teardown>")
+}
+
 /// Filename used for the most recent passing fixture — a stable entry
 /// the LSP can always name without consulting `_index.json`.
 pub const LATEST_PASSED_FILENAME: &str = "latest-passed.json";

@@ -4,6 +4,7 @@ import type {
   EnvReport,
   Report,
   ScopedListFileStrict,
+  StepPhase,
   ValidateReport,
 } from "../util/schemaGuards";
 
@@ -37,7 +38,7 @@ export type NdjsonEvent =
   | {
       event: "step_started";
       file: string;
-      phase: "setup" | "test" | "teardown";
+      phase: StepPhase;
       test: string;
       step: string;
       step_index: number;
@@ -46,7 +47,7 @@ export type NdjsonEvent =
   | {
       event: "step_finished";
       file: string;
-      phase: "setup" | "test" | "teardown";
+      phase: StepPhase;
       test: string;
       step: string;
       step_index: number;

@@ -138,7 +138,7 @@ pub fn build_state(
                 passed += 1;
             } else {
                 failed += 1;
-                for step in &test.step_results {
+                for step in test.all_steps() {
                     if !step.passed {
                         failures.push(Failure {
                             file: file.file.clone(),
@@ -253,6 +253,7 @@ mod tests {
                         ..Default::default()
                     }],
                     captures: HashMap::new(),
+                    teardown_results: vec![],
                 }],
                 teardown_results: vec![],
             }],

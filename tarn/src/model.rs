@@ -249,6 +249,13 @@ pub struct TestGroup {
     #[serde(default)]
     pub steps: Vec<Step>,
 
+    /// Steps that run after the test's own, whether they passed, failed
+    /// or were cut short by `fail_fast_within_test`. They see the setup
+    /// captures and the captures the test's steps set. Every teardown
+    /// step runs, even after one of them fails.
+    #[serde(default)]
+    pub teardown: Vec<Step>,
+
     /// When `true`, this named test must never run concurrently with other
     /// work under `--parallel`. Since Tarn's parallelism unit is the file,
     /// a single `serial_only` test effectively pins the containing file
