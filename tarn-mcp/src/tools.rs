@@ -1154,8 +1154,10 @@ fn execute_and_persist_with_selectors(
             &test_file,
             file_path,
             &resolved_env,
-            tag_filter,
-            selectors,
+            runner::Selection {
+                tags: tag_filter,
+                selectors,
+            },
             &file_opts,
             &mut cookie_jars,
             None,

@@ -461,8 +461,10 @@ fn run_file_internal(
         &test_file,
         &file_path.display().to_string(),
         &resolved_env,
-        &[],
-        &selectors_vec,
+        runner::Selection {
+            tags: &[],
+            selectors: &selectors_vec,
+        },
         &opts,
         &mut cookie_jars,
         Some(&reporter),
