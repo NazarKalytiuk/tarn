@@ -4,3 +4,7 @@
 # Windows (core.autocrlf=true by default) checks them out as CRLF and
 # the equality assertion fails on windows-latest CI.
 *.golden text eol=lf
+
+# `tarn init` embeds these with include_str!, so their line endings end up
+# in the binary. Keep them LF whatever the building machine's Git does.
+tarn/init-scaffolds/** text eol=lf

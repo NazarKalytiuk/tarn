@@ -545,7 +545,22 @@ pub fn format_str(content: &str, path: &Path) -> Result<String, TarnError> {
     if let Some(schema_directive) = extract_schema_directive(content) {
         formatted = format!("{schema_directive}\n{formatted}");
     }
+    if uses_crlf(content) {
+        formatted = formatted.replace('\n', "\r\n");
+    }
     Ok(formatted)
+}
+
+/// Whether a file's lines end in CRLF, judged by its first line break as
+/// rustfmt's `newline_style = "Auto"` does. The formatter writes the
+/// file's own line endings back, so a CRLF file (as Git for Windows
+/// checks files out) is not reported as unformatted for them alone. A
+/// line break in the written YAML is always a line break: line breaks
+/// inside values are escaped or are lines of a `|` block.
+fn uses_crlf(content: &str) -> bool {
+    content
+        .find('\n')
+        .is_some_and(|end| content[..end].ends_with('\r'))
 }
 
 fn validate_formattable_test_file(

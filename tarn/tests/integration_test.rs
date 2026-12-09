@@ -9262,6 +9262,35 @@ fn fmt_does_not_rewrite_files_with_comments() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+// Git for Windows checks files out with CRLF line endings; `tarn fmt`
+// writes them back as it found them instead of flagging every such file.
+#[test]
+fn fmt_keeps_a_files_crlf_line_endings() {
+    let dir = TempDir::new().unwrap();
+    let canonical = "name: Plain\r\n\r\nsteps:\r\n  - name: ping\r\n    request:\r\n      method: GET\r\n      url: http://localhost/x\r\n";
+    let unordered = "steps:\r\n  - name: ping\r\n    request:\r\n      method: GET\r\n      url: http://localhost/x\r\nname: Plain\r\n";
+    let canonical_path = write_test_file(&dir, "a.tarn.yaml", canonical);
+    let output = tarn()
+        .args(["fmt", "--check", dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let unordered_path = write_test_file(&dir, "b.tarn.yaml", unordered);
+    let output = tarn()
+        .args(["fmt", dir.path().to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&canonical_path).unwrap(), canonical);
+    assert_eq!(std::fs::read_to_string(&unordered_path).unwrap(), canonical);
+}
+
 // B9: a login that answers `302` + `Set-Cookie` must leave the session
 // in the jar; reqwest used to follow the redirect internally and the
 // intermediate Set-Cookie was lost.
