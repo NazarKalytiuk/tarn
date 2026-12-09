@@ -13,11 +13,15 @@ fn advertised_tools() -> Vec<String> {
         .collect()
 }
 
+/// A repository file as Git stores it: with LF line endings, which Git
+/// for Windows turns into CRLF on checkout.
 fn repo_file(relative: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join(relative);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+        .replace("\r\n", "\n")
 }
 
 #[test]
