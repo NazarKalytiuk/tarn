@@ -823,11 +823,55 @@ pub struct Assertion {
     /// Redirect assertions against the final response URL and redirect count
     pub redirect: Option<RedirectAssertion>,
 
-    /// Header assertions
-    pub headers: Option<HashMap<String, String>>,
+    /// Header assertions, by header name (case-insensitive), in the
+    /// order written.
+    pub headers: Option<IndexMap<String, HeaderAssertion>>,
 
     /// Body assertions via JSONPath
     pub body: Option<IndexMap<String, serde_yaml::Value>>,
+}
+
+/// What a response header must be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeaderAssertion {
+    /// `"value"` (exact), `contains "text"` or `matches "regex"`. A
+    /// number or boolean is read as its text.
+    Value(String),
+    /// `{ exists: true }` (present, any value) or `{ exists: false }`
+    /// (absent).
+    Exists(bool),
+}
+
+impl HeaderAssertion {
+    /// The string spec, for a value assertion.
+    pub fn spec(&self) -> Option<&str> {
+        match self {
+            HeaderAssertion::Value(spec) => Some(spec),
+            HeaderAssertion::Exists(_) => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HeaderAssertion {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        const EXPECTED: &str = "a header assertion is a value, `contains \"text\"`, `matches \"regex\"`, or `{ exists: true }` / `{ exists: false }`";
+        match serde_yaml::Value::deserialize(deserializer)? {
+            serde_yaml::Value::String(spec) => Ok(HeaderAssertion::Value(spec)),
+            serde_yaml::Value::Number(n) => Ok(HeaderAssertion::Value(n.to_string())),
+            serde_yaml::Value::Bool(b) => Ok(HeaderAssertion::Value(b.to_string())),
+            serde_yaml::Value::Mapping(map) => {
+                let exists = map.get("exists").and_then(serde_yaml::Value::as_bool);
+                match exists {
+                    Some(exists) if map.len() == 1 => Ok(HeaderAssertion::Exists(exists)),
+                    _ => Err(serde::de::Error::custom(EXPECTED)),
+                }
+            }
+            _ => Err(serde::de::Error::custom(EXPECTED)),
+        }
+    }
 }
 
 /// Redirect assertions for a followed response chain.

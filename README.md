@@ -628,9 +628,11 @@ assert:
     content-type: "application/json"                    # exact match
     content-type: contains "application/json"           # substring
     x-request-id: matches "^[a-f0-9-]{36}$"            # regex
+    etag: { exists: true }                              # present, any value
+    x-powered-by: { exists: false }                     # absent
 ```
 
-Header names are case-insensitive.
+Header names are case-insensitive. Results are reported in the order the headers are written.
 
 ### Duration
 

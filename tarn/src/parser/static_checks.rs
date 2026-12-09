@@ -307,8 +307,11 @@ fn check_assertion_patterns(assertion: &Assertion, at: &str, base_dir: &Path, is
             check_schema_file(file, base_dir, &format!("{path_at}.schema_file"), issues);
         }
     }
-    for (header, spec) in assertion.headers.iter().flatten() {
-        if let Some(pattern) = spec.strip_prefix("matches ") {
+    for (header, expected) in assertion.headers.iter().flatten() {
+        if let Some(pattern) = expected
+            .spec()
+            .and_then(|spec| spec.strip_prefix("matches "))
+        {
             check_regex(
                 pattern.trim_matches('"'),
                 &format!("{at}.headers.{header}"),

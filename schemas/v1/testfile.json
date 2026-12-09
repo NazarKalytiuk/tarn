@@ -749,12 +749,23 @@
         },
         "headers": {
           "type": "object",
-          "description": "Header assertions. Values can be exact match, 'contains \"substring\"', or 'matches \"regex\"'. Header names are case-insensitive.",
-          "additionalProperties": { "type": "string" },
+          "description": "Header assertions. Values can be exact match, 'contains \"substring\"', or 'matches \"regex\"'; `{ exists: false }` asserts the header is absent and `{ exists: true }` that it is present with any value. Header names are case-insensitive.",
+          "additionalProperties": {
+            "oneOf": [
+              { "type": ["string", "number", "boolean"] },
+              {
+                "type": "object",
+                "properties": { "exists": { "type": "boolean" } },
+                "required": ["exists"],
+                "additionalProperties": false
+              }
+            ]
+          },
           "examples": [{
             "content-type": "application/json",
             "x-request-id": "matches \"^[a-f0-9-]{36}$\"",
-            "x-custom": "contains \"value\""
+            "x-custom": "contains \"value\"",
+            "x-powered-by": { "exists": false }
           }]
         },
         "body": {

@@ -3955,7 +3955,17 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
         result.headers = Some(
             headers
                 .iter()
-                .map(|(k, v)| (k.clone(), interpolation::interpolate(v, ctx)))
+                .map(|(name, expected)| {
+                    let expected = match expected {
+                        crate::model::HeaderAssertion::Value(spec) => {
+                            crate::model::HeaderAssertion::Value(interpolation::interpolate(
+                                spec, ctx,
+                            ))
+                        }
+                        presence => presence.clone(),
+                    };
+                    (name.clone(), expected)
+                })
                 .collect(),
         );
     }
@@ -4003,8 +4013,11 @@ pub(crate) fn unresolved_assertion_refs(assertion: &Assertion) -> Vec<String> {
 
     let mut raw = Vec::new();
     if let Some(ref headers) = assertion.headers {
-        for value in headers.values() {
-            raw.extend(interpolation::find_unresolved(value));
+        for spec in headers
+            .values()
+            .filter_map(crate::model::HeaderAssertion::spec)
+        {
+            raw.extend(interpolation::find_unresolved(spec));
         }
     }
     if let Some(ref body) = assertion.body {
