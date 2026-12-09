@@ -46,7 +46,7 @@
 //! Every `emit()` call writes one line and then `flush()`es the buffer,
 //! so an early crash still produces a correct line-bounded prefix.
 
-use crate::assert::types::{FailureCategory, FileResult, StepResult, TestResult};
+use crate::assert::types::{FileResult, StepResult, TestResult};
 use crate::runner::StepPhase;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -250,7 +250,7 @@ impl EventStream {
 
     pub fn emit_step_completed(&self, coords: StepCoords<'_>, step: &StepResult) {
         let failure_category: Value = match step.error_category {
-            Some(c) => Value::String(failure_category_name(c).to_string()),
+            Some(c) => Value::String(c.as_str().to_string()),
             None => Value::Null,
         };
         let status: Value = match step.response_status {
@@ -390,31 +390,10 @@ fn hex8(bytes: &[u8]) -> String {
     out
 }
 
-/// Canonical snake_case name for a `FailureCategory`. Matches the
-/// serialization used by `failures.json` so consumers can join on the
-/// string without consulting two enum tables.
-fn failure_category_name(c: FailureCategory) -> &'static str {
-    match c {
-        FailureCategory::AssertionFailed => "assertion_failed",
-        FailureCategory::ConnectionError => "connection_error",
-        FailureCategory::Timeout => "timeout",
-        FailureCategory::ParseError => "parse_error",
-        FailureCategory::CaptureError => "capture_error",
-        FailureCategory::UnresolvedTemplate => "unresolved_template",
-        FailureCategory::ResponseShapeMismatch => "response_shape_mismatch",
-        FailureCategory::SkippedDueToFailedCapture => "skipped_due_to_failed_capture",
-        FailureCategory::SkippedDueToFailFast => "skipped_due_to_fail_fast",
-        FailureCategory::SkippedByCondition => "skipped_by_condition",
-        FailureCategory::SkippedByPolicy => "skipped_by_policy",
-        FailureCategory::SkippedByMark => "skipped_by_mark",
-        FailureCategory::CommandFailed => "command_failed",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assert::types::{AssertionResult, StepResult};
+    use crate::assert::types::{AssertionResult, FailureCategory, StepResult};
     use std::collections::HashMap;
     use tempfile::TempDir;
 

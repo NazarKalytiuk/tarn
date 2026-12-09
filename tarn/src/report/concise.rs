@@ -230,7 +230,7 @@ fn group_to_json(group: &FailureGroup) -> Value {
             "file": exemplar.file,
             "test": exemplar.test,
             "step": exemplar.step,
-            "category": exemplar.category.map(category_label),
+            "category": exemplar.category.map(FailureCategory::as_str),
             "method": exemplar.request.as_ref().map(|r| r.method.clone()),
             "url":    exemplar.request.as_ref().map(|r| r.url.clone()),
             "status": exemplar.response.as_ref().and_then(|r| r.status),
@@ -242,24 +242,6 @@ fn group_to_json(group: &FailureGroup) -> Value {
                 .to_string(),
         },
     })
-}
-
-fn category_label(cat: FailureCategory) -> &'static str {
-    match cat {
-        FailureCategory::AssertionFailed => "assertion_failed",
-        FailureCategory::ResponseShapeMismatch => "response_shape_mismatch",
-        FailureCategory::ConnectionError => "connection_error",
-        FailureCategory::Timeout => "timeout",
-        FailureCategory::ParseError => "parse_error",
-        FailureCategory::CaptureError => "capture_error",
-        FailureCategory::UnresolvedTemplate => "unresolved_template",
-        FailureCategory::SkippedDueToFailedCapture => "skipped_due_to_failed_capture",
-        FailureCategory::SkippedDueToFailFast => "skipped_due_to_fail_fast",
-        FailureCategory::SkippedByCondition => "skipped_by_condition",
-        FailureCategory::SkippedByPolicy => "skipped_by_policy",
-        FailureCategory::SkippedByMark => "skipped_by_mark",
-        FailureCategory::CommandFailed => "command_failed",
-    }
 }
 
 /// Truncate a response body excerpt to `limit` visible characters,

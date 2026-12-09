@@ -1506,6 +1506,9 @@ In parallel mode (`--parallel`), each file's event stream is emitted atomically 
 | `1` | One or more tests failed (assertions, captures, unmet `poll:` conditions, `script:` and `command:` failures) |
 | `2` | Configuration/parse error |
 | `3` | A request got no response (connection refused, DNS, TLS, request timeout, too many redirects) |
+| `130` | The run was interrupted (SIGINT / SIGTERM, Ctrl-C) |
+
+**Interrupting a run.** The first SIGINT or SIGTERM (Ctrl-C) stops a run gracefully: the step in flight finishes, every setup or test step not yet started is reported with `failure_category: skipped_due_to_interrupt` (`error_code: interrupted`), a test already started still runs its `teardown:` (one not started does not), and each file's `teardown:` runs unless the interrupt came before the file started. The report is written as usual, and the exit code is `130`. A second interrupt stops at once. Under `--watch`, Ctrl-C stops watching at once.
 
 ## Output Formats
 
@@ -1526,7 +1529,7 @@ tarn run \
 Structured JSON with versioned schema. Key design:
 - `schema_version: 1` for forward compatibility
 - Full request/response included **only for failed steps**
-- `failure_category` on failures: `assertion_failed`, `response_shape_mismatch`, `connection_error`, `timeout`, `parse_error`, `capture_error`, `unresolved_template`, `skipped_due_to_failed_capture`, `skipped_due_to_fail_fast`
+- `failure_category` on failures: `assertion_failed`, `response_shape_mismatch`, `connection_error`, `timeout`, `parse_error`, `capture_error`, `unresolved_template`, `skipped_due_to_failed_capture`, `skipped_due_to_fail_fast`, `skipped_due_to_interrupt`, `command_failed`
 - Stable `error_code` and `remediation_hints` are included on failed steps for automation-friendly diagnostics
 - `response_status` and `response_summary` on all executed steps (passed and failed) &mdash; AI agents can see what a passed step returned
 - `captures_set` on steps listing which capture variables were set; `captures` map on test groups showing all resolved values

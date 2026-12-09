@@ -269,6 +269,7 @@ fn failure_label(step: &StepResult) -> String {
         Some(ErrorCode::SkippedDependency) => "Skipped (cascade)".to_string(),
         Some(ErrorCode::AssertionMismatch) => "Assertion mismatch".to_string(),
         Some(ErrorCode::CommandFailed) => "Command failed".to_string(),
+        Some(ErrorCode::Interrupted) => "Skipped (interrupted)".to_string(),
         None => "Unknown failure".to_string(),
     }
 }

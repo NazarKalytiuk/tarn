@@ -108,6 +108,9 @@ pub struct RunOptions {
     /// process is never spawned. Set via the CLI `--allow-exec` flag
     /// or `tarn.config.yaml: allow_exec: true`.
     pub allow_exec: bool,
+    /// Stops the run early, its clean-up still run; see
+    /// [`crate::interrupt`]. Never requested by default.
+    pub interrupt: crate::interrupt::Interrupt,
 }
 
 /// Default cap for verbose/debug response body embedding.
@@ -125,6 +128,7 @@ impl Default for RunOptions {
             max_body_bytes: DEFAULT_MAX_BODY_BYTES,
             fixtures: FixtureWriteConfig::default(),
             allow_exec: false,
+            interrupt: crate::interrupt::Interrupt::default(),
         }
     }
 }
@@ -659,6 +663,9 @@ pub fn run_file_with_observers(
     if let Some(ev) = events {
         ev.emit_file_started(file_path);
     }
+    // Interrupted before the file started: its setup is reported
+    // skipped, and with nothing set up there is nothing to tear down.
+    let interrupted_before_start = opts.interrupt.is_requested();
     // Setup and teardown steps are reported under synthetic test labels
     // so consumers can correlate them back to the file without
     // inventing a test name; only real tests get `test_started` /
@@ -738,7 +745,7 @@ pub fn run_file_with_observers(
                     steps: filter_steps(&test_file.steps, selectors, file_path, &test_file.name),
                     teardown: &[],
                     fixture_label: fixtures::FLAT_TEST_SLUG,
-                    skip: None,
+                    skip: test_skip(opts, None),
                     case_of: None,
                 },
                 cookie_jars,
@@ -783,7 +790,7 @@ pub fn run_file_with_observers(
                     steps: filter_steps(&test_group.steps, selectors, file_path, key),
                     teardown: &test_group.teardown,
                     fixture_label: name,
-                    skip: mark_skip_reason(test_file, test_group),
+                    skip: test_skip(opts, mark_skip_reason(test_file, test_group)),
                     case_of: test_group.case_of.as_deref(),
                 },
                 cookie_jars,
@@ -791,9 +798,15 @@ pub fn run_file_with_observers(
         }
     }
 
-    // Run teardown steps (always, even on failure)
+    // Run teardown steps (always, even on failure or an interrupt,
+    // unless the file never started)
+    let no_teardown: &[Step] = &[];
     let teardown_results = run_steps(
-        &test_file.teardown,
+        if interrupted_before_start {
+            no_teardown
+        } else {
+            &test_file.teardown
+        },
         file,
         StepState {
             captures: &mut captures,
@@ -1087,11 +1100,19 @@ struct TestSpec<'a> {
     teardown: &'a [Step],
     /// The label its fixtures are stored under.
     fixture_label: &'a str,
-    /// Why the test does not run (`skip:` / `only:`); its steps are
-    /// then reported skipped and its teardown does not run.
-    skip: Option<String>,
+    /// Why the test does not run, if it does not; its steps are then
+    /// reported skipped and its teardown does not run.
+    skip: Option<TestSkip>,
     /// For a case of a parameterized test, the test's written name.
     case_of: Option<&'a str>,
+}
+
+/// Why a test does not run.
+enum TestSkip {
+    /// It is marked `skip:`, or another test of its file `only:`.
+    Marked(String),
+    /// The run was interrupted before it started.
+    Interrupted,
 }
 
 /// What a test starts from: the setup's captures, which it copies, and
@@ -1128,7 +1149,7 @@ fn run_test(
     let (step_results, teardown_results) = match spec.skip {
         // A skipped test reports each step skipped and has nothing to
         // clean up, so its teardown does not run.
-        Some(reason) => {
+        Some(skip) => {
             let watch = watch.phase(StepPhase::Test, spec.name, counter);
             let skipped = spec
                 .steps
@@ -1136,7 +1157,10 @@ fn run_test(
                 .enumerate()
                 .map(|(step_index, step)| {
                     let position = watch.start(step_index, step);
-                    let mut result = mark_skipped_step(step, &reason);
+                    let mut result = match &skip {
+                        TestSkip::Marked(reason) => mark_skipped_step(step, reason),
+                        TestSkip::Interrupted => interrupted_step(step),
+                    };
                     watch.finish(step_index, step, &mut result, position);
                     result
                 })
@@ -1238,6 +1262,12 @@ fn run_steps(
 
     for (step_index, step) in steps.iter().enumerate() {
         let position = watch.start(step_index, step);
+        if watch.phase.stops_at_interrupt() && opts.interrupt.is_requested() {
+            let mut skipped = interrupted_step(step);
+            watch.finish(step_index, step, &mut skipped, position);
+            results.push(skipped);
+            continue;
+        }
         // `fail_fast_within_test`: once any step in this scope has
         // failed, short-circuit the remaining ones so reports stop at
         // the root cause.
@@ -1603,6 +1633,25 @@ fn fail_fast_skipped_step(step: &Step) -> StepResult {
 
 /// A step of a test that does not run because of `skip:` or `only:`.
 /// Passing, like an `if:` skip: the author chose it.
+fn interrupted_step(step: &Step) -> StepResult {
+    StepResult {
+        name: step.name.clone(),
+        description: step.description.clone(),
+        debug: step.debug,
+        passed: false,
+        duration_ms: 0,
+        assertion_results: vec![AssertionResult::fail(
+            "interrupt",
+            "the step runs".to_string(),
+            "the run was interrupted".to_string(),
+            "Skipped: the run was interrupted before this step started.".to_string(),
+        )],
+        error_category: Some(FailureCategory::SkippedDueToInterrupt),
+        location: step.location.clone(),
+        ..Default::default()
+    }
+}
+
 fn mark_skipped_step(step: &Step, reason: &str) -> StepResult {
     StepResult {
         name: step.name.clone(),
@@ -1614,6 +1663,16 @@ fn mark_skipped_step(step: &Step, reason: &str) -> StepResult {
         error_category: Some(FailureCategory::SkippedByMark),
         location: step.location.clone(),
         ..Default::default()
+    }
+}
+
+/// Why a test does not run: the run was interrupted before it started,
+/// or `marked` says why (see [`mark_skip_reason`]).
+fn test_skip(opts: &RunOptions, marked: Option<String>) -> Option<TestSkip> {
+    if opts.interrupt.is_requested() {
+        Some(TestSkip::Interrupted)
+    } else {
+        marked.map(TestSkip::Marked)
     }
 }
 
@@ -4139,6 +4198,13 @@ impl StepPhase {
     /// after a failed step. Clean-up phases run every step: one failed
     /// delete must not leave the other records behind.
     pub fn stops_at_failure(self) -> bool {
+        matches!(self, StepPhase::Setup | StepPhase::Test)
+    }
+
+    /// Whether an interrupt skips the steps of this phase not yet
+    /// started. Clean-up phases run in full: what the run created is
+    /// removed even when it is stopped.
+    pub fn stops_at_interrupt(self) -> bool {
         matches!(self, StepPhase::Setup | StepPhase::Test)
     }
 }

@@ -434,6 +434,7 @@ See `references/json-output.md` for the full schema.
 | `unresolved_template` | `{{ ... }}` couldn't resolve before send | Check env or upstream capture; optional captures produce a distinct message |
 | `skipped_due_to_failed_capture` | Downstream step skipped because a capture it needed failed earlier | Fix the root cause; skips are suppressed noise, not new failures |
 | `skipped_due_to_fail_fast` | Downstream step skipped after an earlier failure in the same test | Fix the first failing step |
+| `skipped_due_to_interrupt` | The run was interrupted (SIGINT / SIGTERM) before the step started; teardowns still ran | Not a failure to fix; run again |
 | `skipped_by_condition` | Step-level `if:` / `unless:` evaluated to skip | Intentional; `passed: true`, never flips exit code |
 | `skipped_by_mark` | The step's test is marked `skip:`, or another test of the file is marked `only:` | Intentional; `passed: true`. Remove the mark to run it; never leave `only:` in a commit (`tarn run --forbid-only` catches it) |
 | `skipped_by_policy` | Shell `command:` step skipped because the run was not granted `--allow-exec` | Intentional security default; pass `--allow-exec` (CLI) or set `allow_exec: true` in `tarn.config.yaml` once the file is trusted |
@@ -579,6 +580,7 @@ Each entry under `command.capture:` must use exactly one of:
 - **1** — one or more tests failed (assertions, captures, unmet `poll:` conditions, `script:` / `command:` failures)
 - **2** — configuration or parse error
 - **3** — a request got no response (connection refused, DNS, TLS, request timeout, too many redirects)
+- **130** — the run was interrupted (SIGINT / SIGTERM); steps not started are `skipped_due_to_interrupt`, teardowns still ran
 
 ## MCP Integration
 

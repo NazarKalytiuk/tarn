@@ -494,6 +494,7 @@ describe("report enums match schemas/v1/report.json", () => {
                 step("skipped_due_to_fail_fast", "skipped_dependency"),
                 step("command_failed", "command_failed"),
                 step("response_shape_mismatch", "assertion_mismatch"),
+                step("skipped_due_to_interrupt", "interrupted"),
               ],
             },
           ],
@@ -507,6 +508,7 @@ describe("report enums match schemas/v1/report.json", () => {
       "skipped_due_to_fail_fast",
       "command_failed",
       "response_shape_mismatch",
+      "skipped_due_to_interrupt",
     ]);
   });
 });

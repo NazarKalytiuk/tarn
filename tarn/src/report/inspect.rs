@@ -625,11 +625,11 @@ pub fn validate_category(raw: &str) -> Result<(), String> {
     let try_parse: Result<FailureCategory, _> =
         serde_json::from_value(Value::String(raw.to_string()));
     try_parse.map(|_| ()).map_err(|_| {
+        let valid: Vec<&str> = FailureCategory::ALL.iter().map(|c| c.as_str()).collect();
         format!(
-            "unknown failure category '{}'. Valid values: assertion_failed, connection_error, \
-             timeout, parse_error, capture_error, unresolved_template, \
-             skipped_due_to_failed_capture, skipped_due_to_fail_fast, skipped_by_condition",
-            raw
+            "unknown failure category '{}'. Valid values: {}",
+            raw,
+            valid.join(", ")
         )
     })
 }

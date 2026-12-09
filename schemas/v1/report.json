@@ -70,6 +70,7 @@
         "skipped_by_condition",
         "skipped_by_policy",
         "skipped_by_mark",
+        "skipped_due_to_interrupt",
         "command_failed"
       ]
     },
@@ -90,7 +91,8 @@
         "configuration_error",
         "parse_error",
         "skipped_dependency",
-        "command_failed"
+        "command_failed",
+        "interrupted"
       ]
     },
     "requestInfo": {
