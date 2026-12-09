@@ -31,7 +31,7 @@
             "type": "string"
           },
           "tag": {
-            "description": "Filter tests by tag (comma-separated)",
+            "description": "Filter tests by tag (comma-separated; all must match, `!tag` excludes)",
             "type": "string"
           },
           "vars": {
@@ -454,7 +454,7 @@
             "type": "string"
           },
           "tag": {
-            "description": "Comma-separated tag filter.",
+            "description": "Comma-separated tag filter; `!tag` excludes.",
             "type": "string"
           },
           "test_filter": {

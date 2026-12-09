@@ -321,12 +321,15 @@ fn effective_cookie_mode(declared: Option<CookieMode>, cli_per_test: bool) -> Co
     base
 }
 
-/// Check if a file or test matches tag filter (AND logic: all tags must be present).
+/// Check if a file or test matches a tag filter: every tag must be
+/// present, and every `!tag` absent (`smoke,!slow`).
 pub fn matches_tags(item_tags: &[String], filter_tags: &[String]) -> bool {
-    if filter_tags.is_empty() {
-        return true;
-    }
-    filter_tags.iter().all(|ft| item_tags.contains(ft))
+    filter_tags
+        .iter()
+        .all(|filter| match filter.strip_prefix('!') {
+            Some(excluded) => !item_tags.iter().any(|tag| tag == excluded),
+            None => item_tags.contains(filter),
+        })
 }
 
 /// Parse tag filter string (comma-separated) into a list.
@@ -4511,6 +4514,20 @@ steps:
     #[test]
     fn matches_tags_missing_tag() {
         assert!(!matches_tags(&["smoke".into()], &["crud".into()]));
+    }
+
+    #[test]
+    fn matches_tags_excludes_bang_tags() {
+        let tags = |list: &[&str]| list.iter().map(|t| t.to_string()).collect::<Vec<_>>();
+        let filter = tags(&["smoke", "!slow"]);
+        assert!(matches_tags(&tags(&["smoke"]), &filter));
+        assert!(!matches_tags(&tags(&["smoke", "slow"]), &filter));
+        assert!(!matches_tags(&tags(&["slow"]), &tags(&["!slow"])));
+        assert!(matches_tags(&[], &tags(&["!slow"])));
+        assert!(
+            !matches_tags(&[], &filter),
+            "an include still needs its tag"
+        );
     }
 
     #[test]

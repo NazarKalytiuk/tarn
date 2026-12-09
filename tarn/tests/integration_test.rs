@@ -9850,3 +9850,249 @@ fn old_runs_are_pruned_to_runs_retention() {
         .unwrap();
     assert_eq!(prev.status.code(), Some(0));
 }
+
+fn run_json(dir: &TempDir, args: &[&str]) -> (Option<i32>, serde_json::Value, String) {
+    let out = tarn()
+        .args(["run", "--format", "json", "--no-last-run-json"])
+        .args(args)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let report = serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+    (
+        out.status.code(),
+        report,
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn report_file_names(report: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = report["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            std::path::Path::new(f["file"].as_str().unwrap())
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn exclude_tag_and_bang_tags_skip_tagged_files() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let ping = |tags: &str| {
+        format!(
+            "name: f\ntags: [{tags}]\nsteps:\n  - name: ping\n    request: {{ method: GET, url: \"{}/health\" }}\n    assert: {{ status: 200 }}\n",
+            server.base_url()
+        )
+    };
+    write_test_file(&dir, "fast.tarn.yaml", &ping("smoke"));
+    write_test_file(&dir, "slow.tarn.yaml", &ping("smoke, slow"));
+    write_test_file(&dir, "other.tarn.yaml", &ping("nightly"));
+
+    for args in [
+        &["--tag", "smoke", "--exclude-tag", "slow"][..],
+        &["--tag", "smoke,!slow"][..],
+    ] {
+        let (code, report, stderr) = run_json(&dir, args);
+        assert_eq!(code, Some(0), "{args:?}: {stderr}");
+        assert_eq!(report_file_names(&report), ["fast.tarn.yaml"], "{args:?}");
+    }
+
+    let (_, report, _) = run_json(&dir, &["--exclude-tag", "slow,nightly"]);
+    assert_eq!(report_file_names(&report), ["fast.tarn.yaml"]);
+}
+
+#[test]
+fn timeout_flag_overrides_file_defaults_but_not_the_step() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let url = format!("{}/slow?ms=400", server.base_url());
+    write_test_file(
+        &dir,
+        "slow.tarn.yaml",
+        &format!(
+            "name: slow\ndefaults:\n  timeout: 5000\nsteps:\n  - name: default budget\n    request: {{ method: GET, url: \"{url}\" }}\n    assert: {{ status: 200 }}\n  - name: own budget\n    timeout: 5000\n    request: {{ method: GET, url: \"{url}\" }}\n    assert: {{ status: 200 }}\n"
+        ),
+    );
+
+    let (code, report, _) = run_json(&dir, &[]);
+    assert_eq!(code, Some(0), "5s defaults are enough: {report}");
+
+    let (code, report, _) = run_json(&dir, &["--timeout", "100ms"]);
+    assert_eq!(code, Some(3), "{report}");
+    let steps = &report["files"][0]["tests"][0]["steps"];
+    assert_eq!(steps[0]["status"], "FAILED");
+    assert_eq!(steps[0]["failure_category"], "timeout");
+    assert_eq!(steps[1]["status"], "PASSED", "a step's own timeout wins");
+
+    for bad in ["0", "soon"] {
+        let out = tarn()
+            .args(["run", "--timeout", bad])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "--timeout {bad}");
+    }
+}
+
+#[test]
+fn header_flag_is_sent_and_overrides_defaults_but_not_the_step() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    // Status 599 never comes, so each step fails and its request lands
+    // in the report.
+    write_test_file(
+        &dir,
+        "h.tarn.yaml",
+        &format!(
+            "name: h\ndefaults:\n  headers:\n    x-trace: from-defaults\nsteps:\n  - name: inherits\n    request: {{ method: GET, url: \"{0}/health\" }}\n    assert: {{ status: 599 }}\n  - name: own\n    request:\n      method: GET\n      url: \"{0}/health\"\n      headers: {{ X-Trace: from-step }}\n    assert: {{ status: 599 }}\n",
+            server.base_url()
+        ),
+    );
+
+    let (code, report, stderr) = run_json(
+        &dir,
+        &[
+            "-H",
+            "X-Trace: from-cli",
+            "--header",
+            "X-Extra:  two words ",
+        ],
+    );
+    assert_eq!(code, Some(1), "{stderr}");
+    let steps = &report["files"][0]["tests"][0]["steps"];
+    let headers = |i: usize| steps[i]["request"]["headers"].as_object().unwrap().clone();
+    let first = headers(0);
+    assert_eq!(first["X-Trace"], "from-cli", "{first:?}");
+    assert!(
+        !first.contains_key("x-trace"),
+        "the defaults' spelling is replaced: {first:?}"
+    );
+    assert_eq!(first["X-Extra"], "two words");
+    assert_eq!(headers(1)["X-Trace"], "from-step");
+
+    for bad in ["no-colon", ": empty-name", "Two Words: x"] {
+        let out = tarn()
+            .args(["run", "-H", bad])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "-H {bad:?}");
+    }
+}
+
+#[test]
+fn fail_fast_within_test_flag_skips_the_rest_of_the_test() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(
+        &dir,
+        "ff.tarn.yaml",
+        &format!(
+            "name: ff\nsteps:\n  - name: breaks\n    request: {{ method: GET, url: \"{0}/health\" }}\n    assert: {{ status: 599 }}\n  - name: after\n    request: {{ method: GET, url: \"{0}/health\" }}\n    assert: {{ status: 200 }}\n",
+            server.base_url()
+        ),
+    );
+
+    let (_, report, _) = run_json(&dir, &[]);
+    assert_eq!(
+        report["files"][0]["tests"][0]["steps"][1]["status"],
+        "PASSED"
+    );
+
+    let (code, report, _) = run_json(&dir, &["--fail-fast-within-test"]);
+    assert_eq!(code, Some(1));
+    let after = &report["files"][0]["tests"][0]["steps"][1];
+    assert_eq!(
+        after["failure_category"], "skipped_due_to_fail_fast",
+        "{after}"
+    );
+}
+
+#[test]
+fn bail_stops_after_the_first_failed_file() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = |status: u16| {
+        format!(
+            "name: f\nsteps:\n  - name: ping\n    request: {{ method: GET, url: \"{}/health\" }}\n    assert: {{ status: {status} }}\n",
+            server.base_url()
+        )
+    };
+    write_test_file(&dir, "a_ok.tarn.yaml", &file(200));
+    write_test_file(&dir, "b_broken.tarn.yaml", &file(599));
+    write_test_file(&dir, "c_never.tarn.yaml", &file(599));
+
+    let (_, report, _) = run_json(&dir, &[]);
+    assert_eq!(report_file_names(&report).len(), 3);
+
+    // Sequential, and parallel with one worker so the order is fixed.
+    for extra in [&[][..], &["-j", "1"][..]] {
+        let mut args = vec!["--bail"];
+        args.extend_from_slice(extra);
+        let (code, report, stderr) = run_json(&dir, &args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert_eq!(
+            report_file_names(&report),
+            ["a_ok.tarn.yaml", "b_broken.tarn.yaml"],
+            "{args:?}"
+        );
+        assert!(
+            stderr.contains("(--bail): 1 of 3 files not run"),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    // Nothing to report when every file passes.
+    std::fs::remove_file(dir.path().join("b_broken.tarn.yaml")).unwrap();
+    std::fs::remove_file(dir.path().join("c_never.tarn.yaml")).unwrap();
+    let (code, _, stderr) = run_json(&dir, &["--bail"]);
+    assert_eq!(code, Some(0));
+    assert!(!stderr.contains("--bail"), "{stderr}");
+}
+
+#[test]
+fn quiet_prints_only_failures_and_the_summary() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    write_test_file(
+        &dir,
+        "q.tarn.yaml",
+        &format!(
+            "name: q\nsteps:\n  - name: passing step\n    request: {{ method: GET, url: \"{0}/health\" }}\n    assert: {{ status: 200 }}\n  - name: failing step\n    request: {{ method: GET, url: \"{0}/health\" }}\n    assert: {{ status: 599 }}\n",
+            server.base_url()
+        ),
+    );
+
+    let out = tarn()
+        .args(["run", "-q", "--format", "human"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("failing step"), "{stdout}");
+    assert!(!stdout.contains("passing step"), "{stdout}");
+    assert!(stdout.contains("1 passed, 1 failed"), "{stdout}");
+    assert!(!stderr.contains("run id:"), "{stderr}");
+    // The compact default format is quiet too.
+    let out = tarn()
+        .args(["run", "--quiet"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("failing step"), "{stdout}");
+    assert!(!stdout.contains("passing step"), "{stdout}");
+    // The run is still recorded.
+    assert!(dir.path().join(".tarn/last-run.json").is_file());
+}

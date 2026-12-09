@@ -224,7 +224,7 @@ pub fn tools_list() -> Value {
                         },
                         "tag": {
                             "type": "string",
-                            "description": "Filter tests by tag (comma-separated)"
+                            "description": "Filter tests by tag (comma-separated; all must match, `!tag` excludes)"
                         },
                         "report_mode": {
                             "type": "string",
@@ -588,7 +588,7 @@ pub fn tools_list() -> Value {
                         },
                         "tag": {
                             "type": "string",
-                            "description": "Comma-separated tag filter."
+                            "description": "Comma-separated tag filter; `!tag` excludes."
                         },
                         "no_default_excludes": {
                             "type": "boolean",
