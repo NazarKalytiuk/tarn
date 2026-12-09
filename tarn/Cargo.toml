@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 serde_json_path = "0.7"
 regex = "1"
 colored = "3"
-similar = "2"
+similar = "3"
 uuid = { version = "1", features = ["v4", "v7"] }
 rand = "0.10"
 fake = "5"
