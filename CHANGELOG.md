@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Docs: the Zed extension was described as published in Zed's registry; it is not, and the docs now explain installing it as a dev extension. They also no longer promise that `lsp.tarn-lsp.settings` reaches the server, which reads no settings.
 - Docs: the README's GitHub Action example used `@v1`, a tag that does not exist; it now pins the release tag (kept current by `scripts/versions.sh`). The VS Code dev container and remote docs installed the non-existent crate `tarn-cli`; they install `tarn`. The Codex and pi guides ran `cargo install --path .` on the workspace root, which fails; they use `cargo install tarn --locked` or `--path tarn`.
 - `last` and `prev` pick the right run when several start within the same second (watch mode, scripts): run ids now carry microseconds (`20261209-005054-123456-a1b2c3`), so their order is the order the runs started. Before, two runs in one second were ordered by their random suffix.
 - **`tarn bench` checks responses the way `tarn run` does** (issue #9). Every response is evaluated against the step's whole `assert:` block, so `status: { in: [...] }`, ranges, `"2xx"` and body/header assertions now count mismatches as failures; before, only an exact `status: 200` was checked and everything else was reported as success. A step without `assert.status` counts 4xx/5xx as failures.

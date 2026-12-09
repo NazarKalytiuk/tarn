@@ -131,7 +131,7 @@ In-repo docs to start with:
 - [`docs/TARN_VS_HURL_COMPARISON.md`](./docs/TARN_VS_HURL_COMPARISON.md) and [`docs/HURL_MIGRATION.md`](./docs/HURL_MIGRATION.md) &mdash; comparison and migration
 - [`docs/TARN_LSP.md`](./docs/TARN_LSP.md) &mdash; `tarn-lsp` Language Server (LSP 3.17) for Neovim, Helix, Zed, and other compatible clients
 - [`docs/VSCODE_EXTENSION.md`](./docs/VSCODE_EXTENSION.md) &mdash; VS Code extension in [`editors/vscode`](./editors/vscode)
-- [`editors/zed/README.md`](./editors/zed/README.md) &mdash; Zed extension, published via [zed-industries/extensions](https://github.com/zed-industries/extensions)
+- [`editors/zed/README.md`](./editors/zed/README.md) &mdash; Zed extension (installed as a dev extension; not in Zed's registry yet)
 
 The reference sections below mirror what's on the docs site &mdash; useful when reading on GitHub directly.
 
@@ -1808,7 +1808,7 @@ See [`editors/vscode/docs/API.md`](./editors/vscode/docs/API.md) for the surface
 
 ## Zed Extension
 
-A Zed extension lives in [`editors/zed`](./editors/zed) and is published to the [zed-industries/extensions](https://github.com/zed-industries/extensions) registry under the id `tarn`. The extension wraps the same `tarn-lsp` binary used by the VS Code extension — installing from Zed's Extensions panel auto-downloads the matching `tarn-lsp` release on first activation.
+A Zed extension lives in [`editors/zed`](./editors/zed). It is not in Zed's extension registry yet: install it with `zed: install dev extension` and pick `editors/zed/` in a checkout of this repository. The extension wraps the same `tarn-lsp` binary used by the VS Code extension and downloads the matching `tarn-lsp` release on first activation.
 
 Coverage:
 
@@ -1816,7 +1816,7 @@ Coverage:
 - Full `tarn-lsp` language intelligence: diagnostics, completion, hover, code actions, code lens, formatting, symbols, rename, references.
 - Snippet library ported from the VS Code extension (`tarn-test`, `tarn-step`, `tarn-capture`, `tarn-poll`, `tarn-form`, `tarn-graphql`, `tarn-multipart`, `tarn-lifecycle`, `tarn-include`).
 - Runnable tasks: `tarn: run file`, `tarn: dry-run file`, `tarn: validate file`, plus whole-workspace variants. Accessible from the task picker or the gutter runnable at the top of each file.
-- Settings passthrough via `lsp.tarn-lsp.settings` in Zed's `settings.json`, forwarded to `tarn-lsp` as `workspace/configuration`.
+- `lsp.tarn-lsp.binary.path` / `.arguments` in Zed's `settings.json` choose the server binary.
 
 Zed has no custom UI surface for extensions, so the VS Code-only features (Test Explorer tree, environment picker, run-history panel, HTML report viewer, walkthrough) are not ported. Users who need them stay on VS Code; Zed users rely on LSP-driven feedback and the task runner.
 
