@@ -1049,7 +1049,7 @@ Each entry under `command.capture:` must use exactly one of:
 ```
 tarn run [PATH...] [OPTIONS]       Run test files
 tarn bench <PATH> [OPTIONS]        Benchmark a step
-tarn validate [PATH...] [--format] Validate YAML (--format human|json)
+tarn validate [PATH...] [--format] [--env NAME] [--var K=V]   Validate without running
 tarn lint [PATH...]                Flag brittle test patterns
 tarn fmt [PATH...] [--check]       Normalize Tarn YAML
 tarn list [PATH...]                List all tests
@@ -1169,7 +1169,8 @@ output.
 }
 ```
 
-- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Misspelled built-in calls are reported alongside the other problems whenever the YAML parses.
+- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Alongside them, whenever the YAML parses: misspelled built-in calls, `{{ capture.x }}` that no step the reference can see sets (setup captures are visible everywhere; each test, the flat `steps` and teardown add only their own; captures a `script:` assigns count, and `if:` / `unless:` may name an unset capture), and invalid JSONPath or regex in assertions and captures.
+- A `{{ env.x }}` that the file's resolved environment does not define is a warning with code `undefined_env`: validation often runs without the secrets a run gets. `tarn validate` takes `--env` and `--var` like `tarn run` to check against the same environment.
 - `line` and `column` (1-based) point at the offending key or value. A problem in a step that comes from an `include:`, or after one in the same list, points at that step list. `line`/`column` are absent only when no node can be named: an unreadable file or an include that cannot be resolved.
 - `code` is `yaml_syntax`, `tarn_parse` or `tarn_validation`; `warnings` holds brittle-pattern findings for files that load.
 - Exit code is `0` when every file is valid, `2` otherwise. The human format prints one `file:line:column: message` line per problem.

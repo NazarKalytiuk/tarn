@@ -399,7 +399,7 @@ Tarn ships `tarn fmt`, a canonical `.tarn.yaml` formatter.
 
 Two CLI subcommands return structured JSON for editors and CI.
 
-- `tarn validate --format json` emits `{"files": [{"file", "valid", "errors": [{"message", "line", "column"}]}]}`. YAML syntax errors carry precise `line` and `column` extracted from `serde_yaml`; semantic parser errors without a known location fall back to `message`-only (`line` and `column` are optional). Exit code is `0` when every file is valid, `2` otherwise. The default human format is unchanged.
+- `tarn validate --format json` emits `{"files": [{"file", "valid", "errors": [{"code", "message", "line", "column"}], "warnings": [...]}]}`. Every problem of a file is reported in one run, each with its 1-based `line` and `column`: unknown fields (with a suggestion), wrong types, bad durations or status codes, misspelled built-ins, `{{ capture.x }}` no earlier step sets, invalid JSONPath or regex. Fix them all before re-running. A `{{ env.x }}` the environment lacks is a warning (`undefined_env`); pass `--env` / `--var` as for `run`. Exit code is `0` when every file is valid, `2` otherwise.
 - `tarn env --json` dumps the resolved env chain with provenance. Inline vars declared in `tarn.config.yaml` environments are redacted against `redaction.env` (case-insensitive) so secrets never appear in stdout. The per-environment file field is `source_file` (matching the VS Code extension contract). Environments are sorted alphabetically. Exit code is `0` on success, `2` on configuration error.
 
 ## JSON Output

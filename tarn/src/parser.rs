@@ -5,6 +5,8 @@ use crate::parser_locations::{self, FileLocations, StepLocations};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod static_checks;
+
 const TOP_LEVEL_FIELDS: &[(&str, &str)] = &[
     ("version", "version"),
     ("name", "name"),
@@ -188,15 +190,24 @@ pub fn check_builtin_calls(content: &str, path: &Path) -> Result<(), TarnError> 
     let source = SourceMap::new(content, &value);
     expand_includes(&mut value, content, path)?;
     match bad_builtin_calls(&value).into_iter().next() {
-        Some(bad) => Err(builtin_problem(content, &source, bad).into_error(path)),
+        Some(bad) => {
+            let message = format!("{} at {}", bad.problem, bad.context);
+            Err(
+                template_problem(content, &source, &bad.expr, &bad.context, message)
+                    .into_error(path),
+            )
+        }
         None => Ok(()),
     }
 }
 
-/// Every `{{ $name }}` call in `content` (and what it includes) that no
-/// built-in answers, located at the call. Empty when the document does
-/// not parse or its includes do not resolve: [`load_str`] reports that.
-pub fn builtin_call_problems(content: &str, path: &Path) -> Vec<Problem> {
+/// Mistakes a run would only hit at the step, for `tarn validate` and
+/// editors: `{{ $name }}` calls no built-in answers, `{{ capture.x }}`
+/// that no step the reference can see sets, and invalid JSONPath or
+/// regex. Each is located at its node (a template at the call). Empty
+/// when the YAML does not parse or an include does not resolve:
+/// [`load_str`] reports that.
+pub fn static_problems(content: &str, path: &Path) -> Vec<Problem> {
     let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(content) else {
         return Vec::new();
     };
@@ -204,32 +215,88 @@ pub fn builtin_call_problems(content: &str, path: &Path) -> Vec<Problem> {
     if expand_includes(&mut value, content, path).is_err() {
         return Vec::new();
     }
-    bad_builtin_calls(&value)
+    let mut problems: Vec<Problem> = bad_builtin_calls(&value)
         .into_iter()
-        .map(|bad| builtin_problem(content, &source, bad))
-        .collect()
+        .map(|bad| {
+            let message = format!("{} at {}", bad.problem, bad.context);
+            template_problem(content, &source, &bad.expr, &bad.context, message)
+        })
+        .collect();
+    problems.extend(
+        static_checks::undefined_captures(&value)
+            .into_iter()
+            .map(|r| template_problem(content, &source, &r.expr, &r.at, r.message)),
+    );
+    if let Ok(test_file) = serde_yaml::from_value::<TestFile>(value) {
+        problems.extend(source.problems(static_checks::pattern_issues(&test_file)));
+    }
+    problems
 }
 
 fn bad_builtin_calls(value: &serde_yaml::Value) -> Vec<BadBuiltinCall> {
     let mut found = Vec::new();
-    check_structure_builtins(value, "root", &mut found);
+    visit_templates(value, &mut |expr, at| {
+        if let Some(problem) = crate::builtin::diagnose(expr) {
+            found.push(BadBuiltinCall {
+                expr: expr.to_string(),
+                problem,
+                context: at.to_string(),
+            });
+        }
+    });
     found
 }
 
-/// Locate `bad` at the call itself: the first `{{ expr }}` from the
-/// start of the node it is in. A call from an included file is located
-/// at the include.
-fn builtin_problem(content: &str, source: &SourceMap, bad: BadBuiltinCall) -> Problem {
-    let node = source.locate(&bad.context);
+/// Every `{{ env.NAME }}` in `content` (and what it includes) for which
+/// `is_defined(NAME)` is false, located at the reference. Empty when the
+/// document does not load far enough to tell.
+pub fn undefined_env_problems(
+    content: &str,
+    path: &Path,
+    is_defined: impl Fn(&str) -> bool,
+) -> Vec<Problem> {
+    let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(content) else {
+        return Vec::new();
+    };
+    let source = SourceMap::new(content, &value);
+    if expand_includes(&mut value, content, path).is_err() {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    visit_templates(&value, &mut |expr, at| {
+        let Some(name) = expr.strip_prefix("env.").map(str::trim) else {
+            return;
+        };
+        if !is_defined(name) {
+            let message = format!(
+                "`{{{{ {expr} }}}}` is not defined by the inline `env:`, the env files, the selected `--env` or `--var`"
+            );
+            problems.push(template_problem(content, &source, expr, at, message));
+        }
+    });
+    problems
+}
+
+/// A problem with the template `{{ expr }}` in the node at `at`, located
+/// at the first such template from the start of that node. One in an
+/// included step is located at its step list.
+fn template_problem(
+    content: &str,
+    source: &SourceMap,
+    expr: &str,
+    at: &str,
+    message: String,
+) -> Problem {
+    let node = source.locate(at);
     let call = node
         .and_then(|position| offset_of(content, position))
         .and_then(|start| {
-            crate::interpolation::find_template(&content[start..], &bad.expr)
+            crate::interpolation::find_template(&content[start..], expr)
                 .map(|offset| position_at(content, start + offset))
         });
     Problem {
         kind: ProblemKind::Validation,
-        message: format!("{} at {}", bad.problem, bad.context),
+        message,
         position: call.or(node),
     }
 }
@@ -723,12 +790,11 @@ fn canonical_key<'a>(key: &str, fields: &'a [(&str, &str)]) -> Option<&'a str> {
     })
 }
 
-/// Keys of the file, a test or a step whose values Tarn never
-/// interpolates, so `{{ $x }}` in them is plain text, not a call.
+/// Keys of a step whose values Tarn never interpolates, so `{{ $x }}`
+/// in them is plain text, not a call.
 const UNINTERPOLATED_KEYS: &[&str] = &["name", "description", "tags", "script"];
 
-/// Keys of the file or a test that hold steps (or, for `tests`, test
-/// groups) rather than data.
+/// Keys of the file that hold steps.
 const STEP_CONTAINER_KEYS: &[&str] = &["setup", "teardown", "steps"];
 
 /// A `{{ $… }}` call no built-in answers, found by
@@ -742,71 +808,95 @@ struct BadBuiltinCall {
     context: String,
 }
 
-/// The file root, a test group or a step: skips the uninterpolated keys
-/// and descends into step lists and test groups structurally.
-fn check_structure_builtins(
-    value: &serde_yaml::Value,
-    context: &str,
-    found: &mut Vec<BadBuiltinCall>,
-) {
-    let Some(map) = value.as_mapping() else {
-        check_data_builtins(value, context, found);
+/// Call `visit(expr, at)` for every `{{ expr }}` Tarn interpolates in a
+/// test file: in `defaults` and in every step, but not in the names,
+/// descriptions, tags, scripts or the `env:` block, which are used as
+/// written.
+fn visit_templates(root: &serde_yaml::Value, visit: &mut dyn FnMut(&str, &str)) {
+    let Some(map) = root.as_mapping() else {
         return;
     };
-    for (key, item) in map {
+    if let Some(defaults) = mapping_value(map, "defaults") {
+        visit_data_templates(defaults, "root.defaults", visit);
+    }
+    for section in STEP_CONTAINER_KEYS {
+        visit_step_list_templates(
+            mapping_value(map, section),
+            &format!("root.{section}"),
+            visit,
+        );
+    }
+    for (name, group) in mapping_value(map, "tests")
+        .and_then(|t| t.as_mapping())
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = name.as_str() else {
+            continue;
+        };
+        let steps = group.as_mapping().and_then(|g| mapping_value(g, "steps"));
+        visit_step_list_templates(steps, &format!("root.tests.{name}.steps"), visit);
+    }
+}
+
+fn visit_step_list_templates(
+    steps: Option<&serde_yaml::Value>,
+    at: &str,
+    visit: &mut dyn FnMut(&str, &str),
+) {
+    for (index, step) in steps
+        .and_then(|s| s.as_sequence())
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        visit_step_templates(step, &format!("{at}[{index}]"), &[], visit);
+    }
+}
+
+/// The templates of one step, except under its keys in `skip` and
+/// those Tarn never interpolates.
+fn visit_step_templates(
+    step: &serde_yaml::Value,
+    at: &str,
+    skip: &[&str],
+    visit: &mut dyn FnMut(&str, &str),
+) {
+    for (key, value) in step.as_mapping().into_iter().flatten() {
         let Some(key) = key.as_str() else {
             continue;
         };
-        let here = format!("{context}.{key}");
-        if UNINTERPOLATED_KEYS.contains(&key) {
-            continue;
-        }
-        if STEP_CONTAINER_KEYS.contains(&key) {
-            for (index, step) in item.as_sequence().into_iter().flatten().enumerate() {
-                check_structure_builtins(step, &format!("{here}[{index}]"), found);
-            }
-        } else if key == "tests" {
-            for (name, group) in item.as_mapping().into_iter().flatten() {
-                let name = name.as_str().unwrap_or("?");
-                check_structure_builtins(group, &format!("{here}.{name}"), found);
-            }
-        } else {
-            check_data_builtins(item, &here, found);
+        if !UNINTERPOLATED_KEYS.contains(&key) && !skip.contains(&key) {
+            visit_data_templates(value, &format!("{at}.{key}"), visit);
         }
     }
 }
 
-/// Any value Tarn interpolates: every string in it, keys included.
-fn check_data_builtins(value: &serde_yaml::Value, context: &str, found: &mut Vec<BadBuiltinCall>) {
+/// Every string in `value`, keys included; a templated key is reported
+/// at its mapping.
+fn visit_data_templates(value: &serde_yaml::Value, at: &str, visit: &mut dyn FnMut(&str, &str)) {
     match value {
         serde_yaml::Value::String(text) => {
             for expr in crate::interpolation::find_unresolved(text) {
-                if let Some(problem) = crate::builtin::diagnose(&expr) {
-                    found.push(BadBuiltinCall {
-                        expr,
-                        problem,
-                        context: context.to_string(),
-                    });
-                }
+                visit(&expr, at);
             }
         }
         serde_yaml::Value::Sequence(items) => {
             for (index, item) in items.iter().enumerate() {
-                check_data_builtins(item, &format!("{context}[{index}]"), found);
+                visit_data_templates(item, &format!("{at}[{index}]"), visit);
             }
         }
         serde_yaml::Value::Mapping(map) => {
             for (key, item) in map {
+                visit_data_templates(key, at, visit);
                 let here = match key.as_str() {
-                    Some(k) => format!("{context}.{k}"),
-                    None => context.to_string(),
+                    Some(k) => format!("{at}.{k}"),
+                    None => at.to_string(),
                 };
-                // A templated key is reported at its mapping.
-                check_data_builtins(key, context, found);
-                check_data_builtins(item, &here, found);
+                visit_data_templates(item, &here, visit);
             }
         }
-        serde_yaml::Value::Tagged(tagged) => check_data_builtins(&tagged.value, context, found),
+        serde_yaml::Value::Tagged(tagged) => visit_data_templates(&tagged.value, at, visit),
         _ => {}
     }
 }
@@ -1883,12 +1973,18 @@ fn check_status(
     let valid = bytes.len() == 3
         && (b'1'..=b'5').contains(&bytes[0])
         && bytes[1..].eq_ignore_ascii_case(b"xx");
-    if !valid {
-        issues.push(
-            at,
-            format!("{field}: invalid status shorthand '{shorthand}': use a class from 1xx to 5xx, e.g. \"2xx\", or a number"),
-        );
+    if valid {
+        return;
     }
+    let message = if shorthand.trim().parse::<u16>().is_ok() {
+        format!(
+            "{field}: status \"{shorthand}\" is a string, which never equals a status code; write the number: {}",
+            shorthand.trim()
+        )
+    } else {
+        format!("{field}: invalid status shorthand '{shorthand}': use a class from 1xx to 5xx, e.g. \"2xx\", or a number")
+    };
+    issues.push(at, message);
 }
 
 /// Semantic constraints on a parsed [`TestFile`] that its shape cannot
@@ -2076,6 +2172,10 @@ steps:
             (
                 step("    assert:\n      status: \"6xx\"\n"),
                 "invalid status shorthand '6xx'",
+            ),
+            (
+                step("    assert:\n      status: \"200\"\n"),
+                "step 's' assert.status: status \"200\" is a string, which never equals a status code; write the number: 200",
             ),
             (
                 step("    poll:\n      until: { status: ok }\n      interval: 1s\n      max_attempts: 2\n"),

@@ -46,7 +46,7 @@ steps:
     assert:
       status: 200
       body:
-        "$.headers.X-Custom-Header": "tarn-test-value"
+        "$.headers['X-Custom-Header']": "tarn-test-value"
 
   - name: Status code endpoint
     request:
