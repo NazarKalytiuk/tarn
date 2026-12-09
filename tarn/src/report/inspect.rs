@@ -528,14 +528,26 @@ fn build_step_view(
     }))
 }
 
+/// The report entry for `file_name`: the same string, or failing that
+/// the same file (a relative name is read from the current directory,
+/// as the report's relative names are).
 fn find_file<'a>(report: &'a Value, file_name: &str) -> Result<&'a Value, InspectError> {
-    report
+    let files = report
         .get("files")
         .and_then(Value::as_array)
-        .and_then(|files| {
-            files
-                .iter()
-                .find(|f| f.get("file").and_then(Value::as_str) == Some(file_name))
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let name_of = |f: &Value| f.get("file").and_then(Value::as_str).map(str::to_owned);
+    let wanted = crate::project::absolute_path(std::path::Path::new(file_name));
+    files
+        .iter()
+        .find(|f| name_of(f).as_deref() == Some(file_name))
+        .or_else(|| {
+            files.iter().find(|f| {
+                name_of(f).is_some_and(|name| {
+                    crate::project::absolute_path(std::path::Path::new(&name)) == wanted
+                })
+            })
         })
         .ok_or_else(|| InspectError::UnknownFile(file_name.to_string()))
 }

@@ -101,7 +101,7 @@ tarn rerun --failed                   # replay only failing (file, test) pairs
 tarn diff prev last                   # confirm fixed / new / persistent
 ```
 
-`tarn failures` groups by root-cause fingerprint and collapses `skipped_due_to_failed_capture` cascades into their upstream entry &mdash; one failing step with five downstream skips surfaces as one entry with `cascades: 5`, not six. `tarn inspect` supports run-id aliases `last` / `latest` / `@latest` / `prev` and drills into one record via `FILE[::TEST[::STEP]]`. `tarn rerun --failed` reuses the source run's `--env` and `--var` values (explicit ones on the rerun win) and stamps `rerun_source` onto the new report. `tarn diff prev last` buckets failure fingerprints into `new` / `fixed` / `persistent` so you can confirm a patch without re-reading the full report.
+`tarn failures` groups by root-cause fingerprint and collapses `skipped_due_to_failed_capture` cascades into their upstream entry &mdash; one failing step with five downstream skips surfaces as one entry with `cascades: 5`, not six. `tarn inspect` takes the run like the other commands (`--run last`, or as the first argument; the latest run by default), supports the aliases `last` / `latest` / `@latest` / `prev` and drills into one record via `FILE[::TEST[::STEP]]`. `tarn rerun --failed` reuses the source run's `--env` and `--var` values (explicit ones on the rerun win) and stamps `rerun_source` onto the new report. `tarn diff prev last` buckets failure fingerprints into `new` / `fixed` / `persistent` so you can confirm a patch without re-reading the full report.
 
 Reach for `.tarn/runs/<run_id>/report.json` only when `failures` + `inspect` cannot answer the question. See [`plugin/skills/tarn-api-testing/SKILL.md`](./plugin/skills/tarn-api-testing/SKILL.md) (Failures-First Loop) and [`docs/TROUBLESHOOTING.md`](./docs/TROUBLESHOOTING.md) for the canonical agent-facing guidance, including a worked example of a mutation endpoint whose response shape changed from `{"uuid": "..."}` to `{"request": {"uuid": "..."}}` and the `$.uuid` &rarr; `$.request.uuid` fix.
 
@@ -1054,12 +1054,14 @@ tarn lint [PATH...]                Flag brittle test patterns
 tarn fmt [PATH...] [--check]       Normalize Tarn YAML
 tarn list [PATH...]                List all tests
 tarn summary <PATH|->              Re-render a prior JSON report (llm/compact)
-tarn import-hurl <PATH>            Convert common-case Hurl files to Tarn
+tarn import-hurl <PATH> [--force]  Convert common-case Hurl files to Tarn
 tarn init                          Scaffold a new project
 tarn update                        Update to the latest version
 tarn update --check                Check for updates without installing
 tarn completions <SHELL>           Generate shell completions
 ```
+
+Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/api run`).
 
 `PATH...` is any mix of test files, directories (searched recursively for `*.tarn.yaml` and `*.tarn.yml`) and glob patterns; quoted globs such as `'tests/**/*.tarn.yaml'` are expanded by Tarn, so they work on Windows too. Without a path, commands use the project's `test_dir`.
 
@@ -1067,11 +1069,11 @@ tarn completions <SHELL>           Generate shell completions
 
 | Flag | Description |
 |------|-------------|
-| `--format <FORMAT>` | Repeatable. Supports `human`, `json`, `junit`, `tap`, `html`, `curl`, `curl-all`, `compact`, `llm`, or `FORMAT=PATH`. When omitted, tarn picks `human` on a TTY and `llm` when stdout is piped. |
+| `--format <FORMAT>` | Repeatable. Supports `human`, `json`, `junit`, `tap`, `html`, `curl`, `curl-all`, `compact`, `llm`, or `FORMAT=PATH`. When omitted, tarn picks `human` on a TTY and `llm` when stdout is piped. `html` without a path opens the report in the browser on a terminal and prints it when stdout is piped. |
 | `--json-mode <MODE>` | For JSON outputs: `verbose` (default) or `compact` |
 | `--tag <TAGS>` | Filter by tag (comma-separated, AND logic) |
 | `--select <FILE[::TEST[::STEP]]>` | Narrow execution to specific files, tests, or steps (repeatable; ANDs with `--tag`) |
-| `--test-filter <NAME>` / `--step-filter <INDEX\|NAME>` | Same as `--select` applied to every discovered file |
+| `--test-filter <NAME>` / `--step-filter <INDEX\|NAME>` | Same as `--select` applied to every discovered file; cannot be combined with `--select` |
 | `--pass-with-no-tests` | Exit 0 when the filters above match no test. By default such a run fails with exit code 2, so a typo in a filter cannot turn CI green. Files the filters exclude are not run (not even their `setup:`) and are left out of the report. |
 | `--var <KEY=VALUE>` | Override env variables (repeatable) |
 | `--env <NAME>` | Load `tarn.env.{name}.yaml` |
@@ -1084,7 +1086,7 @@ tarn completions <SHELL>           Generate shell completions
 | `--dry-run` | Print each interpolated request (method, URL, headers, body; secrets redacted) without sending anything. `delay:` and polling are skipped, `{{ capture.* }}` stays as a placeholder (captures need real responses), and a missing env key still fails the step. |
 | `-w, --watch` | Re-run on file changes |
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
-| `-j, --jobs <N>` | Number of parallel workers (default: CPU count) |
+| `-j, --jobs <N>` | Number of parallel workers (default: CPU count); implies `--parallel` |
 | `--no-parallel-warning` | Suppress the `--parallel` isolation warning (use in CI after the suite is audited) |
 
 ### Examples
@@ -1175,9 +1177,9 @@ output.
 - `code` is `yaml_syntax`, `tarn_parse` or `tarn_validation`; `warnings` holds brittle-pattern findings for files that load.
 - Exit code is `0` when every file is valid, `2` otherwise. The human format prints one `file:line:column: message` line per problem.
 
-### Environment Discovery (`tarn env --json`)
+### Environment Discovery (`tarn env --format json`)
 
-`tarn env --json` prints the project's named environments in a stable schema so editors can populate pickers and previews:
+`tarn env --format json` (or `--json`) prints the project's named environments in a stable schema so editors can populate pickers and previews:
 
 ```json
 {
@@ -1196,7 +1198,7 @@ output.
 }
 ```
 
-Inline `vars` from `tarn.config.yaml` are redacted when the key matches `redaction.env` (case-insensitive), so `tarn env --json` never prints literal secrets. Environments are sorted alphabetically by name.
+Inline `vars` from `tarn.config.yaml` are redacted when the key matches `redaction.env` (case-insensitive), so `tarn env --format json` never prints literal secrets. Environments are sorted alphabetically by name.
 
 ### Parallel Execution
 
