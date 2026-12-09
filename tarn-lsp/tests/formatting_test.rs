@@ -41,7 +41,7 @@ const NON_CANONICAL: &str = "steps:\n- request:\n    url: http://localhost:3000/
 /// The canonical version of the fixture above. Used as the
 /// "already-formatted" input for the no-op assertion and as the
 /// expected output of formatting the non-canonical fixture.
-const CANONICAL: &str = "name: reorder me\nsteps:\n- name: ping\n  request:\n    method: GET\n    url: http://localhost:3000/ping\n";
+const CANONICAL: &str = "name: reorder me\n\nsteps:\n  - name: ping\n    request:\n      method: GET\n      url: http://localhost:3000/ping\n";
 
 /// Unparseable YAML: a `[` with no matching `]`. `serde_yaml` rejects
 /// this outright and `tarn::format::format_document` returns identity +

@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
 name: Demo server redirects
+
 steps:
   - name: Follow a single redirect
     request:
@@ -16,7 +17,7 @@ steps:
         url: "{{ env.base_url }}/health"
         count: 1
       body:
-        "$.status": "ok"
+        "$.status": ok
 
   - name: Follow a redirect chain
     request:

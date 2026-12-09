@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
 name: Demo server authenticated user lifecycle
+
 setup:
   - name: Login
     request:
@@ -11,6 +12,12 @@ setup:
     capture:
       token: "$.token"
 
+teardown:
+  - name: Cleanup
+    request:
+      method: POST
+      url: "{{ env.base_url }}/test/cleanup"
+
 steps:
   - name: Create a user
     request:
@@ -19,10 +26,10 @@ steps:
       headers:
         Authorization: "Bearer {{ capture.token }}"
       body:
-        name: "Lifecycle User"
+        name: Lifecycle User
         email: "lifecycle.{{ $random_hex(4) }}@example.com"
-        role: "reader"
-        tags: ["smoke", "demo"]
+        role: reader
+        tags: [smoke, demo]
     capture:
       user_id: "$.id"
       created_at: "$.createdAt"
@@ -40,11 +47,11 @@ steps:
       headers:
         Authorization: "Bearer {{ capture.token }}"
       body:
-        role: "admin"
+        role: admin
     assert:
       status: 200
       body:
-        "$.role": "admin"
+        "$.role": admin
 
   - name: Read the user back
     request:
@@ -57,9 +64,3 @@ steps:
       body:
         "$.id": "{{ capture.user_id }}"
         "$.deletedAt": null
-
-teardown:
-  - name: Cleanup
-    request:
-      method: POST
-      url: "{{ env.base_url }}/test/cleanup"

@@ -1,4 +1,5 @@
 name: Health check
+
 steps:
   - name: GET /health
     request:

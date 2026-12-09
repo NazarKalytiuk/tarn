@@ -1,13 +1,13 @@
-name: "Authentication Flow"
-description: "Tests login and authorization"
+name: Authentication Flow
+description: Tests login and authorization
 tags: [auth]
 
 env:
-  base_url: "http://localhost:3000"
+  base_url: http://localhost:3000
 
 defaults:
   headers:
-    Content-Type: "application/json"
+    Content-Type: application/json
 
 steps:
   - name: Login with valid credentials
@@ -15,8 +15,8 @@ steps:
       method: POST
       url: "{{ env.base_url }}/auth/login"
       body:
-        email: "admin@example.com"
-        password: "password123"
+        email: admin@example.com
+        password: password123
     capture:
       token: "$.token"
     assert:
@@ -40,13 +40,13 @@ steps:
     assert:
       status: 401
       body:
-        "$.error": "unauthorized"
+        "$.error": unauthorized
 
   - name: Login with missing email
     request:
       method: POST
       url: "{{ env.base_url }}/auth/login"
       body:
-        password: "password123"
+        password: password123
     assert:
       status: 422

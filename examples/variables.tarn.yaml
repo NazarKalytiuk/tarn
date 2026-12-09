@@ -1,14 +1,14 @@
-name: "Variable and Built-in Functions Demo"
-description: "Demonstrates env vars, captures, and built-in functions"
+name: Variable and Built-in Functions Demo
+description: Demonstrates env vars, captures, and built-in functions
 tags: [demo, variables]
 
 env:
-  base_url: "http://localhost:3000"
-  admin_email: "admin@example.com"
+  base_url: http://localhost:3000
+  admin_email: admin@example.com
 
 defaults:
   headers:
-    Content-Type: "application/json"
+    Content-Type: application/json
 
 steps:
   - name: Login with env variable
@@ -17,7 +17,7 @@ steps:
       url: "{{ env.base_url }}/auth/login"
       body:
         email: "{{ env.admin_email }}"
-        password: "password123"
+        password: password123
     capture:
       token: "$.token"
     assert:
@@ -30,16 +30,16 @@ steps:
       headers:
         Authorization: "Bearer {{ capture.token }}"
       body:
-        name: "Random User"
+        name: Random User
         email: "user_{{ $random_hex(8) }}@example.com"
-        role: "viewer"
+        role: viewer
     capture:
       user_id: "$.id"
       user_email: "$.email"
     assert:
       status: 201
       body:
-        "$.name": "Random User"
+        "$.name": Random User
         "$.email": { contains: "@example.com" }
 
   - name: Verify captured user_id works

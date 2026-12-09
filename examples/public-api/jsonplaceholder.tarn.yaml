@@ -6,8 +6,8 @@ env:
 
 defaults:
   headers:
-    Content-Type: "application/json"
-    Accept: "application/json"
+    Content-Type: application/json
+    Accept: application/json
   timeout: 10000
 
 tests:
@@ -67,15 +67,15 @@ tests:
           method: POST
           url: "{{ env.base_url }}/posts"
           body:
-            title: "Tarn test post"
-            body: "Created by Tarn API testing tool"
+            title: Tarn test post
+            body: Created by Tarn API testing tool
             userId: 1
         capture:
           post_id: "$.id"
         assert:
           status: 201
           body:
-            "$.title": "Tarn test post"
+            "$.title": Tarn test post
             "$.userId": 1
             "$.id": { type: number }
 
@@ -85,24 +85,24 @@ tests:
           url: "{{ env.base_url }}/posts/{{ capture.post_id }}"
           body:
             id: "{{ capture.post_id }}"
-            title: "Updated post"
-            body: "Updated by Tarn"
+            title: Updated post
+            body: Updated by Tarn
             userId: 1
         assert:
           status: 200
           body:
-            "$.title": "Updated post"
+            "$.title": Updated post
 
       - name: Patch the post
         request:
           method: PATCH
           url: "{{ env.base_url }}/posts/{{ capture.post_id }}"
           body:
-            title: "Patched title"
+            title: Patched title
         assert:
           status: 200
           body:
-            "$.title": "Patched title"
+            "$.title": Patched title
 
       - name: Delete the post
         request:

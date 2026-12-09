@@ -5529,7 +5529,7 @@ steps:
 
         let formatted = std::fs::read_to_string(&file_path).unwrap();
         assert!(formatted.contains(
-            "- name: Check\n  request:\n    method: GET\n    url: http://localhost:3000\n"
+            "  - name: Check\n    request:\n      method: GET\n      url: http://localhost:3000\n"
         ));
     }
 
