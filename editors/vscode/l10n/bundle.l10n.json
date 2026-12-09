@@ -12,6 +12,7 @@
   "$(list-flat) All runs": "$(list-flat) All runs",
   "$(play) Run": "$(play) Run",
   "$(play) Run step": "$(play) Run step",
+  "$(play) Run {0}": "$(play) Run {0}",
   "$(rocket) All templates (recommended)": "$(rocket) All templates (recommended)",
   "$(symbol-variable) env · {0}": "$(symbol-variable) env · {0}",
   "$(sync~spin) Tarn {0}": "$(sync~spin) Tarn {0}",

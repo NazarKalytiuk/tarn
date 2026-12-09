@@ -256,6 +256,10 @@
       "required": ["name", "description", "status", "duration_ms", "steps"],
       "properties": {
         "name": { "type": "string" },
+        "case_of": {
+          "type": "string",
+          "description": "For a case of a parameterized test (`cases:` / `matrix:`), the name the test is written under; `name` is then the case's own, `TEST [k=v, ...]`. Absent otherwise."
+        },
         "description": { "type": ["string", "null"] },
         "status": { "$ref": "#/$defs/status" },
         "duration_ms": { "type": "integer", "minimum": 0 },

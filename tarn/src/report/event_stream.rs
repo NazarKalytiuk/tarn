@@ -713,6 +713,7 @@ mod tests {
             step_results: vec![passing_step("s1")],
             captures: HashMap::new(),
             teardown_results: vec![],
+            case_of: None,
         };
         stream.emit_test_completed("a.tarn.yaml", &test);
         let lines = read_lines(&path);

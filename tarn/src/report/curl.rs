@@ -224,6 +224,7 @@ mod tests {
                 step_results: vec![step],
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         }

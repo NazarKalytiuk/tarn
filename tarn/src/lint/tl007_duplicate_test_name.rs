@@ -89,6 +89,7 @@ mod tests {
                     teardown: Vec::new(),
                     skip: None,
                     only: false,
+                    case_of: None,
                     serial_only: false,
                 },
             );

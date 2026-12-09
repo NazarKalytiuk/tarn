@@ -323,7 +323,9 @@ export function mergeScopedWithAst(
     });
   }
   for (const test of scoped.tests) {
-    const astTest = astTestsByName.get(test.name);
+    // Each case of a parameterized test is a test of its own, anchored
+    // at the test it is written as.
+    const astTest = astTestsByName.get(test.case_of ?? test.name);
     const stepAstByName = new Map<string, StepRange>();
     const teardownAstByName = new Map<string, StepRange>();
     if (astTest) {
@@ -342,6 +344,7 @@ export function mergeScopedWithAst(
       ...(test.teardown && test.teardown.length > 0
         ? { teardown: mergeSteps(test.teardown, teardownAstByName) }
         : {}),
+      ...(test.case_of !== undefined ? { caseOf: test.case_of } : {}),
     });
   }
 

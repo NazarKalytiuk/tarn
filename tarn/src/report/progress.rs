@@ -593,6 +593,7 @@ mod tests {
             }],
             captures: HashMap::new(),
             teardown_results: vec![],
+            case_of: None,
         }
     }
 

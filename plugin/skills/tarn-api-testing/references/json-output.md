@@ -62,6 +62,8 @@ Structured output from `tarn run --format json`. Designed for programmatic consu
 
 `teardown` lists the test's own teardown steps and is present only when the test has one. A failed teardown step fails the test.
 
+A case of a parameterized test (`cases:` / `matrix:`) is a test of its own: `name` is `TEST [k=v, ...]` and `case_of` is the name it is written under. `case_of` is absent for other tests.
+
 `captures` shows all captured values at the end of the test group. Missing or failed captures appear as `null`.
 
 ## Step Result

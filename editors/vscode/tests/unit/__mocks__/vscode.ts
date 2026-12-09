@@ -27,6 +27,27 @@ export interface Disposable {
   dispose(): void;
 }
 
+export class CodeLens {
+  constructor(
+    public readonly range: Range,
+    public readonly command?: { title: string; command: string; arguments?: unknown[] },
+  ) {}
+}
+
+export class EventEmitter<T> {
+  private readonly listeners: Array<(value: T) => void> = [];
+  readonly event = (listener: (value: T) => void): Disposable => {
+    this.listeners.push(listener);
+    return { dispose: () => undefined };
+  };
+  fire(value: T): void {
+    for (const listener of this.listeners) listener(value);
+  }
+  dispose(): void {
+    this.listeners.length = 0;
+  }
+}
+
 /**
  * Minimal `vscode.CancellationToken` implementation good enough for
  * the NAZ-279 MCP backend unit tests. The real VS Code token fires an
@@ -219,6 +240,8 @@ export default {
   Location,
   MarkdownString,
   TestMessage,
+  CodeLens,
+  EventEmitter,
   CancellationTokenSource,
   Uri,
   workspace,

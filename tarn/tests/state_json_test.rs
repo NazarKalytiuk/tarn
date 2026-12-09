@@ -61,6 +61,7 @@ fn mk_run(passing: bool) -> RunResult {
                 }],
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         }],

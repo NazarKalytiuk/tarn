@@ -468,6 +468,7 @@ fn golden_run_result() -> RunResult {
                 ],
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![StepResult {
                 name: "Cleanup".into(),
@@ -11242,4 +11243,114 @@ fn only_runs_the_focused_tests_and_reports_the_rest_skipped() {
         stderr.contains("test 'runs' is marked `only: true` and --forbid-only is set"),
         "{stderr}"
     );
+}
+
+#[test]
+fn each_case_of_a_parameterized_test_runs_as_a_test_of_its_own() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("cases.tarn.yaml");
+    fs::write(
+        &path,
+        format!(
+            r#"name: cases
+tests:
+  lookup:
+    matrix:
+      kind: [user, team]
+      id: [1, 2]
+    steps:
+      - name: "GET {{{{ params.kind }}}}"
+        request:
+          method: GET
+          url: "{url}/{{{{ params.kind }}}}s/{{{{ params.id }}}}"
+        assert:
+          status: 200
+          body:
+            "$.path": {{ ends_with: "/{{{{ params.kind }}}}s/{{{{ params.id }}}}" }}
+  plain:
+    steps:
+      - name: other
+        request: {{ method: GET, url: "{url}/plain" }}
+"#,
+            url = server.url()
+        ),
+    )
+    .unwrap();
+    let file = path.display().to_string();
+
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let tests: Vec<serde_json::Value> = report["files"][0]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| json!([t["name"], t["case_of"], t["status"]]))
+        .collect();
+    assert_eq!(
+        tests,
+        vec![
+            json!(["lookup [kind=user, id=1]", "lookup", "PASSED"]),
+            json!(["lookup [kind=user, id=2]", "lookup", "PASSED"]),
+            json!(["lookup [kind=team, id=1]", "lookup", "PASSED"]),
+            json!(["lookup [kind=team, id=2]", "lookup", "PASSED"]),
+            json!(["plain", null, "PASSED"]),
+        ]
+    );
+
+    // The written name selects every case; a case's name selects it alone.
+    let selected = |select: &str| -> Vec<String> {
+        let output = tarn()
+            .args([
+                "run",
+                &file,
+                "--select",
+                select,
+                "--format",
+                "json",
+                "--no-last-run-json",
+            ])
+            .output()
+            .unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("json report");
+        report["files"][0]["tests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        selected(&format!("{file}::lookup")),
+        [
+            "lookup [kind=user, id=1]",
+            "lookup [kind=user, id=2]",
+            "lookup [kind=team, id=1]",
+            "lookup [kind=team, id=2]"
+        ]
+    );
+    assert_eq!(
+        selected(&format!("{file}::lookup [kind=team, id=1]")),
+        ["lookup [kind=team, id=1]"]
+    );
+
+    let output = tarn()
+        .args(["list", &file, "--format", "json"])
+        .output()
+        .unwrap();
+    let listed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let listed: Vec<serde_json::Value> = listed["files"][0]["tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| json!([t["name"], t["case_of"]]))
+        .collect();
+    assert_eq!(listed[0], json!(["lookup [kind=user, id=1]", "lookup"]));
+    assert_eq!(listed[4], json!(["plain", null]));
 }

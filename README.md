@@ -353,6 +353,53 @@ tests:
 - Human output marks such steps `⊘ … (skipped)` and counts them apart: `Results: 3 passed, 2 skipped`.
 - An `only:` left in a commit hides the rest of the file. Run CI with `tarn run --forbid-only`: it exits 2, naming each test marked `only`, before anything runs.
 
+### Parameterized tests
+
+Give a named test `cases:`, a list of parameter sets, to run it once per set. `{{ params.NAME }}` anywhere in the test is replaced with the set's value:
+
+```yaml
+tests:
+  create_user_rejects_bad_input:
+    cases:
+      - { name: "", email: "ann@example.com", field: name }
+      - { name: "Bob", email: "not-an-email", field: email }
+    steps:
+      - name: POST /users
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          headers: { Authorization: "Bearer {{ capture.token }}" }
+          body: { name: "{{ params.name }}", email: "{{ params.email }}" }
+        assert:
+          status: 422
+          body:
+            "$.details[0].field": "{{ params.field }}"
+```
+
+`matrix:` runs every combination of its lists instead, the first parameter varying slowest. This runs four tests:
+
+```yaml
+tests:
+  pages:
+    matrix:
+      page: [1, 2]
+      per_page: [10, 50]
+    steps:
+      - name: GET /users
+        request:
+          method: GET
+          url: "{{ env.base_url }}/users"
+          query: { page: "{{ params.page }}", per_page: "{{ params.per_page }}" }
+        assert:
+          status: 200
+```
+
+- Each case is a test of its own, named `TEST [k=v, ...]` (`pages [page=2, per_page=10]`): it has its own captures, cookies and `teardown`, and is reported on its own. Reports give the written name in `case_of`.
+- `--select FILE::TEST` runs every case; `--select "FILE::TEST [k=v, ...]"` runs one. `tarn list` shows the cases.
+- Parameters are replaced when the file is loaded, as the `with:` of an `include:` is. A template that is the whole value keeps the value's type, so `status: "{{ params.code }}"` gets a number; inside a longer string the value is written as text (a list or mapping as JSON, `null` as nothing).
+- Every case must set every parameter the test uses, and two cases may not end up with the same name. `tarn validate` reports either at the case.
+- Use `cases` or `matrix`, not both. Parameter names use letters, digits and `_`.
+
 ### Query parameters
 
 Put query parameters in `query:` instead of building them into `url`. Templates in keys and values are resolved first, then both are percent-encoded, so a value with a space, `&`, `=`, `/` or non-ASCII text cannot break the URL:

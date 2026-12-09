@@ -121,7 +121,7 @@
               <li><code class="ic">cookies</code> &mdash; Cookie handling policy: "auto" (default), "off", or "per-test"</li>
               <li><code class="ic">setup</code> &mdash; Steps run before all tests</li>
               <li><code class="ic">teardown</code> &mdash; Steps run after all tests, even when they fail; they see the setup's captures</li>
-              <li><code class="ic">tests</code> &mdash; Named test groups with their own steps, and an optional <code class="ic">teardown</code> that runs after them however they end and sees their captures (the place to delete what the test created). A test marked <code class="ic">skip: true</code> (or <code class="ic">skip: "reason"</code>) does not run; <code class="ic">only: true</code> runs just the marked tests of the file, and <code class="ic">tarn run --forbid-only</code> refuses it in CI</li>
+              <li><code class="ic">tests</code> &mdash; Named test groups with their own steps, and an optional <code class="ic">teardown</code> that runs after them however they end and sees their captures (the place to delete what the test created). A test marked <code class="ic">skip: true</code> (or <code class="ic">skip: "reason"</code>) does not run; <code class="ic">only: true</code> runs just the marked tests of the file, and <code class="ic">tarn run --forbid-only</code> refuses it in CI. A test with <code class="ic">cases:</code> (a list of parameter sets) or <code class="ic">matrix:</code> (every combination of some lists) runs once per set, with <code class="ic">{{ params.NAME }}</code> replaced by its values</li>
               <li><code class="ic">steps</code> &mdash; Flat (unnamed) steps (use this OR <code class="ic">tests</code>)</li>
             </ul>
 
