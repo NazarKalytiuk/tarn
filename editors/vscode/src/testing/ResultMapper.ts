@@ -7,6 +7,7 @@ import type {
   AssertionDetail,
   Location as TarnLocation,
 } from "../util/schemaGuards";
+import { isIntentionalSkip } from "../util/schemaGuards";
 import type { ParsedFile } from "../workspace/WorkspaceIndex";
 import { ids } from "./discovery";
 
@@ -56,7 +57,11 @@ function applyTest(parsed: ParsedFile, test: TestResult, ctx: MapContext): void 
     return;
   }
 
-  if (test.status === "PASSED") {
+  const skipped =
+    test.steps.length > 0 && test.steps.every((step) => isIntentionalSkip(step.failure_category));
+  if (test.status === "PASSED" && skipped) {
+    ctx.run.skipped(testItem);
+  } else if (test.status === "PASSED") {
     ctx.run.passed(testItem, test.duration_ms);
   } else {
     const messages = [
@@ -81,6 +86,10 @@ function applyStep(
 ): void {
   ctx.run.started(stepItem);
 
+  if (step.status === "PASSED" && isIntentionalSkip(step.failure_category)) {
+    ctx.run.skipped(stepItem);
+    return;
+  }
   if (step.status === "PASSED") {
     ctx.run.passed(stepItem, step.duration_ms);
     return;

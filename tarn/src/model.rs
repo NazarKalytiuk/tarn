@@ -256,6 +256,16 @@ pub struct TestGroup {
     #[serde(default)]
     pub teardown: Vec<Step>,
 
+    /// `skip: true` or `skip: "reason"`: the test is not run and each of
+    /// its steps is reported skipped. `Some("")` for `skip: true`.
+    #[serde(default, deserialize_with = "deserialize_skip")]
+    pub skip: Option<String>,
+
+    /// `only: true`: of this file's named tests, only those marked
+    /// `only` run; the others are reported skipped.
+    #[serde(default)]
+    pub only: bool,
+
     /// When `true`, this named test must never run concurrently with other
     /// work under `--parallel`. Since Tarn's parallelism unit is the file,
     /// a single `serial_only` test effectively pins the containing file
@@ -264,6 +274,21 @@ pub struct TestGroup {
     /// file-scoped).
     #[serde(default)]
     pub serial_only: bool,
+}
+
+/// `skip:` is `true`, `false` or the reason the test is skipped.
+fn deserialize_skip<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    match serde_yaml::Value::deserialize(deserializer)? {
+        serde_yaml::Value::Bool(true) => Ok(Some(String::new())),
+        serde_yaml::Value::Bool(false) => Ok(None),
+        serde_yaml::Value::String(reason) => Ok(Some(reason)),
+        _ => Err(serde::de::Error::custom(
+            "skip must be true, false or the reason the test is skipped",
+        )),
+    }
 }
 
 /// A single test step: one HTTP request + optional capture + assertions.

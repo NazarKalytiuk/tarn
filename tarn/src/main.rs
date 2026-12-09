@@ -617,6 +617,14 @@ struct RunFlags {
     #[arg(long = "pass-with-no-tests", help_heading = "Selection")]
     pass_with_no_tests: bool,
 
+    /// Refuse to run when a test is marked `only: true`
+    ///
+    /// `only:` makes a file run just the marked tests and report the
+    /// others skipped. In CI that is almost always a leftover from local
+    /// debugging; with this flag the run exits 2 naming each such test.
+    #[arg(long = "forbid-only", help_heading = "Selection")]
+    forbid_only: bool,
+
     /// Environment name (loads tarn.env.{name}.yaml)
     #[arg(long = "env", help_heading = "Environment")]
     env_name: Option<String>,
@@ -1108,6 +1116,18 @@ fn run_command(
     if files.is_empty() {
         eprintln!("No test files found");
         return 2;
+    }
+
+    if flags.forbid_only {
+        let focused = runner::tests_marked_only(&files);
+        if !focused.is_empty() {
+            for (file, test) in &focused {
+                eprintln!(
+                    "Error: {file}: test '{test}' is marked `only: true` and --forbid-only is set"
+                );
+            }
+            return 2;
+        }
     }
 
     if !flags.pass_with_no_tests {
@@ -4441,7 +4461,10 @@ fn list_files_human(files: &[String], tag_filter: &[String]) -> i32 {
                         .as_deref()
                         .map(|d| format!(" — {}", d))
                         .unwrap_or_default();
-                    println!("    {}{}", name, desc);
+                    let skipped = runner::mark_skip_reason(&tf, group)
+                        .map(|reason| format!(" (skipped: {reason})"))
+                        .unwrap_or_default();
+                    println!("    {}{}{}", name, desc, skipped);
                     for step in &group.steps {
                         println!("      - {}{}", step.name, list_kind_marker(step));
                     }
@@ -4535,6 +4558,9 @@ fn list_files_json(files: &[String], tag_filter: &[String]) -> i32 {
                             ),
                         );
                         obj.insert("steps".into(), serde_json::Value::Array(group_steps));
+                        if let Some(reason) = runner::mark_skip_reason(&tf, group) {
+                            obj.insert("skip_reason".into(), serde_json::Value::String(reason));
+                        }
                         if !group.teardown.is_empty() {
                             obj.insert(
                                 "teardown".into(),

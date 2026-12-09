@@ -332,6 +332,27 @@ tests:
 
 Use the file's `teardown` for what the whole file set up (a fixture created in `setup`, a final sweep), and a test's `teardown` for what that test created.
 
+### Skipping and focusing tests
+
+Mark a named test `skip: true`, or give the reason instead of `true`, to keep it in the file without running it. Mark one or more tests `only: true` to run just those while you work on them:
+
+```yaml
+tests:
+  create_user:
+    only: true          # run this one; the file's other tests are skipped
+    steps: [...]
+  export_report:
+    skip: "export service is down, see #42"
+    steps: [...]
+```
+
+- A test that does not run sends no request, and its `teardown` does not run. Each of its steps is reported skipped with the reason (`failure_category: skipped_by_mark`, `passed: true`), so the run stays green.
+- `only:` works within its file: tests in other files run as usual. `skip:` wins over `only:` on the same test.
+- The file's `setup` and `teardown` still run.
+- `tarn list` shows the reason next to each test that will not run (`skip_reason` in `--format json`).
+- Human output marks such steps `⊘ … (skipped)` and counts them apart: `Results: 3 passed, 2 skipped`.
+- An `only:` left in a commit hides the rest of the file. Run CI with `tarn run --forbid-only`: it exits 2, naming each test marked `only`, before anything runs.
+
 ### Query parameters
 
 Put query parameters in `query:` instead of building them into `url`. Templates in keys and values are resolved first, then both are percent-encoded, so a value with a space, `&`, `=`, `/` or non-ASCII text cannot break the URL:
@@ -1171,6 +1192,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--exclude-tag <TAGS>` | Skip tests with any of these tags (comma-separated) |
 | `--select <FILE[::TEST[::STEP]]>` | Narrow execution to specific files, tests, or steps (repeatable; ANDs with `--tag`) |
 | `--test-filter <NAME>` / `--step-filter <INDEX\|NAME>` | Same as `--select` applied to every discovered file; cannot be combined with `--select` |
+| `--forbid-only` | Exit 2 before running when any test is marked `only: true` (see [Skipping and focusing tests](#skipping-and-focusing-tests)). Meant for CI. |
 | `--pass-with-no-tests` | Exit 0 when the filters above match no test. By default such a run fails with exit code 2, so a typo in a filter cannot turn CI green. Files the filters exclude are not run (not even their `setup:`) and are left out of the report. |
 | `--var <KEY=VALUE>` | Override env variables (repeatable) |
 | `--env <NAME>` | Load `tarn.env.{name}.yaml` |
@@ -1348,7 +1370,7 @@ Event types, in order:
 
 - `file_started` &mdash; a test file has begun running
 - `step_started` &mdash; a step is about to run (`phase`, `test`, `step`, `step_index`, and `progress` for test steps), so a hung step is visible while it hangs
-- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "test_teardown" | "teardown"`; a test's own teardown steps carry its name in `test`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`
+- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "test_teardown" | "teardown"`; a test's own teardown steps carry its name in `test`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`; a passing step that was skipped on purpose (`if:`, `skip:` / `only:`, no `--allow-exec`) carries its `failure_category`
 - `test_finished` &mdash; a named test finished, with per-step counts
 - `file_finished` &mdash; a file finished, with its own summary
 - `done` &mdash; emitted once at the very end, carrying the aggregated summary for the whole run

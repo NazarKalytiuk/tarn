@@ -11122,3 +11122,124 @@ fn an_unresolved_query_param_fails_the_step_before_it_is_sent() {
     // Nothing was sent, so there is no response.
     assert_eq!(step.get("response"), None, "{stdout}");
 }
+
+fn marks_file(dir: &TempDir, url: &str, focus: bool) -> String {
+    let path = dir.path().join("marks.tarn.yaml");
+    let only = if focus { "    only: true\n" } else { "" };
+    fs::write(
+        &path,
+        format!(
+            r#"name: marks
+tests:
+  runs:
+{only}    steps:
+      - name: reachable
+        request: {{ method: GET, url: "{url}" }}
+        assert: {{ status: 200 }}
+  marked:
+    skip: "upstream is down, see #42"
+    steps:
+      - name: unreachable
+        request: {{ method: GET, url: "http://127.0.0.1:1/x" }}
+    teardown:
+      - name: never runs
+        request: {{ method: DELETE, url: "http://127.0.0.1:1/x" }}
+  other:
+    steps:
+      - name: also unreachable
+        request: {{ method: GET, url: "http://127.0.0.1:1/y" }}
+"#
+        ),
+    )
+    .unwrap();
+    path.display().to_string()
+}
+
+#[test]
+fn a_skipped_test_is_reported_skipped_and_never_sent() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = marks_file(&dir, &server.url(), false);
+    let output = tarn()
+        .args(["run", &file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // `other` fails to connect: only the marked test is skipped.
+    assert_eq!(output.status.code(), Some(3), "{stdout}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    let marked = &report["files"][0]["tests"][1];
+    assert_eq!(marked["name"], json!("marked"));
+    assert_eq!(marked["status"], json!("PASSED"));
+    assert_eq!(
+        marked.get("teardown"),
+        None,
+        "teardown must not run: {marked}"
+    );
+    let step = &marked["steps"][0];
+    assert_eq!(step["status"], json!("PASSED"));
+    assert_eq!(step["failure_category"], json!("skipped_by_mark"));
+    assert_eq!(step.get("response"), None);
+}
+
+#[test]
+fn only_runs_the_focused_tests_and_reports_the_rest_skipped() {
+    let server = EchoServer::start();
+    let dir = TempDir::new().unwrap();
+    let file = marks_file(&dir, &server.url(), true);
+
+    let output = tarn()
+        .args([
+            "run",
+            &file,
+            "--format",
+            "human",
+            "--no-last-run-json",
+            "--ndjson",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    let skipped: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "step_finished")
+        .map(|event| json!([event["test"], event["status"], event["failure_category"]]))
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![
+            json!(["runs", "PASSED", null]),
+            json!(["marked", "PASSED", "skipped_by_mark"]),
+            json!(["other", "PASSED", "skipped_by_mark"]),
+        ]
+    );
+
+    let output = tarn()
+        .args(["run", &file, "--format", "human", "--no-last-run-json"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("⊘ [3/3] also unreachable (skipped)\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("└─ another test in this file is marked `only`\n"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Results: 1 passed, 2 skipped"), "{stdout}");
+
+    let output = tarn()
+        .args(["run", &file, "--forbid-only", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("test 'runs' is marked `only: true` and --forbid-only is set"),
+        "{stderr}"
+    );
+}

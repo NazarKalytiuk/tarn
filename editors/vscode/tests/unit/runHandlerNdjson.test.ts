@@ -11,6 +11,7 @@ function fakeRun() {
     appendOutput: (text: string) => calls.push(`output ${text.trim()}`),
     started: (item: { id: string }) => calls.push(`started ${item.id}`),
     passed: (item: { id: string }) => calls.push(`passed ${item.id}`),
+    skipped: (item: { id: string }) => calls.push(`skipped ${item.id}`),
   } as unknown as vscode.TestRun;
   return { run, calls };
 }
@@ -72,5 +73,25 @@ describe("handleNdjsonEvent step_finished", () => {
     });
     // Index 1 of the test's teardown is not the test's step 1.
     expect(calls).toEqual(["output [tarn]   ✓ login teardown: DELETE /session (4ms)"]);
+  });
+});
+
+describe("handleNdjsonEvent step_finished for a skipped step", () => {
+  it("marks a step skipped on purpose as skipped, not passed", () => {
+    const calls = handle({
+      event: "step_finished",
+      file: "tests/users.tarn.yaml",
+      phase: "test",
+      test: "login",
+      step: "POST /session",
+      step_index: 1,
+      status: "PASSED",
+      duration_ms: 0,
+      failure_category: "skipped_by_mark",
+    });
+    expect(calls.filter((c) => !c.startsWith("output"))).toEqual([
+      `started ${stepId}`,
+      `skipped ${stepId}`,
+    ]);
   });
 });

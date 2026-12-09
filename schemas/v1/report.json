@@ -69,6 +69,7 @@
         "skipped_due_to_fail_fast",
         "skipped_by_condition",
         "skipped_by_policy",
+        "skipped_by_mark",
         "command_failed"
       ]
     },

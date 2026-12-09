@@ -62,6 +62,8 @@
 - `install.sh` accepts a version (`TARN_VERSION=v0.14.1` or `sh -s -- v0.14.1`) and supports Windows (Git Bash).
 - GitHub Action: new `args` input; runs on Windows and needs no `sudo`.
 - `tarn-mcp` and `tarn-lsp` answer `--version` and `--help` instead of waiting on stdin; other arguments (such as the `--stdio` editors pass) still start the server.
+- `skip: true` / `skip: "reason"` and `only: true` on a named test. A test that does not run sends nothing and skips its teardown; its steps are reported skipped with the reason (`failure_category: skipped_by_mark`, passing). `only:` works within its file. `tarn run --forbid-only` exits 2 when any test is marked `only`, for CI. `tarn list` shows the reason.
+- Human output marks steps skipped on purpose (`if:` / `unless:`, `skip:` / `only:`, a `command:` step without `--allow-exec`) as `⊘ … (skipped)` with the reason, and its summary counts them apart (`3 passed, 2 skipped`). Such passing steps now carry their `failure_category` in `--ndjson` `step_finished` events too.
 
 ### Changed
 

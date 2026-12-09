@@ -415,6 +415,26 @@ pub fn filters_select_any_step(
         })
 }
 
+/// Each `(file, test)` among `files` whose test is marked `only: true`,
+/// for `--forbid-only`. Files that fail to parse are left to the run.
+pub fn tests_marked_only(files: &[String]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .filter_map(|file| {
+            crate::parser::parse_file(Path::new(file))
+                .ok()
+                .map(|test_file| (file, test_file))
+        })
+        .flat_map(|(file, test_file)| {
+            test_file
+                .tests
+                .into_iter()
+                .filter(|(_, group)| group.only)
+                .map(move |(name, _)| (file.clone(), name))
+        })
+        .collect()
+}
+
 /// Number of test-phase steps of one file that the tag filter and
 /// selectors keep. Zero means the run would execute nothing from this
 /// file, not even its setup.
@@ -717,6 +737,7 @@ pub fn run_file_with_observers(
                     steps: filter_steps(&test_file.steps, selectors, file_path, &test_file.name),
                     teardown: &[],
                     fixture_label: fixtures::FLAT_TEST_SLUG,
+                    skip: None,
                 },
                 cookie_jars,
             )?);
@@ -759,6 +780,7 @@ pub fn run_file_with_observers(
                     steps: filter_steps(&test_group.steps, selectors, file_path, name),
                     teardown: &test_group.teardown,
                     fixture_label: name,
+                    skip: mark_skip_reason(test_file, test_group),
                 },
                 cookie_jars,
             )?);
@@ -1060,6 +1082,9 @@ struct TestSpec<'a> {
     teardown: &'a [Step],
     /// The label its fixtures are stored under.
     fixture_label: &'a str,
+    /// Why the test does not run (`skip:` / `only:`); its steps are
+    /// then reported skipped and its teardown does not run.
+    skip: Option<String>,
 }
 
 /// What a test starts from: the setup's captures, which it copies, and
@@ -1093,37 +1118,59 @@ fn run_test(
     if let Some(events) = watch.events {
         events.emit_test_started(watch.file_path, spec.name);
     }
-    let step_results = run_steps(
-        &spec.steps,
-        file,
-        StepState {
-            captures: &mut captures,
-            optional_unset: &mut optional_unset,
-            redacted_values,
-            cookie_jars,
-        },
-        FixtureScope {
-            file_path: watch.file_path,
-            test_label: spec.fixture_label,
-        },
-        watch.phase(StepPhase::Test, spec.name, counter),
-    )?;
-    let teardown_label = fixtures::test_teardown_label(spec.name);
-    let teardown_results = run_steps(
-        spec.teardown,
-        file,
-        StepState {
-            captures: &mut captures,
-            optional_unset: &mut optional_unset,
-            redacted_values,
-            cookie_jars,
-        },
-        FixtureScope {
-            file_path: watch.file_path,
-            test_label: &teardown_label,
-        },
-        watch.phase(StepPhase::TestTeardown, spec.name, None),
-    )?;
+    let (step_results, teardown_results) = match spec.skip {
+        // A skipped test reports each step skipped and has nothing to
+        // clean up, so its teardown does not run.
+        Some(reason) => {
+            let watch = watch.phase(StepPhase::Test, spec.name, counter);
+            let skipped = spec
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(step_index, step)| {
+                    let position = watch.start(step_index, step);
+                    let mut result = mark_skipped_step(step, &reason);
+                    watch.finish(step_index, step, &mut result, position);
+                    result
+                })
+                .collect();
+            (skipped, Vec::new())
+        }
+        None => {
+            let step_results = run_steps(
+                &spec.steps,
+                file,
+                StepState {
+                    captures: &mut captures,
+                    optional_unset: &mut optional_unset,
+                    redacted_values,
+                    cookie_jars,
+                },
+                FixtureScope {
+                    file_path: watch.file_path,
+                    test_label: spec.fixture_label,
+                },
+                watch.phase(StepPhase::Test, spec.name, counter),
+            )?;
+            let teardown_label = fixtures::test_teardown_label(spec.name);
+            let teardown_results = run_steps(
+                spec.teardown,
+                file,
+                StepState {
+                    captures: &mut captures,
+                    optional_unset: &mut optional_unset,
+                    redacted_values,
+                    cookie_jars,
+                },
+                FixtureScope {
+                    file_path: watch.file_path,
+                    test_label: &teardown_label,
+                },
+                watch.phase(StepPhase::TestTeardown, spec.name, None),
+            )?;
+            (step_results, teardown_results)
+        }
+    };
     let test_result = TestResult {
         name: spec.name.to_string(),
         description: spec.description,
@@ -1543,6 +1590,35 @@ fn fail_fast_skipped_step(step: &Step) -> StepResult {
         location: step.location.clone(),
         response_shape_mismatch: None,
         ..Default::default()
+    }
+}
+
+/// A step of a test that does not run because of `skip:` or `only:`.
+/// Passing, like an `if:` skip: the author chose it.
+fn mark_skipped_step(step: &Step, reason: &str) -> StepResult {
+    StepResult {
+        name: step.name.clone(),
+        description: step.description.clone(),
+        debug: step.debug,
+        passed: true,
+        duration_ms: 0,
+        assertion_results: vec![AssertionResult::pass("skip", "skip", reason)],
+        error_category: Some(FailureCategory::SkippedByMark),
+        location: step.location.clone(),
+        ..Default::default()
+    }
+}
+
+/// Why a named test of `test_file` does not run, if it does not: it is
+/// marked `skip:`, or another test of the file is marked `only:`.
+pub fn mark_skip_reason(test_file: &TestFile, group: &crate::model::TestGroup) -> Option<String> {
+    match &group.skip {
+        Some(reason) if reason.trim().is_empty() => Some("the test is marked `skip`".to_string()),
+        Some(reason) => Some(format!("the test is marked `skip`: {}", reason.trim())),
+        None if !group.only && test_file.tests.values().any(|g| g.only) => {
+            Some("another test in this file is marked `only`".to_string())
+        }
+        None => None,
     }
 }
 
@@ -5241,6 +5317,45 @@ steps:
             None,
             dir,
         )
+    }
+
+    #[test]
+    fn mark_skip_reason_names_skip_and_only() {
+        let tf: crate::model::TestFile = serde_yaml::from_str(
+            r#"
+name: marks
+tests:
+  plain: { steps: [] }
+  flagged: { skip: true, steps: [] }
+  reasoned: { skip: "  waiting on #42 ", steps: [] }
+"#,
+        )
+        .unwrap();
+        let reason = |name: &str| mark_skip_reason(&tf, &tf.tests[name]);
+        assert_eq!(reason("plain"), None);
+        assert_eq!(
+            reason("flagged").as_deref(),
+            Some("the test is marked `skip`")
+        );
+        assert_eq!(
+            reason("reasoned").as_deref(),
+            Some("the test is marked `skip`: waiting on #42")
+        );
+
+        let mut focused = tf.clone();
+        focused.tests.get_mut("plain").unwrap().only = true;
+        let reason = |name: &str| mark_skip_reason(&focused, &focused.tests[name]);
+        assert_eq!(reason("plain"), None);
+        // `skip:` wins over `only:` for the test it marks.
+        assert_eq!(
+            reason("flagged").as_deref(),
+            Some("the test is marked `skip`")
+        );
+        focused.tests.get_mut("reasoned").unwrap().skip = None;
+        assert_eq!(
+            mark_skip_reason(&focused, &focused.tests["reasoned"]).as_deref(),
+            Some("another test in this file is marked `only`")
+        );
     }
 
     #[test]

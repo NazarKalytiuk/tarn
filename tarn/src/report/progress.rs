@@ -330,10 +330,12 @@ impl NdjsonProgress {
             });
         }
 
+        // A passing step carries a category only when it was skipped on
+        // purpose (`if:`, `skip:` / `only:`, `--allow-exec` missing).
+        if let Some(category) = step.error_category {
+            obj["failure_category"] = serde_json::to_value(category).unwrap_or(Value::Null);
+        }
         if !step.passed {
-            if let Some(category) = step.error_category {
-                obj["failure_category"] = serde_json::to_value(category).unwrap_or(Value::Null);
-            }
             if let Some(code) = step.error_code() {
                 obj["error_code"] = serde_json::to_value(code).unwrap_or(Value::Null);
             }

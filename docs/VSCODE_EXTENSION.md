@@ -187,7 +187,7 @@ The `tarn-lsp` crate carries its own copy of `testfile.json` at `tarn-lsp/schema
 {"event":"done","summary":{...}}
 ```
 
-Failing `step_finished` events carry `failure_category`, `error_code`, and `assertion_failures`. Parallel-mode runs buffer each file and emit all its events atomically on `file_finished`, so the client never sees interleaved events from concurrent files. When stdout is bound to a structured format (`json`, `junit`, `tap`), streaming progress is routed to stderr so stdout stays parseable.
+Failing `step_finished` events carry `failure_category`, `error_code`, and `assertion_failures`. A passing step that was skipped on purpose carries its `failure_category` (`skipped_by_condition`, `skipped_by_policy` or `skipped_by_mark`), and the extension shows it as skipped rather than passed. Parallel-mode runs buffer each file and emit all its events atomically on `file_finished`, so the client never sees interleaved events from concurrent files. When stdout is bound to a structured format (`json`, `junit`, `tap`), streaming progress is routed to stderr so stdout stays parseable.
 
 The extension's `RunHandler` pipes the child process's stdout into an NDJSON parser and forwards each event straight to the Test Controller. A run that dies mid-stream still surfaces its completed `step_finished` events as partial results, with the remainder marked errored; this is how cancellation and crash-mid-run are rendered cleanly.
 
