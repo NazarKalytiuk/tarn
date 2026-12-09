@@ -25,6 +25,15 @@ updates:
       vscode-extension:
         patterns: ["*"]
         update-types: [minor, patch]
+    ignore:
+      # Typings track the oldest VS Code the extension supports
+      # (engines.vscode, ^1.90): newer ones would let code call APIs
+      # that VS Code lacks, and vsce refuses to package with them.
+      # Move them together with engines.vscode.
+      - dependency-name: "@types/vscode"
+      # VS Code 1.90 runs extensions on Node 20.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: npm
     directory: /tarn-desktop
