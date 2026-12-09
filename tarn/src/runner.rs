@@ -4830,12 +4830,20 @@ mod tests {
             &DiscoveryOptions::default(),
         )
         .unwrap();
+        // Files found by walking a directory carry the platform's
+        // separator (`api\a.tarn.yaml` on Windows).
+        let native = |rel: &str| {
+            rel.split('/')
+                .fold(root.to_path_buf(), |path, part| path.join(part))
+                .display()
+                .to_string()
+        };
         assert_eq!(
             report.files,
             vec![
-                p("c.tarn.yaml"),
-                p("api/a.tarn.yaml"),
-                p("api/users/b.tarn.yml")
+                native("c.tarn.yaml"),
+                native("api/a.tarn.yaml"),
+                native("api/users/b.tarn.yml")
             ]
         );
         assert_eq!(report.root, root.to_path_buf());
