@@ -1215,7 +1215,7 @@ fn run_test(
             .map(|s| s.duration_ms)
             .sum(),
         step_results,
-        captures,
+        captures: masked_captures(captures, file.redaction, redacted_values),
         teardown_results,
         case_of: spec.case_of.map(str::to_string),
     };
@@ -2373,6 +2373,24 @@ fn record_redacted_named_values(
 fn masked(text: &str, redaction: &RedactionConfig, redacted_values: &BTreeSet<String>) -> String {
     let secrets: Vec<String> = redacted_values.iter().cloned().collect();
     crate::report::redaction::sanitize_string(text, &redaction.replacement, &secrets)
+}
+
+/// A test's captures as reports show them: every secret value seen so
+/// far masked, the values of `redaction.captures` included.
+fn masked_captures(
+    captures: HashMap<String, serde_json::Value>,
+    redaction: &RedactionConfig,
+    redacted_values: &BTreeSet<String>,
+) -> HashMap<String, serde_json::Value> {
+    let secrets: Vec<String> = redacted_values.iter().cloned().collect();
+    captures
+        .into_iter()
+        .map(|(name, value)| {
+            let value =
+                crate::report::redaction::sanitize_json(&value, &redaction.replacement, &secrets);
+            (name, value)
+        })
+        .collect()
 }
 
 fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
