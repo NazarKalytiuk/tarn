@@ -158,14 +158,18 @@ fn initialize_response_advertises_document_formatting_provider() {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break resp;
             }
         }
     };
 
     let result: InitializeResult =
-        serde_json::from_value(response.result.expect("initialize result")).unwrap();
+        serde_json::from_value(response.response_result.expect("initialize result")).unwrap();
     // Must advertise the capability so clients know they can send
     // `textDocument/formatting`. `OneOf::Left(true)` is the minimal
     // form `capabilities.rs` emits.
@@ -234,13 +238,16 @@ fn request_formatting(client_conn: &Connection, uri: &Url) -> Vec<TextEdit> {
             panic!("timed out waiting for formatting response");
         }
         match client_conn.receiver.recv_timeout(remaining) {
-            Ok(Message::Response(Response { id, result, error })) if id == req_id => {
-                assert!(error.is_none(), "formatting returned error: {error:?}");
+            Ok(Message::Response(Response {
+                id,
+                response_result,
+            })) if id == req_id => {
+                let value = response_result
+                    .unwrap_or_else(|error| panic!("formatting returned error: {error:?}"));
                 // The LSP spec allows either `null` or `[]` for "no
                 // edits"; our server always returns an array. Accept
                 // both shapes so the test is robust to small lsp-types
                 // serialisation tweaks.
-                let value = result.expect("formatting had neither result nor error");
                 if value.is_null() {
                     return Vec::new();
                 }
@@ -321,7 +328,11 @@ fn handshake(client_conn: &Connection) {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break;
             }
         }

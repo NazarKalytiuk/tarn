@@ -216,8 +216,8 @@ fn rename_with_invalid_identifier_returns_invalid_params_error() {
 
     let response = request_rename_raw(&client_conn, &uri, Position::new(13, 30), "2bad");
     let err = response
-        .error
-        .expect("invalid identifier must produce an error");
+        .response_result
+        .expect_err("invalid identifier must produce an error");
     // InvalidParams = -32602
     assert_eq!(err.code, -32602);
     assert!(err.message.contains("2bad"), "message: {}", err.message);
@@ -293,12 +293,9 @@ fn request_rename(
     new_name: &str,
 ) -> Result<WorkspaceEdit, String> {
     let response = request_rename_raw(client_conn, uri, position, new_name);
-    if let Some(err) = response.error {
-        return Err(format!("rpc error: {} (code {})", err.message, err.code));
-    }
     let value = response
-        .result
-        .expect("response had neither result nor error");
+        .response_result
+        .map_err(|err| format!("rpc error: {} (code {})", err.message, err.code))?;
     Ok(serde_json::from_value(value).expect("rename response shape"))
 }
 
@@ -366,9 +363,12 @@ fn request_prepare_rename(
             panic!("timed out waiting for prepareRename response");
         }
         match client_conn.receiver.recv_timeout(remaining) {
-            Ok(Message::Response(Response { id, result, error })) if id == req_id => {
-                assert!(error.is_none(), "prepareRename returned error: {error:?}");
-                let value = result.expect("prepareRename had neither result nor error");
+            Ok(Message::Response(Response {
+                id,
+                response_result,
+            })) if id == req_id => {
+                let value = response_result
+                    .unwrap_or_else(|error| panic!("prepareRename returned error: {error:?}"));
                 if value.is_null() {
                     return None;
                 }
@@ -430,7 +430,11 @@ fn handshake_with_root(client_conn: &Connection, root: &TempDir) {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break;
             }
         }

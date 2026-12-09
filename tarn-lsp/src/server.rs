@@ -440,17 +440,9 @@ fn command_response(
     id: lsp_server::RequestId,
     outcome: Result<serde_json::Value, lsp_server::ResponseError>,
 ) -> Response {
-    match outcome {
-        Ok(value) => Response {
-            id,
-            result: Some(value),
-            error: None,
-        },
-        Err(err) => Response {
-            id,
-            result: None,
-            error: Some(err),
-        },
+    Response {
+        id,
+        response_result: outcome,
     }
 }
 
@@ -533,8 +525,7 @@ fn dispatch_request_now(req: Request, state: &mut ServerState) -> Response {
                 Ok(edit) => serialize_response(req_id, &edit, "rename"),
                 Err(err) => Response {
                     id: req_id,
-                    result: None,
-                    error: Some(err),
+                    response_result: Err(err),
                 },
             },
             Err(ExtractError::MethodMismatch(r)) => method_not_found(r),
@@ -596,21 +587,13 @@ fn serialize_response<T: serde::Serialize>(
     value: &T,
     method_label: &str,
 ) -> Response {
-    match serde_json::to_value(value) {
-        Ok(json) => Response {
-            id: req_id,
-            result: Some(json),
-            error: None,
-        },
-        Err(err) => Response {
-            id: req_id,
-            result: None,
-            error: Some(lsp_server::ResponseError {
-                code: lsp_server::ErrorCode::InternalError as i32,
-                message: format!("failed to serialize {method_label}: {err}"),
-                data: None,
-            }),
-        },
+    Response {
+        id: req_id,
+        response_result: serde_json::to_value(value).map_err(|err| lsp_server::ResponseError {
+            code: lsp_server::ErrorCode::InternalError as i32,
+            message: format!("failed to serialize {method_label}: {err}"),
+            data: None,
+        }),
     }
 }
 
@@ -619,8 +602,7 @@ fn serialize_response<T: serde::Serialize>(
 fn invalid_params(id: lsp_server::RequestId, method: String, err: serde_json::Error) -> Response {
     Response {
         id,
-        result: None,
-        error: Some(lsp_server::ResponseError {
+        response_result: Err(lsp_server::ResponseError {
             code: lsp_server::ErrorCode::InvalidParams as i32,
             message: format!("failed to parse {method} params: {err}"),
             data: None,
@@ -632,8 +614,7 @@ fn invalid_params(id: lsp_server::RequestId, method: String, err: serde_json::Er
 fn method_not_found(req: Request) -> Response {
     Response {
         id: req.id,
-        result: None,
-        error: Some(lsp_server::ResponseError {
+        response_result: Err(lsp_server::ResponseError {
             code: lsp_server::ErrorCode::MethodNotFound as i32,
             message: format!("method not supported yet: {}", req.method),
             data: None,

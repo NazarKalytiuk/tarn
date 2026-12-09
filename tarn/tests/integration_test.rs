@@ -112,7 +112,7 @@ impl Drop for DemoServer {
 struct SelfSignedHttpsServer {
     _cert_dir: TempDir,
     cert_path: PathBuf,
-    handle: axum_server::Handle,
+    handle: axum_server::Handle<std::net::SocketAddr>,
     thread: Option<thread::JoinHandle<()>>,
     port: u16,
 }
@@ -149,6 +149,7 @@ impl SelfSignedHttpsServer {
                     .route("/health", get(|| async { Json(json!({ "status": "ok" })) }));
 
                 axum_server::from_tcp_rustls(listener, config)
+                    .unwrap()
                     .handle(handle_clone)
                     .serve(app.into_make_service())
                     .await

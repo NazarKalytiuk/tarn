@@ -338,12 +338,9 @@ fn round_trip<P: serde::Serialize, R: for<'de> serde::Deserialize<'de>>(
         }))
         .expect("send request");
     let resp = recv_response_for(client, &id);
-    assert!(
-        resp.error.is_none(),
-        "{method} returned error: {:?}",
-        resp.error,
-    );
-    let value = resp.result.unwrap_or(serde_json::Value::Null);
+    let value = resp
+        .response_result
+        .unwrap_or_else(|error| panic!("{method} returned error: {error:?}"));
     serde_json::from_value(value)
         .unwrap_or_else(|err| panic!("{method} response did not match expected shape: {err}"))
 }
@@ -384,7 +381,11 @@ fn handshake(client_conn: &Connection) {
             .expect("connection closed before initialize response");
         if let Message::Response(resp) = msg {
             if resp.id == init_id {
-                assert!(resp.error.is_none(), "initialize failed: {:?}", resp.error);
+                assert!(
+                    resp.response_result.is_ok(),
+                    "initialize failed: {:?}",
+                    resp.response_result
+                );
                 break;
             }
         }
