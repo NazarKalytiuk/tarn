@@ -11946,3 +11946,47 @@ paths:
     assert_eq!(op_id_alone.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&op_id_alone.stderr).contains("--op-id needs --from-openapi"));
 }
+
+/// `redaction.captures` masks a captured secret in the test's `captures`
+/// map of the JSON report, not only in requests and responses.
+#[test]
+fn redacted_captures_are_masked_in_the_reports_captures() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    let test_file = write_test_file(
+        &dir,
+        "login.tarn.yaml",
+        &format!(
+            r#"
+name: Login
+redaction:
+  captures: [token]
+  replacement: "[hidden]"
+steps:
+  - name: Log in
+    request:
+      method: POST
+      url: "{base}/auth/login"
+      body: {{ email: "a@example.com", password: "x" }}
+    capture:
+      token: "$.token"
+      kept: "$.token"
+"#,
+            base = server.base_url()
+        ),
+    );
+    let output = tarn()
+        .args(["run", &test_file, "--format", "json", "--no-last-run-json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let captures = &report["files"][0]["tests"][0]["captures"];
+    assert_eq!(captures["token"], "[hidden]", "{captures}");
+    // The same secret under another capture name is masked too.
+    assert_eq!(captures["kept"], "[hidden]", "{captures}");
+}
