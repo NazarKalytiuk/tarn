@@ -507,3 +507,93 @@ fn without_client_commands_every_command_is_advertised() {
         tarn_lsp::server_capabilities()
     );
 }
+
+/// Initialize a server over an in-memory connection; returns the client
+/// end and the server thread.
+fn start_server() -> (Connection, thread::JoinHandle<()>) {
+    let (server_conn, client_conn) = Connection::memory();
+    let server_thread = thread::spawn(move || {
+        tarn_lsp::run_with_connection(server_conn).expect("server loop failed");
+    });
+    let init_id: RequestId = 1.into();
+    client_conn
+        .sender
+        .send(Message::Request(Request {
+            id: init_id.clone(),
+            method: Initialize::METHOD.to_owned(),
+            params: serde_json::to_value(InitializeParams::default()).unwrap(),
+        }))
+        .unwrap();
+    recv_response(&client_conn, &init_id);
+    send_notification(&client_conn, Initialized::METHOD, serde_json::json!({}));
+    (client_conn, server_thread)
+}
+
+fn send_notification(conn: &Connection, method: &str, params: serde_json::Value) {
+    conn.sender
+        .send(Message::Notification(Notification {
+            method: method.to_owned(),
+            params,
+        }))
+        .unwrap();
+}
+
+/// The next notification `method` from the server, within 5 s.
+fn recv_notification(conn: &Connection, method: &str) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match conn.receiver.recv_timeout(left) {
+            Ok(Message::Notification(note)) if note.method == method => return note.params,
+            Ok(_) => continue,
+            Err(e) => panic!("no {method} notification: {e}"),
+        }
+    }
+}
+
+fn stop_server(conn: Connection, server_thread: thread::JoinHandle<()>) {
+    let shutdown_id: RequestId = 999.into();
+    conn.sender
+        .send(Message::Request(Request {
+            id: shutdown_id.clone(),
+            method: Shutdown::METHOD.to_owned(),
+            params: serde_json::Value::Null,
+        }))
+        .unwrap();
+    let _ = recv_response(&conn, &shutdown_id);
+    send_notification(&conn, Exit::METHOD, serde_json::Value::Null);
+    drop(conn);
+    server_thread.join().expect("server thread panicked");
+}
+
+/// A notification whose params do not parse cannot be answered; the
+/// server drops it and keeps serving instead of exiting.
+#[test]
+fn a_malformed_notification_does_not_stop_the_server() {
+    let (conn, server_thread) = start_server();
+    for method in [
+        "textDocument/didOpen",
+        "textDocument/didChange",
+        "textDocument/didSave",
+        "textDocument/didClose",
+    ] {
+        send_notification(&conn, method, serde_json::json!({ "textDocument": 3 }));
+    }
+
+    let uri = "file:///tmp/still-serving.tarn.yaml";
+    send_notification(
+        &conn,
+        "textDocument/didOpen",
+        serde_json::json!({
+            "textDocument": {
+                "uri": uri, "languageId": "tarn", "version": 1,
+                "text": "name: ok\nsteps:\n  - name: s\n    request: { method: GET, url: http://x }\n"
+            }
+        }),
+    );
+    let published = recv_notification(&conn, "textDocument/publishDiagnostics");
+    assert_eq!(published["uri"], uri);
+    assert_eq!(published["diagnostics"], serde_json::json!([]));
+
+    stop_server(conn, server_thread);
+}

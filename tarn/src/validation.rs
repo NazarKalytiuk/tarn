@@ -128,6 +128,40 @@ pub fn validate_document(path: &Path, source: &str) -> Vec<ValidationMessage> {
     messages
 }
 
+/// [`validate_document`], and for a document without errors, a warning
+/// for each `{{ env.NAME }}` the environment a run would resolve does
+/// not define: the project around `path` (tarn.config.yaml, env files),
+/// environment `env_name` and `--var` overrides `vars`, as `tarn run`
+/// resolves them. An environment that cannot be resolved is one warning.
+pub fn validate_with_env(
+    path: &Path,
+    source: &str,
+    env_name: Option<&str>,
+    vars: &[(String, String)],
+) -> Vec<ValidationMessage> {
+    let mut messages = validate_document(path, source);
+    if messages
+        .iter()
+        .any(|m| matches!(m.severity, Severity::Error))
+    {
+        return messages;
+    }
+    let Ok(test_file) = parser::parse_str(source, path) else {
+        return messages;
+    };
+    let project = crate::project::Project::discover(path.parent().unwrap_or(Path::new(".")));
+    match project.and_then(|project| project.resolve_env(&test_file.env, env_name, vars)) {
+        Ok(resolved) => messages.extend(undefined_env_warnings(path, source, &resolved)),
+        Err(e) => messages.push(ValidationMessage {
+            severity: Severity::Warning,
+            code: ValidationCode::UndefinedEnv,
+            message: format!("environment not checked: {e}"),
+            location: None,
+        }),
+    }
+    messages
+}
+
 /// Warnings for every `{{ env.NAME }}` in the document that `env`, the
 /// environment a run of this file would resolve, does not define: the
 /// run would stop at that step.

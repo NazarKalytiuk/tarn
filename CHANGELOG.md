@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- `tarn-lsp` exited when a client sent a notification whose params did not parse (one bad `didChange` ended the session); it now logs and drops it.
+- `tarn-lsp` diagnostics underlined nothing (zero-width ranges); they now span the token at the problem. They also report what `tarn validate` and `tarn lint` do: a `{{ env.x }}` the file's environment does not define, and `tarn lint`'s findings (TL001–TL007 at its default threshold).
 - `tarn-lsp` takes `initializationOptions.clientCommands`, command ids the client implements itself, and leaves them out of the commands it advertises (it still runs them), so a client that registers every advertised command does not collide with its own.
 - `tarn-mcp` always answered `initialize` with protocol revision `2024-11-05`, had no `ping`, and replied "Parse error" to valid JSON that was not a valid request. It now speaks the revision the client asks for (`2025-06-18`, `2025-03-26` or `2024-11-05`; otherwise the newest), answers `ping`, accepts batches, answers a malformed request with "Invalid Request" (keeping its `id`), and a `tools/call` without `name` with "Invalid params".
 - The Codex example config gave tool calls 60 s, too little for `tarn_run` over a large suite; it now gives 600 s.

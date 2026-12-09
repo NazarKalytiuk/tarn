@@ -649,7 +649,9 @@ fn handle_notification(
 ) -> Result<(), Box<dyn Error + Sync + Send>> {
     match note.method.as_str() {
         DidOpenTextDocument::METHOD => {
-            let params = cast_notification::<DidOpenTextDocument>(note)?;
+            let Some(params) = parse_notification::<DidOpenTextDocument>(note) else {
+                return Ok(());
+            };
             let uri = params.text_document.uri;
             state.documents.open(uri.clone(), params.text_document.text);
             // Drop any stale workspace-index entry — the buffer the
@@ -660,7 +662,9 @@ fn handle_notification(
             diagnostics::validate_and_publish(&state.documents, &uri, connection)?;
         }
         DidChangeTextDocument::METHOD => {
-            let params = cast_notification::<DidChangeTextDocument>(note)?;
+            let Some(params) = parse_notification::<DidChangeTextDocument>(note) else {
+                return Ok(());
+            };
             // Full sync: the spec guarantees exactly one content change with
             // the entire document text when the server advertises
             // `TextDocumentSyncKind::FULL`. Take the last one defensively in
@@ -675,7 +679,9 @@ fn handle_notification(
             }
         }
         DidCloseTextDocument::METHOD => {
-            let params = cast_notification::<DidCloseTextDocument>(note)?;
+            let Some(params) = parse_notification::<DidCloseTextDocument>(note) else {
+                return Ok(());
+            };
             let uri = params.text_document.uri;
             // Acceptance: "On didClose, diagnostics for that URI are cleared
             // (publishDiagnostics with empty array)."
@@ -686,7 +692,9 @@ fn handle_notification(
             debounce.forget(&uri);
         }
         DidSaveTextDocument::METHOD => {
-            let params = cast_notification::<DidSaveTextDocument>(note)?;
+            let Some(params) = parse_notification::<DidSaveTextDocument>(note) else {
+                return Ok(());
+            };
             let uri = params.text_document.uri;
             // Acceptance: "On ... didSave ... publishes publishDiagnostics".
             // Save flushes immediately, bypassing the debounce, and cancels
@@ -704,20 +712,29 @@ fn handle_notification(
     Ok(())
 }
 
-/// Deserialize a notification's params into the typed struct declared by `N`.
-///
-/// Any failure is wrapped in a `Box<dyn Error>` so `main_loop` can bubble it
-/// up uniformly.
-fn cast_notification<N>(note: Notification) -> Result<N::Params, Box<dyn Error + Sync + Send>>
+/// Deserialize a notification's params into the typed struct declared by
+/// `N`. A notification cannot be answered, so one whose params do not
+/// parse is logged to stderr (the client's server log) and dropped: the
+/// server keeps serving rather than exiting over one bad message.
+fn parse_notification<N>(note: Notification) -> Option<N::Params>
 where
     N: lsp_types::notification::Notification,
 {
-    note.extract::<N::Params>(N::METHOD).map_err(|e| match e {
-        ExtractError::MethodMismatch(n) => format!("method mismatch: got {}", n.method).into(),
-        ExtractError::JsonError { method, error } => {
-            format!("failed to parse {method} params: {error}").into()
+    match note.extract::<N::Params>(N::METHOD) {
+        Ok(params) => Some(params),
+        Err(ExtractError::MethodMismatch(n)) => {
+            eprintln!(
+                "tarn-lsp: ignoring notification: expected {}, got {}",
+                N::METHOD,
+                n.method
+            );
+            None
         }
-    })
+        Err(ExtractError::JsonError { method, error }) => {
+            eprintln!("tarn-lsp: ignoring {method}: its params do not parse: {error}");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
