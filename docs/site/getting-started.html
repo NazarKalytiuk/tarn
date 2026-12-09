@@ -226,9 +226,10 @@ Expand-Archive "$env:TEMP\tarn.zip" -DestinationPath $dir -Force
             <ul>
               <li><strong><a href="./tarn-lsp.html#claude-code">Claude Code</a></strong> &mdash; three-command install via the bundled local marketplace at <code class="ic">editors/claude-code/</code>.</li>
               <li><strong><a href="./tarn-lsp.html#vscode">VS Code</a></strong> &mdash; the Tarn extension ships direct providers today and Phase V scaffolding behind <code class="ic">tarn.experimentalLspClient</code>.</li>
-              <li><strong><a href="./tarn-lsp.html#neovim">Neovim</a></strong> &mdash; <code class="ic">vim.lsp.start({ cmd = { "tarn-lsp" }, &hellip; })</code> plus a <code class="ic">vim.filetype.add</code> rule.</li>
-              <li><strong><a href="./tarn-lsp.html#helix">Helix</a></strong> &mdash; a <code class="ic">[[language]]</code> block in <code class="ic">languages.toml</code>.</li>
-              <li><strong><a href="./tarn-lsp.html#zed">Zed</a></strong> and <strong><a href="./tarn-lsp.html#emacs">Emacs</a></strong> (<code class="ic">eglot</code>&nbsp;/&nbsp;<code class="ic">lsp-mode</code>) &mdash; point at <code class="ic">tarn-lsp</code> on <code class="ic">$PATH</code>.</li>
+              <li><strong><a href="./tarn-lsp.html#neovim">Neovim</a></strong> &mdash; <code class="ic">vim.lsp.config</code> + <code class="ic">vim.lsp.enable</code> plus a <code class="ic">vim.filetype.add</code> rule for the <code class="ic">yaml.tarn</code> filetype.</li>
+              <li><strong><a href="./tarn-lsp.html#helix">Helix</a></strong> &mdash; a <code class="ic">[[language]]</code> block on the YAML grammar in <code class="ic">languages.toml</code>.</li>
+              <li><strong><a href="./tarn-lsp.html#emacs">Emacs</a></strong> &mdash; a <code class="ic">tarn-mode</code> derived from YAML's mode, registered with <code class="ic">eglot</code>.</li>
+              <li><strong><a href="./tarn-lsp.html#zed">Zed</a></strong> &mdash; point at <code class="ic">tarn-lsp</code> on <code class="ic">$PATH</code>.</li>
             </ul>
             <p>Full feature list, recipes, and the <code class="ic">tarn.evaluateJsonpath</code> command reference live on the <a href="./tarn-lsp.html">tarn-lsp page</a>.</p>
 

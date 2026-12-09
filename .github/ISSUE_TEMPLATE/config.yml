@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Pre-release checklist
-    url: https://github.com/NazarKalytiuk/tarn/blob/main/PRE_RELEASE_TASKS_FROM_REVIEW_2026-03-29.md
-    about: Check the current release-readiness tracker before opening launch-blocker issues.
+  - name: Documentation
+    url: https://nazarkalytiuk.github.io/tarn/
+    about: Guides, the CLI and MCP references, and the test file format.
+  - name: Troubleshooting
+    url: https://github.com/NazarKalytiuk/tarn/blob/main/docs/TROUBLESHOOTING.md
+    about: Common failures (unresolved templates, connection errors, capture misses) and how to diagnose them.

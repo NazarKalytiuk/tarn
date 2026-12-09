@@ -449,7 +449,7 @@ Unknown command IDs return `MethodNotFound` (`-32601`) with a helpful message li
 
 ## Client configuration
 
-The binary speaks stdio LSP 3.17 — any client that can spawn an LSP server and speak JSON-RPC over stdio will work. Below are the three most common configurations.
+The binary speaks stdio LSP 3.17 — any client that can spawn an LSP server and speak JSON-RPC over stdio will work. Below are a generic reference and configurations for Neovim, Helix, Emacs, VS Code, Claude Code and opencode.
 
 ### Generic LSP client (reference)
 
@@ -474,77 +474,91 @@ Adapt the field names to whatever your client's config actually calls them. Noth
 
 The server then leaves those ids out of `executeCommandProvider.commands` (it still executes them when asked). Clients that register a command for every advertised id, as `vscode-languageclient` does, otherwise fail to start on the duplicate.
 
-### Neovim (built-in `vim.lsp`, 0.11+)
+### Neovim (0.11+)
 
-If you do not use `nvim-lspconfig`, wire `tarn-lsp` up through Neovim's built-in client. The two patterns below are both correct; pick whichever fits your config.
-
-A common pitfall is calling `vim.lsp.start({...})` once at the top level of `init.lua`. `vim.lsp.start` only attaches the **current** buffer at the moment of the call — it does not subscribe to future buffers, and the `filetypes = { "tarn" }` field is informational, not an autocmd. The result is an active client with an empty `Attached buffers:` list when you run `:checkhealth vim.lsp` after opening a `.tarn.yaml` file. Use one of the patterns below instead.
-
-**(a) `vim.lsp.config` + `vim.lsp.enable` (Neovim 0.11+, recommended):**
+Give `.tarn.yaml` buffers the compound filetype `yaml.tarn`: Neovim then loads YAML's syntax, ftplugin and tree-sitter parser for them (a compound filetype uses its first part's parser), and `tarn-lsp` attaches to exactly that filetype. A plain `tarn` filetype would attach the server but leave the buffer without YAML highlighting.
 
 ```lua
 vim.filetype.add({
-  pattern = { [".*%.tarn%.yaml"] = "tarn", [".*%.tarn%.yml"] = "tarn" },
+  pattern = {
+    [".*%.tarn%.yaml"] = "yaml.tarn",
+    [".*%.tarn%.yml"] = "yaml.tarn",
+  },
 })
 
 vim.lsp.config.tarn = {
   cmd = { "tarn-lsp" },
-  filetypes = { "tarn" },
+  filetypes = { "yaml.tarn" },
   root_markers = { "tarn.config.yaml", ".git" },
 }
 vim.lsp.enable("tarn")
 ```
 
-**(b) `FileType` autocmd (works on every Neovim version that has `vim.lsp.start`):**
+`vim.lsp.enable` attaches a server to a buffer only when the buffer's filetype is one of its `filetypes` exactly, so a server configured for `yaml` (such as `yamlls`) stays off `.tarn.yaml` buffers; `tarn-lsp` validates them against the Tarn schema itself. This is also the setup for `nvim-lspconfig` users: its `require("lspconfig")` framework is deprecated in favour of `vim.lsp.config`, and it ships no Tarn entry to merge with.
+
+On a Neovim older than 0.11, start the client from a `FileType` autocmd, which runs for every matching buffer. A single top-level `vim.lsp.start({...})` attaches only the buffer that is current at that moment:
 
 ```lua
-vim.filetype.add({
-  pattern = { [".*%.tarn%.yaml"] = "tarn", [".*%.tarn%.yml"] = "tarn" },
-})
-
 vim.api.nvim_create_autocmd("FileType", {
-  pattern = "tarn",
-  callback = function()
+  pattern = "yaml.tarn",
+  callback = function(args)
     vim.lsp.start({
       name = "tarn",
       cmd = { "tarn-lsp" },
-      root_dir = vim.fs.dirname(
-        vim.fs.find({ "tarn.config.yaml", ".git" }, { upward = true })[1]
-      ),
+      root_dir = vim.fs.dirname(vim.fs.find({ "tarn.config.yaml", ".git" }, {
+        upward = true,
+        path = vim.fs.dirname(vim.api.nvim_buf_get_name(args.buf)),
+      })[1]),
     })
   end,
 })
 ```
 
-After reloading, open a `.tarn.yaml` file and run `:checkhealth vim.lsp` — the `tarn` client should list the buffer under `Attached buffers:`. If `Attached buffers:` is still empty, the buffer's filetype is not `tarn`; run `:set filetype?` to confirm and re-check the `vim.filetype.add` pattern.
+After reloading, open a `.tarn.yaml` file and run `:checkhealth vim.lsp`: the `tarn` client should list the buffer under `Attached buffers:`. If it does not, run `:set filetype?` in the buffer; it must report `filetype=yaml.tarn`.
 
-### Neovim (`nvim-lspconfig`)
+### Helix
 
-`nvim-lspconfig` does not ship a built-in entry for Tarn yet, so register the server manually. Drop this into your Neovim config (`init.lua` or a filetype plugin):
+Helix gives every language its own name, grammar and query files. Declare `tarn` as a language that uses the YAML grammar, the way Helix's own `docker-compose` language does. In `~/.config/helix/languages.toml`:
 
-```lua
-local configs = require("lspconfig.configs")
-local lspconfig = require("lspconfig")
+```toml
+[[language]]
+name = "tarn"
+scope = "source.yaml.tarn"
+file-types = [{ glob = "*.tarn.yaml" }, { glob = "*.tarn.yml" }]
+roots = ["tarn.config.yaml"]
+grammar = "yaml"
+comment-token = "#"
+indent = { tab-width = 2, unit = "  " }
+language-servers = ["tarn-lsp"]
 
-if not configs.tarn_lsp then
-  configs.tarn_lsp = {
-    default_config = {
-      cmd = { "tarn-lsp" },
-      filetypes = { "tarn" },
-      root_dir = lspconfig.util.root_pattern("tarn.config.yaml", ".git"),
-      settings = {},
-    },
-  }
-end
-
-vim.filetype.add({
-  pattern = { [".*%.tarn%.yaml"] = "tarn", [".*%.tarn%.yml"] = "tarn" },
-})
-
-lspconfig.tarn_lsp.setup({})
+[language-server.tarn-lsp]
+command = "tarn-lsp"
 ```
 
-The two pieces are (a) the `configs.tarn_lsp` registration — Neovim needs to know the command and filetype — and (b) the `vim.filetype.add` call so `.tarn.yaml` buffers actually get the `tarn` filetype. Adapt to your LSP client framework if you use something other than `nvim-lspconfig`.
+Helix looks up highlight, indent and text-object queries by the language's name, not its grammar's, so a `tarn` language with no queries of its own has no highlighting. Point them at YAML's: create `~/.config/helix/runtime/queries/tarn/` holding `highlights.scm`, `indents.scm`, `injections.scm` and `textobjects.scm`, each containing the single line
+
+```scheme
+; inherits: yaml
+```
+
+`hx --health tarn` then shows the `tarn-lsp` binary and the highlight, indent and text-object queries as found.
+
+### Emacs (`eglot`)
+
+Define a `tarn-mode` derived from YAML's mode and hand it to `eglot`. With the built-in `yaml-ts-mode` (Emacs 29+, which needs the YAML tree-sitter grammar; see `treesit-install-language-grammar`):
+
+```elisp
+(require 'yaml-ts-mode)
+(define-derived-mode tarn-mode yaml-ts-mode "Tarn"
+  "Major mode for Tarn test files.")
+(add-to-list 'auto-mode-alist '("\\.tarn\\.ya?ml\\'" . tarn-mode))
+
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(tarn-mode . ("tarn-lsp"))))
+(add-hook 'tarn-mode-hook #'eglot-ensure)
+```
+
+The `require` comes first because loading `yaml-ts-mode` puts its own `\\.ya?ml\\'` entry at the front of `auto-mode-alist`; required later, that entry would shadow the `tarn-mode` one. With the `yaml-mode` package instead, derive from `yaml-mode` and require that. `lsp-mode` users register `tarn-lsp` for `tarn-mode` with `lsp-register-client` the same way.
 
 ### VS Code
 
@@ -698,7 +712,7 @@ The client will report "language server binary not found" or "failed to spawn". 
 
 ### LSP client does not attach to `.tarn.yaml` files
 
-The most common cause is the file type: your client needs a filetype mapping from `.tarn.yaml` → `tarn`. Neovim users: see the `vim.filetype.add` snippet above. Other clients usually have a similar "file association" or "language assignment" setting.
+The most common cause is the file type: your client needs to map `.tarn.yaml` files to a language it starts `tarn-lsp` for. See the Neovim (`yaml.tarn`), Helix and Emacs configurations above; other clients usually have a similar "file association" or "language assignment" setting.
 
 The second-most common cause: the client only starts the server once a matching document is opened. Open a `.tarn.yaml` file and check the client's "server status" view.
 
@@ -706,9 +720,9 @@ The second-most common cause: the client only starts the server once a matching 
 
 `:checkhealth vim.lsp` shows the `tarn` client running with the right command and root directory, but the `Attached buffers:` list is empty even when a `.tarn.yaml` buffer is open. This means the server started but the buffer was never routed to it.
 
-Cause: `vim.lsp.start({...})` was called once at the top level of `init.lua`. That call only attaches the **current** buffer at the moment of the call — `filetypes = { "tarn" }` is informational and does not install any FileType autocmd. The fix is to call `vim.lsp.start` per matching buffer (or use `vim.lsp.config` + `vim.lsp.enable`); see the **Neovim (built-in `vim.lsp`)** snippets above for both patterns.
+Cause: `vim.lsp.start({...})` was called once at the top level of `init.lua`. That call only attaches the **current** buffer at the moment of the call and installs no `FileType` autocmd. The fix is `vim.lsp.config` + `vim.lsp.enable`, or `vim.lsp.start` from a `FileType` autocmd; see the **Neovim (0.11+)** snippets above.
 
-If `Attached buffers:` is still empty after switching to one of those patterns, run `:set filetype?` in the buffer — it must report `filetype=tarn`. If it reports `yaml`, the `vim.filetype.add` pattern is not matching; double-check the Lua pattern (`%.tarn%.yaml`, escaping each `.`).
+If `Attached buffers:` is still empty after switching to one of those patterns, run `:set filetype?` in the buffer — it must report `filetype=yaml.tarn`, the exact value in the server's `filetypes`. If it reports `yaml`, the `vim.filetype.add` pattern is not matching; double-check the Lua pattern (`%.tarn%.yaml`, escaping each `.`).
 
 ### Diagnostics do not show up
 

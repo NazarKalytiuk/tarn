@@ -361,8 +361,9 @@
               <div class="callout__title">Check filetype association</div>
               <p>Some editors need explicit filetype rules for <code class="ic">.tarn.yaml</code>:</p>
               <ul>
-                <li>Neovim: add <code class="ic">vim.filetype.add({ pattern = { [".*%.tarn%.yaml"] = "tarn" } })</code></li>
-                <li>Helix: add to <code class="ic">languages.toml</code></li>
+                <li>Neovim: <code class="ic">vim.filetype.add({ pattern = { [".*%.tarn%.yaml"] = "yaml.tarn" } })</code>, with <code class="ic">yaml.tarn</code> in the server's <code class="ic">filetypes</code></li>
+                <li>Helix: a <code class="ic">tarn</code> language in <code class="ic">languages.toml</code> with a <code class="ic">*.tarn.yaml</code> glob</li>
+                <li>Emacs: a <code class="ic">tarn-mode</code> in <code class="ic">auto-mode-alist</code> for <code class="ic">.tarn.yaml</code></li>
                 <li>VS Code: the extension handles this automatically</li>
               </ul>
             </div>
