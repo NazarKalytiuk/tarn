@@ -52,10 +52,13 @@ async fn handler_create(
 
 /// Bind an in-process server on a free port; return the base URL. The
 /// server keeps running for the duration of the test.
+/// Serve the test API on a port the OS picks. The listener stays bound
+/// from here on, so requests sent before axum starts accepting wait in its
+/// backlog instead of racing another process for the port.
 fn start_server(fail_every: u32) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener); // axum binds its own
+    listener.set_nonblocking(true).unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
 
     let state = Arc::new(AppState {
         counter: Mutex::new(0),
@@ -73,27 +76,12 @@ fn start_server(fail_every: u32) -> String {
                 .route("/users", get(handler_list))
                 .with_state(state);
 
-            let listener = tokio::net::TcpListener::bind(format!("127.0.0.1:{}", port))
-                .await
-                .unwrap();
+            let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             axum::serve(listener, app).await.unwrap();
         });
     });
 
-    // Wait briefly for the socket to come back online under axum.
-    let health = format!("http://127.0.0.1:{}/users", port);
-    for _ in 0..50 {
-        if let Ok(client) = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(200))
-            .build()
-        {
-            if client.get(&health).send().is_ok() {
-                return format!("http://127.0.0.1:{}", port);
-            }
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    panic!("test server never came online on port {}", port);
+    base_url
 }
 
 fn mk_options(root: &Path, enabled: bool, retention: usize) -> RunOptions {
