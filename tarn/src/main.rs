@@ -1386,7 +1386,15 @@ fn run_command(
     };
 
     if watch {
-        tarn::watch::run_watch_loop(&files, do_run);
+        // A rerun's files are fixed; a discovered run lists them again
+        // when test files come and go.
+        let discover = || match &rerun_selection {
+            Some(_) => Ok(files.clone()),
+            None => resolve_files_with_report(paths, no_default_excludes)
+                .map(|report| report.files)
+                .map_err(|e| e.to_string()),
+        };
+        tarn::watch::run_watch_loop(&files, discover, do_run);
     } else {
         do_run(&files)
     }

@@ -10314,3 +10314,109 @@ fn ndjson_and_events_report_each_step_as_it_starts_and_ends() {
         "{started}"
     );
 }
+
+/// Output of a running `tarn run --watch`, collected as it arrives.
+struct Watching {
+    child: std::process::Child,
+    stdout: std::sync::Arc<std::sync::Mutex<String>>,
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+impl Watching {
+    fn start(dir: &TempDir) -> Self {
+        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("tarn"))
+            .args(["run", "--watch", "--format", "human", "--no-last-run-json"])
+            .current_dir(dir.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let collect = |stream: Box<dyn std::io::Read + Send>| {
+            let buffer = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let sink = buffer.clone();
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = stream.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    sink.lock()
+                        .unwrap()
+                        .push_str(&String::from_utf8_lossy(&chunk[..n]));
+                }
+            });
+            buffer
+        };
+        let stdout = collect(Box::new(child.stdout.take().unwrap()));
+        let stderr = collect(Box::new(child.stderr.take().unwrap()));
+        Self {
+            child,
+            stdout,
+            stderr,
+        }
+    }
+
+    /// Wait until `ready` holds for (stdout, stderr), up to 30 s.
+    fn wait_for(&self, what: &str, ready: impl Fn(&str, &str) -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let (out, err) = (
+                self.stdout.lock().unwrap().clone(),
+                self.stderr.lock().unwrap().clone(),
+            );
+            if ready(&out, &err) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}\nstdout:\n{out}\nstderr:\n{err}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn watch_runs_new_test_files_and_reruns_on_body_file_changes() {
+    let server = DemoServer::start();
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir(dir.path().join("tests")).unwrap();
+    write_test_file(&dir, "tests/body.json", "{\"n\": 1}");
+    let file = |name: &str, extra: &str| {
+        format!(
+            "name: {name}\nsteps:\n  - name: ping\n    request:\n      method: POST\n      url: \"{}/form-echo\"\n{extra}",
+            server.base_url()
+        )
+    };
+    write_test_file(
+        &dir,
+        "tests/reader.tarn.yaml",
+        &file("reader", "      body_file: body.json\n"),
+    );
+
+    let watching = Watching::start(&dir);
+    let runs_of = |out: &str, name: &str| out.matches(&format!("{name}.tarn.yaml")).count();
+    watching.wait_for("the first run", |out, err| {
+        runs_of(out, "reader") == 1 && err.contains("Watching for changes")
+    });
+
+    // A file created while watching is found and run on its own.
+    write_test_file(&dir, "tests/newcomer.tarn.yaml", &file("newcomer", ""));
+    watching.wait_for("the new file to run", |out, _| {
+        runs_of(out, "newcomer") == 1
+    });
+    assert_eq!(runs_of(&watching.stdout.lock().unwrap(), "reader"), 1);
+
+    // Editing the body file reruns the file that reads it, and only it.
+    write_test_file(&dir, "tests/body.json", "{\"n\": 2}");
+    watching.wait_for("the reader to rerun", |out, _| runs_of(out, "reader") == 2);
+    assert_eq!(runs_of(&watching.stdout.lock().unwrap(), "newcomer"), 1);
+}
