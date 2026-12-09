@@ -883,14 +883,12 @@ The `--cookie-jar-per-test` CLI flag forces per-test isolation regardless of the
 
 ## Auth
 
-Tarn supports first-class `bearer` and `basic` auth helpers, while keeping explicit `Authorization` headers as the escape hatch:
+Tarn supports first-class `bearer`, `basic` and `api_key` auth helpers, while keeping explicit headers as the escape hatch:
 
 ```yaml
 request:
   auth:
     bearer: "{{ env.token }}"
-  headers:
-    X-API-Key: "{{ env.api_key }}"
 ```
 
 Basic auth:
@@ -903,7 +901,19 @@ request:
       password: "{{ env.password }}"
 ```
 
-You can also set `defaults.auth` once per file. If `headers.Authorization` is already present, Tarn leaves it unchanged.
+API key, in a header or a query parameter (name exactly one):
+
+```yaml
+request:
+  auth:
+    api_key:
+      header: X-API-Key            # or: query: api_key
+      value: "{{ env.api_key }}"
+```
+
+The key is masked in every report, in the header or in the URL, whatever the redaction settings.
+
+You can also set `defaults.auth` (in the file or in `tarn.config.yaml`) once. A step that sets the credentials itself keeps them: an `Authorization` header for `bearer` / `basic`, the API key's header or `query:` parameter for `api_key`.
 
 ### Step-Level Cookie Control
 

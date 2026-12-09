@@ -651,12 +651,28 @@
         },
         "basic": {
           "$ref": "#/$defs/BasicAuthConfig"
+        },
+        "api_key": {
+          "$ref": "#/$defs/ApiKeyAuthConfig"
         }
       },
       "oneOf": [
         { "required": ["bearer"] },
-        { "required": ["basic"] }
+        { "required": ["basic"] },
+        { "required": ["api_key"] }
       ],
+      "additionalProperties": false
+    },
+    "ApiKeyAuthConfig": {
+      "type": "object",
+      "description": "An API key sent in a header or a query parameter (exactly one), masked in reports. A step that sets that header or query parameter itself keeps its own.",
+      "required": ["value"],
+      "properties": {
+        "header": { "type": "string", "description": "Header that carries the key, e.g. X-API-Key" },
+        "query": { "type": "string", "description": "Query parameter that carries the key, e.g. api_key" },
+        "value": { "type": "string", "description": "The key" }
+      },
+      "oneOf": [{ "required": ["header"] }, { "required": ["query"] }],
       "additionalProperties": false
     },
     "BasicAuthConfig": {

@@ -2310,6 +2310,12 @@ fn record_redacted_named_values(
     }
 }
 
+/// `text` with every secret value seen so far masked, as reports show it.
+fn masked(text: &str, redaction: &RedactionConfig, redacted_values: &BTreeSet<String>) -> String {
+    let secrets: Vec<String> = redacted_values.iter().cloned().collect();
+    crate::report::redaction::sanitize_string(text, &redaction.replacement, &secrets)
+}
+
 fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
     if !value.is_empty() {
         redacted_values.insert(value.to_string());
@@ -2319,6 +2325,9 @@ fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
 pub(crate) struct PreparedRequest {
     /// The URL with the `query:` parameters appended, encoded.
     pub(crate) url: String,
+    /// Credentials the request carries outside the `Authorization`
+    /// header (an API key), to be masked in every report.
+    pub(crate) secrets: Vec<String>,
     pub(crate) headers: HashMap<String, String>,
     /// The body as reports show it: the JSON body, the form fields, or the
     /// text of a verbatim `body`. `None` for a verbatim `body_file`.
@@ -2621,22 +2630,48 @@ fn effective_auth<'a>(step: &'a Step, test_file: &'a TestFile) -> Option<&'a Aut
     })
 }
 
-fn apply_auth_header(
+/// Add the credentials of `auth` to a request whose own templates are
+/// resolved, unless it already carries them: an `Authorization` header
+/// for bearer and basic, the named header or query parameter for an API
+/// key. Returns the API key it added (and its form in the URL), which
+/// reports must mask.
+fn apply_auth(
     headers: &mut HashMap<String, String>,
+    query: &mut Vec<(String, String)>,
     auth: Option<&AuthConfig>,
     ctx: &Context,
-) {
-    if headers
-        .keys()
-        .any(|key| key.eq_ignore_ascii_case("authorization"))
-    {
-        return;
-    }
-
+) -> Vec<String> {
     let Some(auth) = auth else {
-        return;
+        return Vec::new();
+    };
+    let has_header = |headers: &HashMap<String, String>, name: &str| {
+        headers.keys().any(|key| key.eq_ignore_ascii_case(name))
     };
 
+    if let Some(api_key) = auth.api_key.as_ref() {
+        let value = interpolation::interpolate(&api_key.value, ctx);
+        if let Some(name) = api_key.header.as_deref() {
+            if has_header(headers, name) {
+                return Vec::new();
+            }
+            headers.insert(name.to_string(), value.clone());
+        } else if let Some(name) = api_key.query.as_deref() {
+            if query.iter().any(|(key, _)| key == name) {
+                return Vec::new();
+            }
+            query.push((name.to_string(), value.clone()));
+            // The URL carries the key percent-encoded.
+            let encoded = http::percent_encode(&value);
+            if encoded != value {
+                return vec![value, encoded];
+            }
+        }
+        return vec![value];
+    }
+
+    if has_header(headers, "authorization") {
+        return Vec::new();
+    }
     if let Some(token) = auth.bearer.as_ref() {
         headers.insert(
             "Authorization".into(),
@@ -2649,6 +2684,7 @@ fn apply_auth_header(
             base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
         headers.insert("Authorization".into(), format!("Basic {encoded}"));
     }
+    Vec::new()
 }
 
 /// Prepare interpolated request parts from a step.
@@ -2667,6 +2703,7 @@ pub(crate) fn prepare_request(
         ctx.collect_unresolved(|| resolve_request(step, test_file, cookie_jar, base_dir, &ctx));
     let ResolvedRequest {
         url,
+        secrets,
         headers,
         body,
         verbatim,
@@ -2692,6 +2729,7 @@ pub(crate) fn prepare_request(
 
     PreparedRequest {
         url,
+        secrets,
         headers,
         body,
         verbatim,
@@ -2709,6 +2747,7 @@ pub(crate) fn prepare_request(
 /// against `ctx`.
 struct ResolvedRequest {
     url: String,
+    secrets: Vec<String>,
     headers: HashMap<String, String>,
     body: Option<serde_json::Value>,
     verbatim: Option<VerbatimBody>,
@@ -2731,7 +2770,7 @@ fn resolve_request(
     let mut verbatim: Option<VerbatimBody> = None;
 
     let request_spec = step.request();
-    let query: Vec<(String, String)> = request_spec
+    let mut query: Vec<(String, String)> = request_spec
         .query
         .iter()
         .flat_map(|(key, values)| {
@@ -2742,7 +2781,6 @@ fn resolve_request(
                 .map(move |value| (key.clone(), interpolation::interpolate(value, ctx)))
         })
         .collect();
-    let url = http::append_query(&interpolation::interpolate(&request_spec.url, ctx), &query);
 
     let mut merged_headers = test_file
         .defaults
@@ -2751,19 +2789,6 @@ fn resolve_request(
         .unwrap_or_default();
     for (k, v) in &request_spec.headers {
         merged_headers.insert(k.clone(), v.clone());
-    }
-    apply_auth_header(&mut merged_headers, effective_auth(step, test_file), ctx);
-
-    // Inject cookies from jar (if not already set by the user)
-    let user_cookie_header = merged_headers
-        .keys()
-        .any(|k| k.eq_ignore_ascii_case("cookie"));
-    if let Some(jar) = cookie_jar {
-        if !user_cookie_header {
-            if let Some(cookie_header) = jar.cookie_header(&url) {
-                merged_headers.insert("Cookie".to_string(), cookie_header);
-            }
-        }
     }
 
     // GraphQL: build body from graphql block and auto-set Content-Type
@@ -2854,10 +2879,30 @@ fn resolve_request(
         .as_ref()
         .map(|mp| interpolate_multipart(mp, ctx));
 
-    let headers = interpolation::interpolate_headers(&merged_headers, ctx);
+    let mut headers = interpolation::interpolate_headers(&merged_headers, ctx);
+    // Credentials and cookies go in after the request's own templates are
+    // resolved, so their values are never read as templates.
+    let secrets = apply_auth(
+        &mut headers,
+        &mut query,
+        effective_auth(step, test_file),
+        ctx,
+    );
+    let url = http::append_query(&interpolation::interpolate(&request_spec.url, ctx), &query);
+
+    // Inject cookies from jar (if not already set by the user)
+    let user_cookie_header = headers.keys().any(|k| k.eq_ignore_ascii_case("cookie"));
+    if let Some(jar) = cookie_jar {
+        if !user_cookie_header {
+            if let Some(cookie_header) = jar.cookie_header(&url) {
+                headers.insert("Cookie".to_string(), cookie_header);
+            }
+        }
+    }
     ResolvedRequest {
         url,
         headers,
+        secrets,
         body,
         verbatim,
         form,
@@ -3167,6 +3212,9 @@ fn run_step_inner(
                 .and_then(|name| cookie_jars.get(name.as_str())),
             base_dir,
         );
+        for secret in &request.secrets {
+            insert_redacted_value(secret, redacted_values);
+        }
         let request_info = build_request_info(step, &request, base_dir);
         if let Some(error) = request.body_error.take() {
             return Ok(runtime_failure_step(step, 0, request_info, error));
@@ -3206,6 +3254,9 @@ fn run_step_inner(
             .and_then(|name| cookie_jars.get(name.as_str())),
         base_dir,
     );
+    for secret in &request.secrets {
+        insert_redacted_value(secret, redacted_values);
+    }
     let request_info = build_request_info(step, &request, base_dir);
 
     // A `body_file` that could not be read or parsed fails this step (with
@@ -3234,7 +3285,7 @@ fn run_step_inner(
         eprintln!(
             "  --> {} {} (timeout: {})",
             step.request().method,
-            request.url,
+            masked(&request.url, redaction, redacted_values),
             format_transport(request.transport)
         );
     }
@@ -3529,6 +3580,9 @@ fn run_step_poll(
                 .and_then(|name| cookie_jars.get(name.as_str())),
             base_dir,
         );
+        for secret in &request.secrets {
+            insert_redacted_value(secret, redacted_values);
+        }
         let request_info = build_request_info(step, &request, base_dir);
 
         // A broken `body_file` or `schema_file` fails the step instead
@@ -3558,7 +3612,7 @@ fn run_step_poll(
                 "  [poll {}{of}] {} {}",
                 attempt + 1,
                 step.request().method,
-                request.url
+                masked(&request.url, redaction, redacted_values)
             );
         }
 
@@ -5380,6 +5434,82 @@ steps:
             request.headers.get("Authorization").map(String::as_str),
             Some("Bearer secret-token")
         );
+    }
+
+    #[test]
+    fn prepare_request_sends_an_api_key_where_auth_names_unless_the_step_sets_it() {
+        let prepare = |auth: &str, request_extra: &str| {
+            let yaml = format!(
+                "name: auth\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: \"https://api.example.com/me?x=1\"\n{request_extra}      auth:\n        api_key: {auth}\n"
+            );
+            let tf: crate::model::TestFile = serde_yaml::from_str(&yaml).unwrap();
+            prepare_request(
+                &tf.steps[0],
+                &HashMap::from([("key".to_string(), "k/1 2".to_string())]),
+                &HashMap::new(),
+                &HashSet::new(),
+                &tf,
+                None,
+                Path::new("."),
+            )
+        };
+
+        let request = prepare("{ header: X-Api-Key, value: \"{{ env.key }}\" }", "");
+        assert_eq!(request.headers["X-Api-Key"], "k/1 2");
+        assert_eq!(request.url, "https://api.example.com/me?x=1");
+        assert_eq!(request.secrets, vec!["k/1 2"]);
+        assert!(!request.headers.contains_key("Authorization"));
+
+        let request = prepare(
+            "{ header: X-Api-Key, value: \"{{ env.key }}\" }",
+            "      headers:\n        x-api-key: mine\n",
+        );
+        assert_eq!(request.headers["x-api-key"], "mine");
+        assert!(!request.headers.contains_key("X-Api-Key"));
+        assert!(request.secrets.is_empty());
+
+        let request = prepare("{ query: api_key, value: \"{{ env.key }}\" }", "");
+        assert_eq!(
+            request.url,
+            "https://api.example.com/me?x=1&api_key=k%2F1%202"
+        );
+        assert_eq!(request.secrets, vec!["k/1 2", "k%2F1%202"]);
+
+        let request = prepare(
+            "{ query: api_key, value: \"{{ env.key }}\" }",
+            "      query:\n        api_key: mine\n",
+        );
+        assert_eq!(request.url, "https://api.example.com/me?x=1&api_key=mine");
+        assert!(request.secrets.is_empty());
+
+        let request = prepare("{ query: api_key, value: plain }", "");
+        assert_eq!(request.secrets, vec!["plain"]);
+    }
+
+    #[test]
+    fn credentials_and_cookies_are_never_read_as_templates() {
+        let yaml = r#"
+name: auth
+steps:
+  - name: s
+    request:
+      method: GET
+      url: "https://api.example.com/me"
+      auth:
+        bearer: "{{ capture.token }}"
+"#;
+        let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
+        let request = prepare_request(
+            &tf.steps[0],
+            &HashMap::new(),
+            &HashMap::from([("token".to_string(), serde_json::json!("a{{ b }}"))]),
+            &HashSet::new(),
+            &tf,
+            None,
+            Path::new("."),
+        );
+        assert_eq!(request.headers["Authorization"], "Bearer a{{ b }}");
+        assert!(request.unresolved.is_empty(), "{:?}", request.unresolved);
     }
 
     #[test]

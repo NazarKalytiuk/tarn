@@ -126,7 +126,7 @@
                   <tr><td><code>form</code></td><td>No</td><td>object</td><td>Form-urlencoded body</td></tr>
                   <tr><td><code>graphql</code></td><td>No</td><td>object</td><td>GraphQL query (query, variables, operation_name)</td></tr>
                   <tr><td><code>multipart</code></td><td>No</td><td>object</td><td>Multipart form data (fields + files)</td></tr>
-                  <tr><td><code>auth</code></td><td>No</td><td>object</td><td>Auth config (<code>bearer</code> token or <code>basic</code> credentials)</td></tr>
+                  <tr><td><code>auth</code></td><td>No</td><td>object</td><td>Auth config (<code>bearer</code> token, <code>basic</code> credentials or an <code>api_key</code>)</td></tr>
                 </tbody>
               </table>
             </div>
@@ -229,6 +229,7 @@
                 <tbody>
                   <tr><td><code>auth.bearer</code></td><td>string</td><td><code>auth: { bearer: "{{ capture.token }}" }</code></td></tr>
                   <tr><td><code>auth.basic</code></td><td>object</td><td><code>auth: { basic: { username: "admin", password: "pass" } }</code></td></tr>
+                  <tr><td><code>auth.api_key</code></td><td>object</td><td><code>auth: { api_key: { header: X-API-Key, value: "{{ env.key }}" } }</code> or <code>{ query: api_key, value: ... }</code>; the key is masked in reports</td></tr>
                 </tbody>
               </table>
             </div>

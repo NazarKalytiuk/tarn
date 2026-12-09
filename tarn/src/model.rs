@@ -759,13 +759,26 @@ impl<'de> Deserialize<'de> for QueryValues {
     }
 }
 
-/// First-class auth helper for common bearer/basic cases.
+/// First-class auth helper: one of bearer, basic or an API key.
 #[derive(Debug, Deserialize, Clone)]
 pub struct AuthConfig {
     /// Bearer token value (without the `Bearer ` prefix)
     pub bearer: Option<String>,
     /// Basic auth credentials
     pub basic: Option<BasicAuthConfig>,
+    /// An API key sent in a header or a query parameter
+    pub api_key: Option<ApiKeyAuthConfig>,
+}
+
+/// An API key, sent in the header or the query parameter it names.
+#[derive(Debug, Deserialize, Clone)]
+pub struct ApiKeyAuthConfig {
+    /// Header that carries the key, e.g. `X-API-Key`
+    pub header: Option<String>,
+    /// Query parameter that carries the key, e.g. `api_key`
+    pub query: Option<String>,
+    /// The key
+    pub value: String,
 }
 
 /// Basic auth credentials.
