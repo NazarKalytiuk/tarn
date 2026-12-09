@@ -1,20 +1,21 @@
 import { createSignal, onCleanup, onMount, Show } from "solid-js";
-import BinaryError from "./components/BinaryError";
 import CatalogueTree, { type StepSelection } from "./components/CatalogueTree";
 import EmptyState from "./components/EmptyState";
+import ProjectError from "./components/ProjectError";
 import RunDashboard from "./components/RunDashboard";
 import StepDetail from "./components/StepDetail";
 import Statusbar from "./components/Statusbar";
 import Titlebar from "./components/Titlebar";
 import Toolbar from "./components/Toolbar";
-import { openProjectAtPath, pickProject } from "./components/ProjectPicker";
-import { cancelRun, listenToRunEvents, runTests } from "./ipc";
+import { openProjectAtPath, pickProject, refreshProject } from "./components/ProjectPicker";
+import { asAppError, cancelRun, listenToRunEvents, runTests } from "./ipc";
 import { projectState } from "./stores/project";
 import { loadRecentProjects } from "./stores/recent";
 import {
   appendLog,
   finishRun,
   markFileFinished,
+  markCancelRequested,
   markFileStarted,
   markRunStarted,
   markStepFinished,
@@ -22,6 +23,7 @@ import {
   runState,
   setReport,
 } from "./stores/run";
+import { loadSettings } from "./stores/settings";
 import { toolbarState } from "./stores/toolbar";
 import { flatSteps } from "./utils/flatSteps";
 
@@ -32,7 +34,7 @@ export default function App() {
   let unlisten: (() => void) | undefined;
 
   onMount(async () => {
-    await loadRecentProjects();
+    await Promise.all([loadRecentProjects(), loadSettings()]);
     unlisten = await listenToRunEvents({
       onRunStarted: (e) => markRunStarted(e.run_id),
       onFileStarted: (e) => markFileStarted(e.file),
@@ -40,18 +42,28 @@ export default function App() {
       onFileFinished: (e) => markFileFinished(e.file, e.status, e.duration_ms),
       onRunDone: (e) => {
         const summary = (e.summary ?? {}) as { status?: string };
-        finishRun(summary.status?.toLowerCase() === "passed" ? "passed" : "failed");
+        finishRun(
+          summary.status?.toLowerCase() === "passed" ? "passed" : "failed",
+          e.archive_run_id ?? null,
+        );
       },
       onRunReportReady: (e) => setReport(e.report),
       onSidecarLog: (e) => appendLog(`[${e.level}] ${e.message}`),
     });
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("focus", onFocus);
   });
 
   onCleanup(() => {
     unlisten?.();
     window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("focus", onFocus);
   });
+
+  /** Back from the editor: show the tests as they are on disk now. */
+  function onFocus() {
+    if (!busy()) void refreshProject();
+  }
 
   function onKeyDown(e: KeyboardEvent) {
     const cmd = e.metaKey || e.ctrlKey;
@@ -114,7 +126,7 @@ export default function App() {
         vars: [],
       });
     } catch (err) {
-      appendLog(`[error] ${err instanceof Error ? err.message : String(err)}`);
+      appendLog(`[error] ${asAppError(err).message}`);
     }
   }
 
@@ -147,8 +159,15 @@ export default function App() {
     if (selectors.length > 0) void spawnRun(selectors);
   }
 
+  /** The first press stops the run gracefully, the next at once. */
   async function onCancel() {
-    if (runState.runId) await cancelRun(runState.runId);
+    if (!runState.runId || !busy()) return;
+    markCancelRequested();
+    try {
+      await cancelRun(runState.runId);
+    } catch (err) {
+      appendLog(`[error] ${asAppError(err).message}`);
+    }
   }
 
   const hasError = () => projectState.error != null;
@@ -197,7 +216,12 @@ export default function App() {
                 />
               }
             >
-              <BinaryError message={projectState.error ?? undefined} />
+              <ProjectError
+                error={projectState.error!}
+                onRetry={() => {
+                  if (projectState.path) void openProjectAtPath(projectState.path);
+                }}
+              />
             </Show>
           }
         >

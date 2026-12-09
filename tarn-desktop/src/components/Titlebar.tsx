@@ -1,6 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 import { Dropdown, Menu } from "./atoms/Dropdown";
-import { IconButton } from "./atoms/Button";
+import RunHistory from "./RunHistory";
+import SettingsPanel from "./SettingsPanel";
 import { projectState } from "../stores/project";
 import { setActiveEnv, toolbarState } from "../stores/toolbar";
 
@@ -21,17 +22,15 @@ export default function Titlebar(props: Props) {
   const projectPath = () =>
     projectState.path ? abbreviateHome(projectState.path) : null;
 
-  const envItems = () => {
-    const items = toolbarState.environments.map((e) => ({
+  /** "default" runs without `--env`; the rest are `tarn env`'s list. */
+  const envItems = () => [
+    { label: "default", value: "", hint: "no --env" },
+    ...toolbarState.environments.map((e) => ({
       label: e.name,
-      value: e.is_base ? "" : e.name,
-      hint: e.file,
-    }));
-    if (items.length === 0) {
-      items.push({ label: "default", value: "", hint: "tarn.env.yaml" });
-    }
-    return items;
-  };
+      value: e.name,
+      hint: e.source_file,
+    })),
+  ];
 
   return (
     <div
@@ -170,7 +169,8 @@ export default function Titlebar(props: Props) {
         </div>
 
         <div style={{ "-webkit-app-region": "no-drag" }}>
-          <IconButton title="Run history">
+          <RunHistory
+            icon={
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
               <circle
                 cx="7"
@@ -187,12 +187,14 @@ export default function Titlebar(props: Props) {
                 stroke-linejoin="round"
               />
             </svg>
-          </IconButton>
+            }
+          />
         </div>
       </Show>
 
       <div style={{ "-webkit-app-region": "no-drag" }}>
-        <IconButton title="Settings">
+        <SettingsPanel
+          icon={
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <circle
               cx="7"
@@ -208,7 +210,8 @@ export default function Titlebar(props: Props) {
               stroke-linecap="round"
             />
           </svg>
-        </IconButton>
+          }
+        />
       </div>
     </div>
   );

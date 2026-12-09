@@ -34,3 +34,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "proce
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
 dashmap = "6"
+
+[target.'cfg(unix)'.dependencies]
+# Cancel asks tarn to stop gracefully with SIGINT.
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

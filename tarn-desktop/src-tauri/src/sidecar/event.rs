@@ -75,4 +75,37 @@ pub struct FileFinished {
 pub struct RunDone {
     pub duration_ms: u64,
     pub summary: Value,
+    /// The run's id in the project's `.tarn/runs/`, when it was archived.
+    /// Sent to the frontend as `archive_run_id`: the event travels in a
+    /// wrapper whose `run_id` is Studio's own id for the run.
+    #[serde(default, rename(deserialize = "run_id", serialize = "archive_run_id"))]
+    pub archive_run_id: Option<String>,
+    /// Absolute path of the run's `report.json`, complete once tarn has
+    /// exited; absent when the run was not archived.
+    #[serde(default)]
+    pub report: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn done_names_the_report_when_the_run_was_archived() {
+        let line = r#"{"event":"done","duration_ms":4,"summary":{"status":"FAILED"},"run_id":"20261209-1","report":"/p/.tarn/runs/20261209-1/report.json"}"#;
+        let TarnEvent::Done(done) = serde_json::from_str(line).unwrap() else {
+            panic!("a done event");
+        };
+        assert_eq!(
+            done.report.as_deref(),
+            Some("/p/.tarn/runs/20261209-1/report.json")
+        );
+        assert_eq!(done.archive_run_id.as_deref(), Some("20261209-1"));
+
+        let older = r#"{"event":"done","duration_ms":4,"summary":{}}"#;
+        let TarnEvent::Done(done) = serde_json::from_str(older).unwrap() else {
+            panic!("a done event");
+        };
+        assert_eq!(done.report, None);
+    }
 }

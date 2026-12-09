@@ -1,11 +1,13 @@
 use crate::error::{AppError, AppResult};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Resolves the path to the `tarn` binary.
 ///
-/// Lookup order (first match wins):
-/// 1. `TARN_BIN` environment variable (absolute path). Explicit user
-///    override — always wins.
+/// `chosen`, the binary picked in Settings, wins; when it is not a file
+/// that is an error, not a reason to look elsewhere.
+///
+/// Otherwise, lookup order (first match wins):
+/// 1. `TARN_BIN` environment variable (absolute path).
 /// 2. **Adjacent to the current executable.** This is where Tauri's
 ///    `bundle.externalBin` lands a packaged sidecar: on macOS that's
 ///    `<App>.app/Contents/MacOS/tarn`, on Windows `<App>/tarn.exe`,
@@ -22,7 +24,14 @@ use std::path::PathBuf;
 /// `app_handle.path().resolve(...)` so the resolver works without
 /// any compile-time path assumptions, but the current design keeps
 /// the function free of a Tauri AppHandle for testability.
-pub fn resolve_tarn() -> AppResult<PathBuf> {
+pub fn resolve_tarn(chosen: Option<&Path>) -> AppResult<PathBuf> {
+    if let Some(path) = chosen {
+        return if path.is_file() {
+            Ok(path.to_path_buf())
+        } else {
+            Err(AppError::BinaryOverrideMissing(path.to_path_buf()))
+        };
+    }
     if let Ok(env_path) = std::env::var("TARN_BIN") {
         let path = PathBuf::from(env_path);
         if path.is_file() {
@@ -93,4 +102,21 @@ fn which(stem: &str) -> AppResult<PathBuf> {
         }
     }
     Err(AppError::BinaryNotFound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_binary_chosen_in_settings_wins_and_must_exist() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join(binary_name("tarn"));
+        std::fs::write(&chosen, "").unwrap();
+        assert_eq!(resolve_tarn(Some(&chosen)).unwrap(), chosen);
+
+        let gone = dir.path().join("gone");
+        let err = resolve_tarn(Some(&gone)).unwrap_err();
+        assert!(matches!(err, AppError::BinaryOverrideMissing(p) if p == gone));
+    }
 }
