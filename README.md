@@ -48,7 +48,7 @@ When something breaks, `--format json` returns the same run as machine-readable 
 ## Why Tarn?
 
 - **Structured failures, not log scraping** &mdash; every failure carries a stable category, error code, and remediation hints. Agents branch on taxonomy, not regex.
-- **MCP-native** &mdash; `tarn-mcp` exposes `list`, `validate`, `run`, and `fix_plan` as structured tools for Claude Code, Codex, opencode, Cursor, and Windsurf (and pi via the skill + CLI). See [AI agent integrations](#ai-agent-integrations).
+- **MCP-native** &mdash; `tarn-mcp` exposes 15 structured tools (run, validate, inspect a failure, rerun the failing tests, fix plans, scaffolding and more) for Claude Code, Codex, opencode, Cursor, and Windsurf (and pi via the skill + CLI). See [AI agent integrations](#ai-agent-integrations).
 - **YAML the model already knows** &mdash; no DSL to teach, no test framework to bootstrap. An LLM writes a `.tarn.yaml` and ships.
 - **One static binary** &mdash; `curl | sh` install, no runtime, drops into any CI image.
 - **Batteries included** &mdash; REST + GraphQL, captures, cookies, multipart, includes, polling, Lua, parallel execution, 7 output formats.
@@ -145,7 +145,7 @@ The reference sections below mirror what's on the docs site &mdash; useful when 
 
 ## AI agent integrations
 
-Tarn drives any agent that speaks MCP or has a shell. `tarn-mcp` exposes `list` / `validate` / `run` / `fix_plan` (plus the failures-first tools); the [`tarn-api-testing` skill](#claude-code-skill) teaches the loop. This table is the canonical supported-agents list &mdash; per-agent setup kits live under [`editors/`](./editors).
+Tarn drives any agent that speaks MCP or has a shell. `tarn-mcp` exposes 15 tools, from `tarn_validate` and `tarn_run` to the failures-first `tarn_last_root_causes` / `tarn_inspect` / `tarn_rerun_failed`; the [`tarn-api-testing` skill](#claude-code-skill) teaches the loop. This table is the canonical supported-agents list &mdash; per-agent setup kits live under [`editors/`](./editors).
 
 | Agent | How Tarn plugs in | Setup |
 |-------|-------------------|-------|
@@ -153,8 +153,7 @@ Tarn drives any agent that speaks MCP or has a shell. `tarn-mcp` exposes `list` 
 | **OpenAI Codex** | `tarn-mcp` (`codex mcp add`) + `.agents/skills/` skill + `AGENTS.md` | [`editors/codex`](./editors/codex/README.md) |
 | **opencode** | `tarn-mcp` + `tarn-lsp` + skill via `opencode.jsonc` | [`editors/opencode`](./editors/opencode/README.md) |
 | **pi** | `tarn-api-testing` skill + `tarn` CLI (no native MCP; optional MCP via adapter) | [`editors/pi`](./editors/pi/README.md) |
-| **Cursor** | `tarn-mcp` via `.cursor/mcp.json` | [MCP setup](#mcp-server) |
-| **Windsurf** | `tarn-mcp` via `.windsurf/mcp.json` | [MCP setup](#mcp-server) |
+| **Cursor**, **Windsurf** | `tarn-mcp` registered as a stdio server in the client's MCP config | [MCP setup](#mcp-server) |
 | Neovim / Helix / Zed / VS Code | `tarn-lsp` language server | [`docs/TARN_LSP.md`](./docs/TARN_LSP.md) |
 
 A reproducible write → run → read-failure → fix loop for any of these lives in [`examples/agent-loop/`](./examples/agent-loop/).
@@ -1642,7 +1641,7 @@ Tarn includes an MCP (Model Context Protocol) server for direct integration with
 
 ### Setup
 
-The simplest approach is a project-level `.mcp.json` in the repo root (works with Claude Code and other MCP-compatible tools):
+`tarn-mcp` is a stdio server with no arguments. For Claude Code, commit a project-level `.mcp.json` at the repo root, or run `claude mcp add --scope project tarn -- tarn-mcp`:
 
 ```json
 {
@@ -1655,52 +1654,38 @@ The simplest approach is a project-level `.mcp.json` in the repo root (works wit
 }
 ```
 
-Alternatively, add to your Claude Code project settings (`.claude/settings.json`):
-
-```json
-{
-  "mcpServers": {
-    "tarn": {
-      "command": "tarn-mcp",
-      "args": []
-    }
-  }
-}
-```
-
-For Cursor, add to `.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "tarn": {
-      "command": "tarn-mcp"
-    }
-  }
-}
-```
+Other clients (Cursor, Windsurf, …) take the same server: register `tarn-mcp` as a stdio server where their MCP documentation says; not every client reads a root-level `.mcp.json`. opencode and Codex have their own formats: see [`editors/opencode`](./editors/opencode/README.md) and [`editors/codex`](./editors/codex/README.md).
 
 ### Available Tools
 
 | Tool | Description |
 |------|-------------|
-| `tarn_run` | Run tests (narrowed by `tag` and `select`), returns structured JSON results |
+| `tarn_run` | Run tests (narrowed by `tag` and `select`) and archive the run; returns the compact agent report by default, plus artifact paths |
+| `tarn_run_agent` | `tarn_run` with the agent report fixed, plus test / step name filters |
+| `tarn_rerun_failed` | Rerun only the failing tests of a run |
+| `tarn_last_root_causes` | The root-cause failure groups of a run |
+| `tarn_last_failures` | A run's grouped failures (`failures.json`) |
+| `tarn_report` | A run's totals, exit code and grouped failures |
+| `tarn_inspect` | One run, file, test or step of an archived run, with request, response and assertions |
+| `tarn_get_run_artifacts` | A run's artifact paths and whether each exists |
+| `tarn_pack_context` | A remediation bundle: failing entries with YAML snippets, request/response excerpts and rerun hints, within a size budget |
+| `tarn_fix_plan` | Prioritized next actions for a run: `run_id` (e.g. `"last"`), the `report` of a `tarn_run` (any `report_mode`), or, with neither, a fresh run |
 | `tarn_validate` | Validate YAML syntax without executing |
 | `tarn_lint` | Lint test files for likely mistakes (rules TL001–TL008, as `tarn lint`) |
 | `tarn_list` | List all tests and their steps |
-| `tarn_fix_plan` | Prioritized next actions for a run: `run_id` (e.g. `"last"`), the `report` of a `tarn_run` (any `report_mode`), or, with neither, a fresh run |
+| `tarn_scaffold` | A `.tarn.yaml` skeleton from an OpenAPI operation, a curl command, a method + URL, or a recorded fixture |
+| `tarn_impact` | Which tests a change (files, endpoints, OpenAPI operations, `git diff`) most likely affects |
 
 The MCP server lets your AI agent write `.tarn.yaml` tests, execute them, parse structured results, and iterate &mdash; all without leaving the editor.
 
 Typical agent loop:
 
-1. `tarn_list` to discover tests and steps
-2. `tarn_validate` after generating YAML
-3. `tarn_run` to get structured failures
-4. `tarn_fix_plan` with `run_id: "last"` to turn the latest run into machine-friendly next steps
-5. inspect `failure_category`, `error_code`, `assertions.failures`, and optional `request`/`response`
-6. patch the test or application code
-7. rerun until summary status is `PASSED`
+1. `tarn_validate` after generating YAML
+2. `tarn_run`; stop if `report.status` is `passed`
+3. read `report.root_causes[]`: `category`, `message`, `next_actions`
+4. `tarn_inspect` with `target: "FILE::TEST::STEP"` for one step's full request and response; `tarn_fix_plan` with `run_id: "last"` to order several fixes
+5. patch the test or application code
+6. `tarn_rerun_failed`, and repeat from 3
 
 See [docs/MCP_WORKFLOW.md](./docs/MCP_WORKFLOW.md), [docs/AI_WORKFLOW_DEMO.md](./docs/AI_WORKFLOW_DEMO.md), and [docs/CONFORMANCE.md](./docs/CONFORMANCE.md).
 
@@ -1708,7 +1693,7 @@ See [docs/MCP_WORKFLOW.md](./docs/MCP_WORKFLOW.md), [docs/AI_WORKFLOW_DEMO.md](.
 
 Tarn ships **two** Claude Code plugins from a single marketplace. They solve different problems and can be installed independently or together:
 
-1. **`tarn`** (top-level `plugin/`) &mdash; bundles the `tarn-mcp` MCP server and the `tarn-api-testing` skill. Gives your agent structured API testing capabilities: `tarn_run`, `tarn_validate`, `tarn_list`, `tarn_fix_plan`.
+1. **`tarn`** (top-level `plugin/`) &mdash; bundles the `tarn-mcp` MCP server and the `tarn-api-testing` skill. Gives your agent the 15 `tarn-mcp` tools (see [MCP Server](#mcp-server)) and the skill that teaches the failures-first loop.
 2. **`tarn-lsp`** ([`editors/claude-code/tarn-lsp-plugin/`](./editors/claude-code/tarn-lsp-plugin/)) &mdash; registers the `tarn-lsp` language server with Claude Code's LSP plugin system so you get full `.tarn.yaml` language intelligence (diagnostics, hover, completion, code lens, code actions, quick fix, rename, go-to-definition, and the JSONPath evaluator) while editing in Claude Code.
 
 Both plugins live in the same marketplace (the repo root `.claude-plugin/marketplace.json`). Register it once, then install either or both:
@@ -1743,7 +1728,7 @@ If you prefer manual configuration, add the MCP server to a project-level `.mcp.
 }
 ```
 
-This is equivalent to configuring the MCP server in `.claude/settings.json` but is portable across editors and tools that support MCP.
+Claude Code reads project-scoped MCP servers from this file.
 
 #### Plugin metadata
 
@@ -1808,7 +1793,7 @@ See [`editors/opencode/README.md`](./editors/opencode/README.md) for prerequisit
 
 ## Claude Code Skill
 
-The `skills/tarn-api-testing/` directory contains a Claude Code skill that teaches AI agents how to write, run, debug, and iterate on Tarn tests. The skill is automatically loaded when an agent encounters API testing tasks.
+The [`plugin/skills/tarn-api-testing/`](./plugin/skills/tarn-api-testing/) directory contains a Claude Code skill that teaches AI agents how to write, run, debug, and iterate on Tarn tests. The skill is automatically loaded when an agent encounters API testing tasks.
 
 **What the skill provides:**
 
@@ -1820,9 +1805,9 @@ The `skills/tarn-api-testing/` directory contains a Claude Code skill that teach
 - Assertion operator quick reference
 - JSON output schema and failure category taxonomy
 - Diagnosis loop for structured failure triage
-- MCP integration setup for Claude Code, opencode, Cursor, and Windsurf
+- MCP integration: setup and all 15 `tarn-mcp` tools
 
-**Reference docs** in `skills/tarn-api-testing/references/`:
+**Reference docs** in `plugin/skills/tarn-api-testing/references/`, read only when a task needs them:
 
 | File | Contents |
 |------|----------|
@@ -1830,6 +1815,8 @@ The `skills/tarn-api-testing/` directory contains a Claude Code skill that teach
 | `assertion-reference.md` | Every assertion operator with examples |
 | `json-output.md` | Structured JSON report schema and diagnosis algorithm |
 | `mcp-integration.md` | MCP server setup and tool reference |
+| `advanced-features.md` | Conditional captures and steps, includes, polling, cookie jars, Lua, GraphQL, multipart, auth, redirects, `command:` steps, parallel runs, fixtures |
+| `editor-lsp.md` | What `tarn-lsp` offers in an editor |
 
 The skill triggers on keywords like "API test", "tarn", ".tarn.yaml", "test this endpoint", "smoke test", and "integration test for API".
 

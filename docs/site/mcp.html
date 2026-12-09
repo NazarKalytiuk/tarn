@@ -44,8 +44,8 @@
 
         <div class="page__layout">
           <article class="page__content">
-            <h2>Portable project setup</h2>
-            <p>Drop a <code class="ic">.mcp.json</code> at the repository root. This is the preferred setup because it is portable across every MCP-compatible client &mdash; Claude Code, Cursor, Windsurf, and anything else that reads the standard project-level file &mdash; without an editor-specific settings file.</p>
+            <h2 id="setup">Setup</h2>
+            <p><code class="ic">tarn-mcp</code> is a stdio server with no arguments; the installer lays it down next to <code class="ic">tarn</code>. Claude Code reads project-scoped servers from a <code class="ic">.mcp.json</code> at the repository root:</p>
             <div class="code-block">
               <div class="code-block__header">
                 <span class="code-block__dot code-block__dot--red"></span>
@@ -61,128 +61,40 @@
   }
 }</pre>
             </div>
-            <p>Commit this file and every contributor on the project picks up the same tool surface automatically.</p>
+            <p>Commit this file and every contributor picks up the same tools, or let Claude Code write it: <code class="ic">claude mcp add --scope project tarn -- tarn-mcp</code>. Other clients register the same server where their MCP documentation says; not every client reads a root-level <code class="ic">.mcp.json</code>.</p>
 
             <h2 id="tools">Available tools</h2>
-            <ul>
-              <li><code class="ic">tarn_list</code>: enumerate files and steps.</li>
-              <li><code class="ic">tarn_validate</code>: catch syntax and config issues before execution.</li>
-              <li><code class="ic">tarn_run</code>: execute tests and return structured report JSON.</li>
-              <li><code class="ic">tarn_fix_plan</code>: prioritize failed steps and suggest next actions from the report. Shares its engine with the quick-fix code action in <a href="./tarn-lsp.html#code-actions">tarn-lsp</a>, so CLI agents and editor agents get the same remediation graph.</li>
-            </ul>
-
-            <h3 id="tarn_run"><code>tarn_run</code></h3>
-            <p>Execute tests and return structured JSON results.</p>
+            <p>15 tools; <code class="ic">tools/list</code> returns each one's input schema, and every tool accepts <code class="ic">cwd</code>. Run ids take a literal id or <code class="ic">last</code> (the default) / <code class="ic">prev</code>.</p>
             <div class="table-wrap">
             <table class="table">
               <thead>
-                <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr>
+                <tr><th>Tool</th><th>What it does</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>path</code></td><td>string</td><td>No</td><td>workspace</td><td>Path to .tarn.yaml file or directory</td></tr>
-                <tr><td><code>tag</code></td><td>string</td><td>No</td><td>-</td><td>Filter by tag (comma-separated, AND)</td></tr>
-                <tr><td><code>env</code></td><td>string</td><td>No</td><td>-</td><td>Environment name (loads tarn.env.{name}.yaml)</td></tr>
-                <tr><td><code>vars</code></td><td>object</td><td>No</td><td>-</td><td>Variable overrides as key-value pairs</td></tr>
+                <tr><td><code>tarn_run</code></td><td>Run tests (<code>path</code>, <code>env</code>, <code>vars</code>, <code>select</code>, <code>tag</code>, <code>allow_exec</code>) and archive the run under <code>.tarn/runs/&lt;run_id&gt;/</code>. Returns <code>{run_id, exit_code, workspace_root, report_mode, report, artifacts}</code>; with the default <code>report_mode: "agent"</code>, <code>report</code> is compact and root-cause-first.</td></tr>
+                <tr><td><code>tarn_run_agent</code></td><td><code>tarn_run</code> with the agent report fixed, plus test / step name filters.</td></tr>
+                <tr><td><code>tarn_rerun_failed</code></td><td>Rerun only the failing tests of a run.</td></tr>
+                <tr><td><code>tarn_last_root_causes</code></td><td>The root-cause failure groups of a run.</td></tr>
+                <tr><td><code>tarn_last_failures</code></td><td>A run's grouped failures (<code>failures.json</code>).</td></tr>
+                <tr><td><code>tarn_report</code></td><td>A run's totals, exit code and grouped failures.</td></tr>
+                <tr><td><code>tarn_inspect</code></td><td>One run, file, test or step (<code>FILE::TEST::STEP</code>) of an archived run, with request, response and assertions.</td></tr>
+                <tr><td><code>tarn_get_run_artifacts</code></td><td>A run's artifact paths and whether each exists.</td></tr>
+                <tr><td><code>tarn_pack_context</code></td><td>A remediation bundle of the failing entries with YAML snippets and request/response excerpts, within a size budget.</td></tr>
+                <tr><td><code>tarn_fix_plan</code></td><td>Prioritized next actions for a run (<code>run_id</code>), a <code>tarn_run</code> <code>report</code>, or a fresh run. Shares its engine with the quick fix in <a href="./tarn-lsp.html#code-actions">tarn-lsp</a>.</td></tr>
+                <tr><td><code>tarn_validate</code></td><td>Parse files without running them; every problem with its line and column.</td></tr>
+                <tr><td><code>tarn_lint</code></td><td>Lint rules TL001&ndash;TL008, as <code>tarn lint</code>.</td></tr>
+                <tr><td><code>tarn_list</code></td><td>The files, tests and steps that would run.</td></tr>
+                <tr><td><code>tarn_scaffold</code></td><td>A <code>.tarn.yaml</code> skeleton from an OpenAPI operation, a curl command, a method + URL, or a recorded fixture.</td></tr>
+                <tr><td><code>tarn_impact</code></td><td>Which tests a change (files, endpoints, OpenAPI operations, <code>git diff</code>) most likely affects.</td></tr>
               </tbody>
             </table>
             </div>
+            <p>Every parameter is documented in <a href="https://github.com/NazarKalytiuk/tarn/blob/main/plugin/skills/tarn-api-testing/references/mcp-integration.md" target="_blank" rel="noopener"><code class="ic">mcp-integration.md</code></a>.</p>
 
-            <h3 id="tarn_validate"><code>tarn_validate</code></h3>
-            <p>Validate .tarn.yaml files without executing.</p>
-            <div class="table-wrap">
-            <table class="table">
-              <thead>
-                <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr>
-              </thead>
-              <tbody>
-                <tr><td><code>path</code></td><td>string</td><td>Yes</td><td>-</td><td>Path to .tarn.yaml file or directory</td></tr>
-              </tbody>
-            </table>
-            </div>
+            <h2 id="other-clients">Cursor, Windsurf and other clients</h2>
+            <p>Register a stdio server named <code class="ic">tarn</code> whose command is <code class="ic">tarn-mcp</code>, in the configuration file your client's MCP documentation names. JSON-configured clients generally take the same <code class="ic">mcpServers</code> block shown above.</p>
 
-            <h3 id="tarn_list"><code>tarn_list</code></h3>
-            <p>List all available tests.</p>
-            <div class="table-wrap">
-            <table class="table">
-              <thead>
-                <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr>
-              </thead>
-              <tbody>
-                <tr><td><code>path</code></td><td>string</td><td>No</td><td>workspace</td><td>Path to directory</td></tr>
-              </tbody>
-            </table>
-            </div>
-
-            <h3 id="tarn_fix_plan"><code>tarn_fix_plan</code></h3>
-            <p>Analyze a failed report and return prioritized remediation.</p>
-            <div class="table-wrap">
-            <table class="table">
-              <thead>
-                <tr><th>Parameter</th><th>Type</th><th>Required</th><th>Default</th><th>Description</th></tr>
-              </thead>
-              <tbody>
-                <tr><td><code>path</code></td><td>string</td><td>No</td><td>-</td><td>Run tests first, then plan</td></tr>
-                <tr><td><code>tag</code></td><td>string</td><td>No</td><td>-</td><td>Tag filter when path is provided</td></tr>
-                <tr><td><code>env</code></td><td>string</td><td>No</td><td>-</td><td>Environment name when path is provided</td></tr>
-                <tr><td><code>vars</code></td><td>object</td><td>No</td><td>-</td><td>Variable overrides when path is provided</td></tr>
-                <tr><td><code>report</code></td><td>object</td><td>No</td><td>-</td><td>Pass a report directly</td></tr>
-                <tr><td><code>max_items</code></td><td>integer</td><td>No</td><td>all</td><td>Limit failing steps in the plan</td></tr>
-              </tbody>
-            </table>
-            </div>
-
-            <h2 id="portable-setup">Portable project setup</h2>
-            <p>See the <a href="#portable-setup">section above</a> for the portable <code>.mcp.json</code> approach. The following editor-specific configurations are fallbacks for clients that do not yet read the project-level file — use the same <code>mcpServers</code> block in each client's settings.</p>
-
-            <h2 id="claude-code">Claude Code</h2>
-            <div class="code-block">
-              <div class="code-block__header">
-                <span class="code-block__dot code-block__dot--red"></span>
-                <span class="code-block__dot code-block__dot--yellow"></span>
-                <span class="code-block__dot code-block__dot--green"></span>
-              </div>
-              <pre># Install tarn-mcp
-cargo install tarn-mcp</pre>
-            </div>
-            <p>Add to <code class="ic">.claude/settings.json</code>:</p>
-            <div class="code-block">
-              <div class="code-block__header">
-                <span class="code-block__dot code-block__dot--red"></span>
-                <span class="code-block__dot code-block__dot--yellow"></span>
-                <span class="code-block__dot code-block__dot--green"></span>
-              </div>
-              <pre>{
-  <span class="key">"mcpServers"</span>: {
-    <span class="key">"tarn"</span>: {
-      <span class="key">"command"</span>: <span class="str">"tarn-mcp"</span>,
-      <span class="key">"args"</span>: []
-    }
-  }
-}</pre>
-            </div>
-
-            <h2 id="cursor">Cursor</h2>
-            <p>Add to <code class="ic">~/.cursor/mcp.json</code>:</p>
-            <div class="code-block">
-              <div class="code-block__header">
-                <span class="code-block__dot code-block__dot--red"></span>
-                <span class="code-block__dot code-block__dot--yellow"></span>
-                <span class="code-block__dot code-block__dot--green"></span>
-              </div>
-              <pre>{
-  <span class="key">"mcpServers"</span>: {
-    <span class="key">"tarn"</span>: {
-      <span class="key">"command"</span>: <span class="str">"tarn-mcp"</span>,
-      <span class="key">"args"</span>: []
-    }
-  }
-}</pre>
-            </div>
-
-            <h2 id="windsurf">Windsurf</h2>
-            <p>Same <code class="ic">.mcp.json</code> configuration in the project root.</p>
-
-            <h2 id="opencode">opencode</h2>
+<h2 id="opencode">opencode</h2>
             <p><a href="https://opencode.ai" target="_blank" rel="noopener">opencode</a> does not read <code class="ic">.mcp.json</code>. Use its native <code class="ic">opencode.jsonc</code> at the repo root &mdash; note the different schema shape (<code class="ic">mcp</code> instead of <code class="ic">mcpServers</code>, <code class="ic">type: "local"</code> for stdio, and a <code class="ic">command</code> array).</p>
             <div class="code-block">
               <div class="code-block__header">
@@ -231,21 +143,12 @@ args = []</pre>
 
             <h2 id="agent-loop">Recommended loop</h2>
             <ol>
-              <li>Call <code class="ic">tarn_list</code> to get the suite shape.</li>
-              <li>Edit or generate the Tarn YAML.</li>
-              <li>Call <code class="ic">tarn_validate</code>.</li>
-              <li>Call <code class="ic">tarn_run</code>.</li>
-              <li>Call <code class="ic">tarn_fix_plan</code> if the run failed and you want a prioritized debugging plan.</li>
+              <li>Call <code class="ic">tarn_validate</code> after generating or editing YAML.</li>
+              <li>Call <code class="ic">tarn_run</code>; stop if <code class="ic">report.status</code> is <code class="ic">passed</code>.</li>
+              <li>Read <code class="ic">report.root_causes[]</code>: category, message, cascaded steps, next actions.</li>
+              <li>Call <code class="ic">tarn_inspect</code> with <code class="ic">target: "FILE::TEST::STEP"</code> for one step's full request and response; <code class="ic">tarn_fix_plan</code> with <code class="ic">run_id: "last"</code> orders several fixes.</li>
+              <li>Fix the YAML or the application, then call <code class="ic">tarn_rerun_failed</code> and repeat.</li>
             </ol>
-
-            <h3>Failures-first agent loop</h3>
-            <pre>1. tarn_list &rarr; discover tests
-2. Generate/edit YAML
-3. tarn_validate &rarr; catch syntax/config issues
-4. tarn_run &rarr; execute, inspect failure_category
-5. Check response body in failures to fix assertions
-6. tarn_fix_plan &rarr; structured remediation
-7. Fix and rerun until PASSED</pre>
 
             <h2>Why it beats shelling out</h2>
             <ul>
@@ -259,9 +162,8 @@ args = []</pre>
             <div class="sidebar-card">
               <h3>On this page</h3>
               <a class="sidebar-link" href="#tools"><strong>Available Tools</strong></a>
-              <a class="sidebar-link" href="#portable-setup"><strong>Portable Setup</strong></a>
-              <a class="sidebar-link" href="#claude-code"><strong>Claude Code</strong></a>
-              <a class="sidebar-link" href="#cursor"><strong>Cursor</strong></a>
+              <a class="sidebar-link" href="#setup"><strong>Setup</strong></a>
+              <a class="sidebar-link" href="#other-clients"><strong>Cursor, Windsurf &amp; others</strong></a>
               <a class="sidebar-link" href="#opencode"><strong>opencode</strong></a>
               <a class="sidebar-link" href="#codex"><strong>Codex</strong></a>
               <a class="sidebar-link" href="#more-agents"><strong>pi &amp; full matrix</strong></a>

@@ -58,6 +58,17 @@ Reach for the full JSON report ONLY when you genuinely need something `failures`
 - `.tarn/runs/<run_id>/report.json` — full structured report (megabytes; last resort)
 - `.tarn/summary.json` / `.tarn/failures.json` — pointers to the latest run's artifacts
 
+## Reference files
+
+This file covers the everyday loop. Read a reference only when the task needs it:
+
+- `references/yaml-format.md`: every `.tarn.yaml` key.
+- `references/assertion-reference.md`: every assertion operator.
+- `references/advanced-features.md`: conditional captures and steps (`optional:`, `when:`, `if:` / `unless:`), includes, polling, named cookie jars, Lua, GraphQL, multipart, auth helpers, redirects, shell `command:` steps, parallel runs and fixtures.
+- `references/json-output.md`: the JSON report's schema.
+- `references/mcp-integration.md`: `tarn-mcp` setup and its 15 tools.
+- `references/editor-lsp.md`: what `tarn-lsp` offers in an editor.
+
 ## Commands
 
 ```bash
@@ -275,74 +286,6 @@ capture:
     regex: "ID: (\\d+)"                    # optional regex extraction
 ```
 
-### Optional / conditional captures
-
-Use when a field may or may not appear in the response — typical for
-idempotent endpoints that return different shapes on `201 Created` vs
-`409 Conflict`, or list endpoints that might be empty.
-
-```yaml
-capture:
-  # optional: missing path → variable unset, not an error. Downstream
-  # `{{ capture.X }}` references yield a distinct "was declared
-  # optional and not set" error so the root cause is clear.
-  middle_name:
-    jsonpath: "$.middle_name"
-    optional: true
-
-  # default: use this value when the path is missing. Implies optional.
-  count:
-    jsonpath: "$.total"
-    default: 0
-  label:
-    jsonpath: "$.label"
-    default: "unnamed"
-
-  # when: only attempt capture when the status matches. Same matcher
-  # grammar as the `status:` assertion (exact, range, `in: [...]`).
-  created_id:
-    jsonpath: "$.id"
-    when:
-      status: 201
-  ok_id:
-    jsonpath: "$.id"
-    when:
-      status:
-        in: [200, 201]
-```
-
-### Step-level `if:` / `unless:`
-
-Skip an entire step when an interpolated expression is falsy / truthy.
-Pairs well with `optional:` captures for idempotent flows.
-
-```yaml
-steps:
-  - name: Lookup widget
-    request:
-      method: GET
-      url: "{{ env.base_url }}/widgets/{{ env.slug }}"
-    capture:
-      widget_id:
-        jsonpath: "$.id"
-        optional: true
-
-  - name: Create widget (only when missing)
-    unless: "{{ capture.widget_id }}"   # unset optional → falsy → run
-    request:
-      method: POST
-      url: "{{ env.base_url }}/widgets"
-      body: { slug: "{{ env.slug }}" }
-
-  - name: Audit widget
-    if: "{{ capture.widget_id }}"       # only if we have an id
-    request:
-      method: POST
-      url: "{{ env.base_url }}/widgets/{{ capture.widget_id }}/audit"
-```
-
-Truthy rules: empty / whitespace / `"false"` / `"0"` / `"null"` / unresolved `{{ ... }}` placeholders are falsy; every other value is truthy. Skipped steps report with `failure_category: skipped_by_condition` and `passed: true` so they never flip the exit code.
-
 ## Assertions
 
 See `references/assertion-reference.md` for the complete operator list. To check a response's whole shape at once, use `"$": { schema_file: ./schemas/x.json }` (or an inline `schema:`): a failure names each violation with its location.
@@ -515,65 +458,6 @@ Shape drift is disproportionately common on mutation endpoints. Use these defaul
 - **Read endpoints (`GET /resource/:id`)** typically return the resource directly and drift less, but paginated/list endpoints wrap in `{"items": [...], "page": N}` and must never be flattened — capture from `$.items[0].id`, not `$[0].id`.
 - **When authoring a new capture**, do a one-shot `GET /resource/:id` (or, for mutations, a live `POST` with `--dry-run: false` and `debug: true` on the step) and copy the minimal JSONPath from the *observed* body. Never capture from memory.
 
-## Shell `command:` steps (NAZ-464)
-
-A step can be either a `request:` (HTTP) or a `command:` (shell) — never both. `command:` lets you run fixture-prep / version-stamping helpers inline with your suite without a wrapper script.
-
-```yaml
-setup:
-  - name: Bump fixture version
-    command:
-      run: "python3 bin/bump-version.py --version {{ $timestamp }}"
-      pass_env: [PATH, PYTHON]
-      workdir: "scripts/fixtures"
-      capture:
-        bumped_version:
-          stdout_regex: "version=([^\\s]+)"
-        result_code:
-          exit_code: true
-```
-
-### Security model — `command:` is INERT by default
-
-Without an explicit opt-in, every `command:` step is skipped with `failure_category: skipped_by_policy`. The runner does not spawn the child process at all. To authorize execution:
-
-- CLI: `tarn run --allow-exec ...` (preferred for ad-hoc runs and CI)
-- Project config: `allow_exec: true` in `tarn.config.yaml` (for trusted, project-owned repos)
-- MCP: pass `"allow_exec": true` in the `tarn_run` / `tarn_run_agent` / `tarn_rerun_failed` tool params
-
-A freshly cloned repo never executes commands until the human opts in. This is intentional — a malicious `.tarn.yaml` cannot exfiltrate secrets just by being cloned and a default `tarn run`.
-
-### Working directory, timeout and quoting
-
-- The command runs in the **project root** — the nearest directory above the test file with `tarn.config.yaml` or `tarn.env.yaml` (the test file's directory when there is none). A relative `workdir:` resolves from that root.
-- A step-level `timeout:` (milliseconds) limits the command. When it runs longer, Tarn kills it together with every process it started and the step fails with `failure_category: command_failed`. Without `timeout:` the command may run indefinitely; `defaults.timeout` is an HTTP budget and does not apply to `command:` steps.
-- Templates are substituted into `run:` **as plain text, before the shell parses it** — Tarn does not quote them. A value containing spaces, quotes, `;`, `$(...)` or a newline changes the command. Keep untrusted values (response captures, anything from the API) out of `run:`, or wrap them in single quotes when you know they cannot contain `'`.
-
-```yaml
-- name: Seed fixtures
-  timeout: 60000
-  command:
-    run: "./bin/seed --tenant '{{ env.tenant }}'"
-    workdir: "scripts"
-```
-
-### Env scrubbing (`pass_env`)
-
-The child process gets a tiny baseline env: `PATH`, `HOME` (`USERPROFILE` on Windows), `TMPDIR`/`TEMP`/`TMP`. Anything else must be allowlisted via `pass_env: [VAR1, VAR2]`. **Tarn's own `{{ env.x }}` and `{{ capture.x }}` chain is NEVER implicitly forwarded** — secrets in `tarn.env.local.yaml` stay scoped to template interpolation. If you need a tarn env variable in the shell, add it to `pass_env` only if the parent process actually exports it; otherwise interpolate it into `command.run` directly (`run: "FOO={{ env.foo }} python3 ..."`).
-
-### Captures from commands
-
-Each entry under `command.capture:` must use exactly one of:
-
-- `stdout_regex: "PATTERN"` — capture group 1 (or full match if no group). A miss fails the step under `failure_category: command_failed` unless `optional: true`.
-- `exit_code: true` — capture the literal exit code as an integer.
-
-`assert:` and `poll:` are **only** valid on `request:` steps; the runner rejects them on command steps at parse time.
-
-### When commands fail
-
-`failure_category: command_failed` covers all of: non-zero exit, signal kill (Unix), and required-but-missed stdout regex. The error message identifies which case fired. `skipped_by_policy` is a benign skip (`passed: true`) — the run keeps green when nothing else failed.
-
 ## Exit Codes
 
 - **0** — all tests passed
@@ -584,195 +468,9 @@ Each entry under `command.capture:` must use exactly one of:
 
 ## MCP Integration
 
-Tarn ships with `tarn-mcp`, an MCP server for Claude Code, opencode, Cursor, Windsurf, and Codex. (pi has no native MCP — it uses the `tarn-api-testing` skill plus the `tarn` CLI directly.)
+`tarn-mcp` exposes the same loop as tools: `tarn_validate`, `tarn_run` (or `tarn_run_agent`), `tarn_last_root_causes` / `tarn_last_failures`, `tarn_inspect`, `tarn_rerun_failed`, `tarn_fix_plan`, plus `tarn_list`, `tarn_lint`, `tarn_report`, `tarn_get_run_artifacts`, `tarn_impact`, `tarn_scaffold` and `tarn_pack_context`. `tarn_run` returns `{run_id, exit_code, workspace_root, report_mode, report, artifacts}`; with the default `report_mode: "agent"`, `report` is the compact root-cause-first report, and the full report stays on disk at `artifacts.report`. pi has no native MCP and uses this skill with the `tarn` CLI.
 
-See `references/mcp-integration.md` for setup and tool reference, and `editors/codex/`, `editors/opencode/`, and `editors/pi/` for per-agent integration kits.
-
-## Parallel Execution and Isolation
-
-`--parallel -j N` schedules whole files across N workers. Tests within a file always run sequentially. Two markers let you opt files in or out of the parallel pool:
-
-```yaml
-# tests/flows/payments.tarn.yaml
-name: Payments
-serial_only: true            # file stays on the serial worker under --parallel
-group: postgres              # or: bucket with other pg-group files onto one worker
-
-tests:
-  refund:
-    serial_only: true        # promotes the whole file to serial (file is the isolation unit)
-    steps: [...]
-```
-
-- `serial_only: true` on a file (or any of its named tests) pins it onto the serial worker after every parallel bucket finishes.
-- `group: "name"` runs every file with the same group string on the same worker, serially — useful when tests share an external resource (DB, message broker, S3 bucket) but different resources can still parallelize across buckets.
-- Running `--parallel` without `parallel_opt_in: true` in `tarn.config.yaml` prints a one-line stderr warning. Set it once after you've verified your suite is safe to parallelize.
-
-```yaml
-# tarn.config.yaml
-parallel_opt_in: true
-parallel: false              # don't parallelize by default, but allow --parallel
-```
-
-## Fixtures (.tarn/fixtures/** and .tarn/state.json)
-
-Every run writes two kinds of artifacts under `.tarn/` (gitignored by default):
-
-- **`.tarn/fixtures/<file-hash>/<test-slug>/<step-index>/`** — per-step request/response/captures (redacted), retaining up to 5 rolling-history files plus a `latest-passed.json` copy. Feeds the LSP's inline JSONPath hover and the `tarn.diffLastPassing` debug command. Disable with `--no-fixtures`; override retention with `--fixture-retention N`.
-- **`.tarn/state.json`** — human-readable snapshot of the last run (pass/fail counts, failure list, env metadata, argv). Atomic rewrite. Tail this file from an LLM harness to answer "what just happened?" without re-running.
-- **`.tarn/last-run.json`** — always-on machine-readable report of the last run (includes `args`, `env_name`, `working_directory`, `start_time`, `end_time` so "rerun last failures" replays with the same env). Override path with `--report-json PATH`, disable with `--no-last-run-json`.
-
-## Editor Integration via tarn-lsp
-
-Tarn ships `tarn-lsp`, an editor-agnostic LSP 3.17 stdio server delivered as its own binary in the same release pipeline as `tarn` and `tarn-mcp` (and bundled inside the Tarn Docker image). Any LSP client — Claude Code, VS Code, Neovim, Helix, Zed, IntelliJ — can register it against `.tarn.yaml` files to get the same static intelligence the VS Code extension provides.
-
-Agent-relevant capabilities:
-
-- **Schema-aware completion** — top-level and nested keys from the bundled Tarn testfile schema, env keys sorted by resolution priority, captures in scope for the current step, builtin snippets with parameter placeholders.
-- **Hover** — provenance for `{{ env.* }}` (full resolution chain), `{{ capture.* }}` (declaring step + JSONPath source), and `{{ $builtin }}` signatures. Hover over a JSONPath literal in `assert.body.*` also evaluates the expression against the step's last recorded response and appends the result inline.
-- **Diagnostics** — `publishDiagnostics` driven by `tarn::validation::validate_document`, with ranges matching the JSON report locations.
-- **Navigation** — go-to-definition and references for env keys (workspace-scoped) and captures (per-test), plus rename with collision detection.
-- **Code lens** — `Run test` and `Run step` lenses on every test and step. Stable command IDs `tarn.runTest` / `tarn.runStep`, selector format `FILE::TEST::STEP_INDEX`. The server emits the lenses but does NOT execute them — the client (Claude Code, VS Code) is responsible for running the selector via `tarn run --select ...`.
-- **Formatting** — `textDocument/formatting` shares the `tarn::format::format_document` library surface with the `tarn fmt` CLI, so edits are byte-identical to a CLI reformat.
-- **Code actions** — `extract env var` (lift a string literal into an inline `env:` key), `capture this field` (stub a `capture:` from a JSONPath literal under the cursor), `scaffold assert from response` (generate a pre-typed `assert.body` block from a recorded response).
-- **Quick fix** — `CodeActionKind::QUICKFIX` shares the `tarn::fix_plan` library with the MCP tool `tarn_fix_plan`. The MCP path is report-driven, the LSP path is diagnostic-driven, the remediation engine is the same.
-- **`workspace/executeCommand tarn.evaluateJsonpath`** — evaluates a JSONPath expression against either an inline response payload or a recorded step fixture. Returns a typed result: `{ result: "match", value }`, `{ result: "no_match", available_top_keys }`, or `{ result: "no_fixture", message }`. Agents iterate on a wrong JSONPath path without ever rerunning the test.
-- **`tarn.explainFailure`** — given `{ file, test?, step? }`, returns a structured blob: expected vs actual, the last passing step's captures, and a root-cause hint (`5xx → server error`, `401/403 → auth`, `JSONPath no-match → response shape changed`, `unresolved capture → upstream failed`). Paste the blob into a reasoning loop.
-- **Run-from-gutter commands** — `tarn.runFile`, `tarn.runTest`, `tarn.runStep`, `tarn.runLastFailures`. Stream `tarn/progress` notifications, return the final `RunOutcome`.
-- **Step-through debugger** — `tarn.debugTest` starts a session that pauses between steps and publishes `tarn/captureState` notifications carrying the current captures map and last response. Drive it with `tarn.debugContinue`, `tarn.debugStepOver`, `tarn.debugRerunStep`, `tarn.debugRestart`, `tarn.debugStop`. `tarn.getCaptureState` polls the current snapshot.
-- **Response diff vs last passing** — `tarn.diffLastPassing` returns a structured status / headers / body diff against the most recent passing fixture for a step, or `{ error: "no_baseline" }` when no passing run exists.
-- **Fixture store access** — `tarn.getFixture` reads the latest fixture for a step (or `{ error: "no-fixture" }`); `tarn.clearFixtures` removes them.
-
-All commands return `{ schema_version: 1, data: ... }` envelopes so the contract can evolve without breaking clients. See `docs/commands.json` for the full manifest and parameter shapes.
-
-Recorded fixtures live under `.tarn/fixtures/<file-hash>/<test-slug>/<step-index>/` — the runner writes them automatically on every run. The LSP reads this directory to drive hover / JSONPath evaluation / diff. No more manual sidecar convention.
-
-See `docs/TARN_LSP.md` for the full spec and `editors/claude-code/tarn-lsp-plugin/README.md` for the Claude Code plugin install flow.
-
-## Advanced Features
-
-### Includes
-
-Reuse shared steps across files:
-
-```yaml
-setup:
-  - include: ./shared/auth-setup.tarn.yaml
-    with:
-      role: admin
-```
-
-### Polling
-
-Wait for async operations:
-
-```yaml
-- name: Wait for processing
-  request:
-    method: GET
-    url: "{{ env.base_url }}/jobs/{{ capture.job_id }}"
-  poll:
-    until:
-      body:
-        "$.status": "completed"
-    interval: "2s"
-    max_attempts: 10
-```
-
-### Named Cookie Jars
-
-Multi-user scenarios:
-
-```yaml
-- name: Admin login
-  cookies: "admin"
-  request:
-    method: POST
-    url: "{{ env.base_url }}/login"
-    body: { email: "admin@test.com", password: "pass" }
-
-- name: User login
-  cookies: "user"
-  request:
-    method: POST
-    url: "{{ env.base_url }}/login"
-    body: { email: "user@test.com", password: "pass" }
-```
-
-### Lua Scripts
-
-Escape hatch for complex validation:
-
-```yaml
-- name: Custom check
-  request:
-    method: GET
-    url: "{{ env.base_url }}/data"
-  script: |
-    local body = json.decode(response.body)
-    assert(#body.items > 0, "expected items")
-    for _, item in ipairs(body.items) do
-      assert(item.price > 0, "price must be positive: " .. item.name)
-    end
-```
-
-### GraphQL
-
-```yaml
-- name: Query users
-  request:
-    method: POST
-    url: "{{ env.base_url }}/graphql"
-    graphql:
-      query: |
-        query GetUser($id: ID!) {
-          user(id: $id) { name email }
-        }
-      variables:
-        id: "{{ capture.user_id }}"
-  assert:
-    status: 200
-    body:
-      "$.data.user.name": { not_empty: true }
-```
-
-### Multipart Upload
-
-```yaml
-- name: Upload file
-  request:
-    method: POST
-    url: "{{ env.base_url }}/upload"
-    multipart:
-      fields:
-        - name: "title"
-          value: "My Photo"
-      files:
-        - name: "file"
-          path: "./fixtures/test.jpg"
-          content_type: "image/jpeg"
-```
-
-### Auth Helpers
-
-```yaml
-defaults:
-  auth:
-    bearer: "{{ capture.token }}"
-    # OR
-    basic:
-      username: "{{ env.api_user }}"
-      password: "{{ env.api_pass }}"
-```
-
-### Redirect Assertions
-
-```yaml
-assert:
-  redirect:
-    url: "https://api.example.com/final"
-    count: 2
-```
+See `references/mcp-integration.md` for setup and every tool's parameters, and `editors/codex/`, `editors/opencode/` and `editors/pi/` for per-agent kits.
 
 ## Troubleshooting
 

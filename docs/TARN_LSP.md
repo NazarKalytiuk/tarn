@@ -358,22 +358,16 @@ Inferred types follow the JSON-to-Tarn mapping `number | string | boolean | arra
 
 **Merge behavior.** If the step already has an `assert.body:` block, new entries are **appended**. Paths that are already declared (by key string) are skipped, so re-running the action never duplicates an existing assertion. If every top-level field of the response is already asserted, the action declines — nothing to do. If the step has `assert:` but no `body:` child, a fresh `body:` sub-block is appended to the existing `assert:` mapping. If the step has neither, a brand new `assert:\n  body: …` block is inserted at the end of the step.
 
-**Recorded-response sidecar convention.** The LSP reads recorded responses from a pluggable [`RecordedResponseSource`](../tarn-lsp/src/code_actions/response_source.rs) trait whose default disk implementation expects sidecar files at:
+**Recorded responses.** The LSP reads recorded responses through a pluggable [`RecordedResponseSource`](../tarn-lsp/src/code_actions/response_source.rs) trait. Its disk implementation reads the fixtures `tarn run` records for every step (unless run with `--no-fixtures`) under the workspace's `.tarn/fixtures/`:
 
 ```text
-<file>.tarn.yaml
-<file>.tarn.yaml.last-run/
-  <test-slug>/
-    <step-slug>.response.json
+<workspace-root>/.tarn/fixtures/<file-path-hash>/<test-slug>/<step-index>/
+  latest-passed.json     # the step's most recent passing response
+  <millis>-<nonce>.json  # rolling history (the latest N per step)
+  _index.json            # history manifest, oldest first
 ```
 
-`<test-slug>` and `<step-slug>` are URL-safe versions of the respective names (lowercase, whitespace replaced with `-`, everything outside `[a-z0-9_-]` stripped). Top-level setup and teardown steps use the sentinel test slugs `setup` / `teardown`; top-level flat `steps:` use the sentinel `flat`. Example for a step named `POST /users` inside a test named `create_user`:
-
-```text
-users.tarn.yaml.last-run/create_user/post-users.response.json
-```
-
-The VS Code extension keeps its own last-run cache **in memory only** (see `editors/vscode/src/testing/LastRunCache.ts`) and does not yet write these sidecars. Until the writer lands as a separate ticket, the disk reader always returns `None` and the action simply does not trigger — a documented no-op. The trait seam means unit and integration tests substitute an `InMemoryResponseSource` so they never depend on the writer.
+`latest-passed.json` is tried first, then the newest history entry. Setup, teardown and a file's flat `steps:` use the sentinel test slugs from `tarn::fixtures`. As a fallback the reader still accepts the older per-file sidecar, `<file>.tarn.yaml.last-run/<test-slug>/<step-slug>.response.json`. Unit and integration tests substitute an `InMemoryResponseSource`, so they never depend on a recorded run.
 
 **Excluded positions.** The action declines when:
 
@@ -414,7 +408,7 @@ Both affordances share the same library primitive: `tarn::jsonpath::evaluate_pat
 - the value of a `capture.<name>.jsonpath: "…"` entry or the shorthand `capture.<name>: "$.foo"`
 - the value of a `poll.until.jsonpath: "…"` entry (when the shape exists)
 
-**Lookup.** The hover locates the enclosing step via the `tarn::outline` walker, derives a `(test, step)` identifier pair, and asks the same `RecordedResponseSource` trait the scaffold-assert code action uses (NAZ-304). The default disk reader consults the `<file>.last-run/<test-slug>/<step-slug>.response.json` sidecar convention. When no response is available the hover still renders a heading (`JSONPath literal: \`$.data[0].id\``) plus a graceful "no recorded response" footer — it never errors.
+**Lookup.** The hover locates the enclosing step via the `tarn::outline` walker, derives a `(test, step)` identifier pair, and asks the same `RecordedResponseSource` trait the scaffold-assert code action uses (NAZ-304). The default disk reader reads the step's fixture under `.tarn/fixtures/` (see *Recorded responses* above). When no response is available the hover still renders a heading (`JSONPath literal: \`$.data[0].id\``) plus a graceful "no recorded response" footer — it never errors.
 
 **Output.** When a response is available, the hover evaluates the path and appends the result as pretty-printed JSON in a fenced ` ```json ` block. Results longer than 2000 characters are truncated with an explicit marker so clients can still invoke the `tarn.evaluateJsonpath` command for the full payload (see below).
 
@@ -431,14 +425,14 @@ Both affordances share the same library primitive: `tarn::jsonpath::evaluate_pat
   "response": { "data": [{"id": 42}] }
 }
 
-// Shape 2: step reference — the server reads the sidecar response.
+// Shape 2: step reference — the server reads the step's recorded response.
 {
   "path": "$.data[0].id",
   "step": { "file": "/abs/fixture.tarn.yaml", "test": "main", "step": "list items" }
 }
 ```
 
-The `file` field accepts either a bare filesystem path or a `file://` URI — the server normalises through `Url::to_file_path` so clients can forward whatever they have. Setup / teardown / flat-step sentinels (`"setup"`, `"teardown"`, `"<flat>"`) are accepted for the `test` field, mirroring the sidecar writer's slug rules.
+The `file` field accepts either a bare filesystem path or a `file://` URI — the server normalises through `Url::to_file_path` so clients can forward whatever they have. Setup / teardown / flat-step sentinels (`"setup"`, `"teardown"`, `"<flat>"`) are accepted for the `test` field, mirroring the fixture writer's slug rules.
 
 **Return envelope.** `{ "matches": [ ... ] }` — an explicit object wrapping the JSONPath matches in document order. Single-match paths return a one-element array, not an unwrapped value; multi-match paths return every match; not-found paths return `[]` (not an error). Future expansions (match locations inside the response document) can add sibling fields without a source-breaking change.
 
@@ -446,8 +440,8 @@ The `file` field accepts either a bare filesystem path or a `file://` URI — th
 
 - missing or malformed argument object
 - JSONPath parse failure (with the underlying message)
-- step reference with no sidecar file on disk
-- step reference with a corrupt / non-JSON sidecar
+- step reference with no recorded response on disk
+- step reference with a corrupt / non-JSON recording
 
 Unknown command IDs return `MethodNotFound` (`-32601`) with a helpful message listing `tarn.evaluateJsonpath`. Return code is always a standard JSON-RPC error — the command never hangs or silently swallows a bad argument.
 

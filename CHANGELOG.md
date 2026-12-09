@@ -103,6 +103,7 @@
 
 ### Changed
 
+- Agent docs describe all 15 `tarn-mcp` tools and the current `tarn_run` response (`run_id`, `report`, `artifacts`; the compact agent report by default) in the skill's `references/mcp-integration.md`, `AGENTS.md`, the README, `docs/MCP_WORKFLOW.md` and the site. MCP setup no longer names config files that were not verified: Claude Code reads `.mcp.json` (not `.claude/settings.json`), and other clients get the stdio server to register. The skill's `SKILL.md` is about 500 lines instead of 800: advanced features and editor integration moved to `references/advanced-features.md` and `references/editor-lsp.md`, which it points to. `tarn-lsp`'s docs describe the recorded responses it reads, the fixtures `tarn run` writes under `.tarn/fixtures/`.
 - `--format curl` and the HTML report's "Copy cURL" replay what Tarn sent: a JSON body without a Content-Type gets `-H 'Content-Type: application/json'` (curl would have sent a form type), a JSON string body stays JSON-quoted, and "Copy cURL" now includes multipart fields and files and URL-encodes form bodies.
 - Every step of the file's `teardown:` now runs under `fail_fast_within_test` / `--fail-fast-within-test`; a failure stopped the rest of it, leaving data behind. Fail-fast still stops setup and each test's steps.
 - `events.jsonl` step events (`step_started`, `step_completed`, `capture_failed`) carry `phase`, so a teardown step is no longer mistaken for a test step.

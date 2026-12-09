@@ -17,7 +17,7 @@ The recommended setup is a project-level `.mcp.json` in the repo root:
 }
 ```
 
-This is portable across Claude Code, Cursor, Windsurf, and any other client that reads `.mcp.json`. **opencode is the exception** — it uses its own `opencode.jsonc` schema (`mcp.tarn` with `type: "local"` and a `command` array). See `plugin/skills/tarn-api-testing/references/mcp-integration.md` for the opencode snippet and the other editor-specific alternatives (`.claude/settings.json`, `.cursor/mcp.json`, `.windsurf/mcp.json`).
+Claude Code reads project-scoped servers from this file (or run `claude mcp add --scope project tarn -- tarn-mcp`). Other clients register the same stdio server, `tarn-mcp` with no arguments, where their MCP documentation says; not every client reads a root-level `.mcp.json`. opencode (`opencode.jsonc`) and Codex (`config.toml`) have their own formats. See `plugin/skills/tarn-api-testing/references/mcp-integration.md`.
 
 ## Agent Skill
 
@@ -28,11 +28,11 @@ The `plugin/skills/tarn-api-testing/` directory is the canonical home for the Ta
 
 ## Available Tools
 
-- `tarn_list`
-- `tarn_validate`
-- `tarn_lint`
-- `tarn_run`
-- `tarn_fix_plan`
+- Run: `tarn_run`, `tarn_run_agent`, `tarn_rerun_failed`
+- Read a run (no HTTP): `tarn_last_root_causes`, `tarn_last_failures`, `tarn_report`, `tarn_inspect`, `tarn_get_run_artifacts`, `tarn_pack_context`, `tarn_fix_plan`
+- Author: `tarn_validate`, `tarn_lint`, `tarn_list`, `tarn_scaffold`, `tarn_impact`
+
+`plugin/skills/tarn-api-testing/references/mcp-integration.md` documents each tool's parameters and `tarn_run`'s response.
 
 Without `path`, a tool uses the project's `test_dir` (from `tarn.config.yaml`, `tests` by default). Every tool rejects an argument its schema does not declare, naming the closest declared one, so a misspelt parameter never silently falls back to a default. `tarn_run` takes `select` — `FILE[::TEST[::STEP]]` selectors, one string or an array — like `tarn run --select`.
 
@@ -59,23 +59,12 @@ When `cwd` is not set, a missing `tarn.config.yaml` is still tolerated (the serv
 
 ## Recommended Loop
 
-1. Call `tarn_list` to discover tests and steps.
-2. Call `tarn_validate` after generating or editing `.tarn.yaml`.
-3. Call `tarn_run` and inspect the structured report.
-4. Branch first on `failure_category` and `error_code`.
-5. Use `tarn_fix_plan` (`run_id: "last"`, or the `report` `tarn_run` returned) when you want prioritized next actions from the latest run.
-6. Edit the test or the application code.
-7. Rerun until `summary.status` is `PASSED`.
-
-### Failures-first loop over MCP
-
-The same failures-first discipline documented for the CLI applies when driving Tarn through MCP. The MCP tool surface (`tarn_run` + `tarn_fix_plan`) hands back the same per-run artifacts (`summary.json`, `failures.json`, `report.json`) under `.tarn/runs/<run_id>/`, so after an MCP-driven `tarn_run` you should:
-
-1. Read `failures.json` (or call `tarn_fix_plan` which already operates on the failing subset) — **do not parse the full `report.json` unless the failures-level artifacts are insufficient.**
-2. For one specific failing step, drop to the CLI equivalent (`tarn inspect last FILE::TEST::STEP --format json`) or read the step's record straight out of `report.json` — there is no dedicated MCP tool for drill-down yet, so the CLI is the canonical path.
-3. Patch the YAML (via the MCP client's file edit path) or the application.
-4. Replay only the failing subset with `tarn rerun --failed` at the CLI (again, no MCP wrapper yet — the MCP surface is intentionally minimal).
-5. Call `tarn diff prev last` at the CLI to confirm the root cause is `fixed` with no `new` failures.
+1. Call `tarn_validate` after generating or editing `.tarn.yaml`.
+2. Call `tarn_run`. It archives the run under `.tarn/runs/<run_id>/` and returns `{run_id, exit_code, workspace_root, report_mode, report, artifacts}`; with the default `report_mode: "agent"`, `report` is compact and root-cause-first. Stop if `report.status` is `passed`.
+3. Read `report.root_causes[]`: `category`, `message`, the steps each one cascaded into, and `next_actions`. A `response_shape_mismatch` diagnosis means the JSONPath is wrong, not the API.
+4. For one step's full request, response and assertions, call `tarn_inspect` with `target: "FILE::TEST::STEP"`. **Do not load `report.json` (`artifacts.report`, or `report_mode: "full"`) unless the agent report and `tarn_inspect` are insufficient.** `tarn_fix_plan` with `run_id: "last"` orders the fixes when several steps failed; `tarn_pack_context` bundles the failing entries with their YAML for a context-limited agent.
+5. Edit the test or the application code.
+6. Call `tarn_rerun_failed` to replay only the failing tests, and repeat from 3. `tarn diff prev last` at the CLI confirms the root cause is `fixed` with no `new` failures.
 
 See [`docs/AI_WORKFLOW_DEMO.md`](./AI_WORKFLOW_DEMO.md) and the Tarn skill's **Failures-First Loop** section ([`plugin/skills/tarn-api-testing/SKILL.md`](../plugin/skills/tarn-api-testing/SKILL.md)) for the canonical CLI sequence.
 
