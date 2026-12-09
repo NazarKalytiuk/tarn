@@ -133,7 +133,7 @@ Escape hatch for complex validation:
     method: GET
     url: "{{ env.base_url }}/data"
   script: |
-    local body = json.decode(response.body)
+    local body = response.body        -- a JSON body arrives as a Lua table
     assert(#body.items > 0, "expected items")
     for _, item in ipairs(body.items) do
       assert(item.price > 0, "price must be positive: " .. item.name)
@@ -182,11 +182,21 @@ Escape hatch for complex validation:
 ```yaml
 defaults:
   auth:
-    bearer: "{{ capture.token }}"
+    bearer: "{{ env.api_token }}"
     # OR
     basic:
       username: "{{ env.api_user }}"
       password: "{{ env.api_pass }}"
+```
+
+`defaults:` apply to every step, setup included. A token the file captures itself (from a login step) goes on each request that needs it, since the login runs before the capture exists:
+
+```yaml
+request:
+  method: GET
+  url: "{{ env.base_url }}/users"
+  auth:
+    bearer: "{{ capture.token }}"
 ```
 
 ### Redirect Assertions

@@ -158,7 +158,7 @@ PORT=3000 cargo run -p demo-server &
 cargo run -p tarn -- run examples/demo-server/hello-world.tarn.yaml
 ```
 
-More local scenarios &mdash; redirects, cookies, forms, error responses, authenticated CRUD &mdash; live in `examples/demo-server/`.
+More local scenarios &mdash; redirects, cookies, forms, error responses, authenticated CRUD, and one file per feature (includes, conditions, retries, GraphQL, Lua, auth and redaction, shell steps) &mdash; live in `examples/demo-server/`; [`examples/README.md`](./examples/README.md) maps them all.
 
 ## Documentation
 
@@ -2121,9 +2121,9 @@ cargo clippy                   # lint
 cargo fmt                      # format
 bash scripts/ci/smoke.sh       # release-path smoke test
 
-# Run demo server + examples
+# Run demo server + the examples written for it (see examples/README.md)
 PORT=3333 cargo run -p demo-server &
-cargo run -p tarn -- run examples/ --var base_url=http://localhost:3333
+cargo run -p tarn -- run examples/demo-server/ examples/*.tarn.yaml --allow-exec --var base_url=http://127.0.0.1:3333
 ```
 
 See [docs/RELEASE_VERIFICATION.md](docs/RELEASE_VERIFICATION.md) for the broader release-candidate checklist, including watch-mode and installer verification.

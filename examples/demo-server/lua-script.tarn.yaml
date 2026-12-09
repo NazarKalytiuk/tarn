@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Lua scripts
+description: A script checks what declarative assertions cannot and sets captures.
+tags: [lua]
+
+steps:
+  - name: Check every field of the unicode payload
+    request:
+      method: GET
+      url: "{{ env.base_url }}/unicode"
+    script: |
+      assert(response.status == 200, "expected 200")
+      local count = 0
+      for key, value in pairs(response.body) do
+        assert(type(key) == "string", "keys are strings")
+        count = count + 1
+      end
+      assert(count > 0, "expected at least one field")
+      captures.field_count = count
+    assert:
+      status: 200
+
+  - name: Use the capture the script set
+    request:
+      method: GET
+      url: "{{ env.base_url }}/health?fields={{ capture.field_count }}"
+    assert:
+      status: 200

@@ -21,6 +21,8 @@ steps:
       token: "$.token"
     assert:
       status: 200
+      body:
+        "$.token": { is_uuid: true }
 
   - name: Create test user for assertions
     request:
@@ -54,7 +56,7 @@ steps:
 
         # String assertions
         "$.email": { contains: "@example.com" }
-        "$.id": { type: string, is_uuid: true, not_empty: true }
+        "$.id": { type: string, starts_with: "usr_", not_empty: true }
 
         # Array assertions
         "$.tags": {

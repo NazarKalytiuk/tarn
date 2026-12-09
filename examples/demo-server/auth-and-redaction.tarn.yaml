@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Auth helper and redaction
+description: "A request-level auth: helper sends the captured token; redaction keeps it out of reports."
+tags: [auth, redaction]
+
+redaction:
+  captures:
+    - token              # masked wherever a report shows the capture
+  replacement: "[redacted]"
+
+setup:
+  - name: Log in
+    request:
+      method: POST
+      url: "{{ env.base_url }}/auth/login"
+      body:
+        email: "{{ env.admin_email }}"
+        password: "{{ env.admin_password }}"
+    capture:
+      token: "$.token"
+    assert:
+      status: 200
+
+steps:
+  # `auth:` on the request, not in `defaults:`: defaults apply to every
+  # step, the login in setup included, which runs before the token exists.
+  - name: List users with the token as a bearer
+    request:
+      method: GET
+      url: "{{ env.base_url }}/users"
+      auth:
+        bearer: "{{ capture.token }}"
+    assert:
+      status: 200
