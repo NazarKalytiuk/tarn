@@ -205,6 +205,23 @@
           "description": "`true`, or the reason, to not run this test: each of its steps is reported skipped (`failure_category: skipped_by_mark`, passing) and its teardown does not run.",
           "examples": [true, "flaky upstream, see #42"]
         },
+        "cases": {
+          "type": "array",
+          "description": "Run the test once per entry, each a mapping of parameters. `{{ params.NAME }}` anywhere in the test is replaced with the entry's value before the file is loaded (with its type when the template is the whole string). Each case is a test of its own named `TEST [k=v, ...]`; `--select FILE::TEST` selects them all. Use `cases` or `matrix`, not both.",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "propertyNames": { "pattern": "^[A-Za-z0-9_]+$" }
+          }
+        },
+        "matrix": {
+          "type": "object",
+          "description": "Run the test once per combination of these lists' values (the first parameter varies slowest). `{{ params.NAME }}` is replaced as for `cases`.",
+          "minProperties": 1,
+          "propertyNames": { "pattern": "^[A-Za-z0-9_]+$" },
+          "additionalProperties": { "type": "array", "minItems": 1 }
+        },
         "only": {
           "type": "boolean",
           "description": "When true, only this file's tests marked `only` run; the others are reported skipped. `tarn run --forbid-only` refuses a run with such a test, for CI.",

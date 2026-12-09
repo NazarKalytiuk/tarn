@@ -134,6 +134,8 @@ setup:
 | `tags` | string[] | No | Group-level tags |
 | `steps` | step[] | Yes | Steps inside the group |
 | `teardown` | step[] | No | Steps run right after the group's steps, however they ended (failure and fail-fast included). They see the setup's and the group's captures; every one runs even after one fails, and a failed one fails the group. Use it to delete what the group created |
+| `cases` | mapping[] | No | Run the group once per mapping of parameters; `{{ params.NAME }}` in the group takes each value. Each case is a group named `NAME [k=v, ...]` |
+| `matrix` | mapping of lists | No | Run the group once per combination of the lists' values (first key varies slowest). Use `cases` or `matrix`, not both |
 | `skip` | boolean \| string | No | `true` or the reason: the group does not run, its steps are reported skipped (`skipped_by_mark`, passing) and its teardown does not run |
 | `only` | boolean | No | When true, only the file's groups marked `only` run; the others are reported skipped. `tarn run --forbid-only` refuses such a file |
 | `serial_only` | boolean | No | When true, promotes the entire enclosing file to serial (file is the parallel isolation unit) |

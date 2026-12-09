@@ -126,12 +126,14 @@ impl Selector {
         path_suffix_matches(file_path, &self.file)
     }
 
-    /// True if this selector applies to the given test name. A selector
-    /// without a test component matches every test.
-    pub fn matches_test(&self, test_name: &str) -> bool {
+    /// True if this selector applies to the given test. A selector
+    /// without a test component matches every test; a case of a
+    /// parameterized test is matched by its own name or its test's.
+    pub fn matches_test<'a>(&self, test: impl Into<TestKey<'a>>) -> bool {
+        let test = test.into();
         match &self.test {
             None => true,
-            Some(t) => t == test_name,
+            Some(t) => t == test.name || test.case_of == Some(t.as_str()),
         }
     }
 
@@ -142,6 +144,38 @@ impl Selector {
             None => true,
             Some(StepSelector::Index(i)) => *i == step_index,
             Some(StepSelector::Name(n)) => n == step_name,
+        }
+    }
+}
+
+/// A named test as selectors see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TestKey<'a> {
+    pub name: &'a str,
+    /// For a case of a parameterized test, the name it is written under.
+    pub case_of: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for TestKey<'a> {
+    fn from(name: &'a str) -> Self {
+        TestKey {
+            name,
+            case_of: None,
+        }
+    }
+}
+
+impl<'a> From<&'a String> for TestKey<'a> {
+    fn from(name: &'a String) -> Self {
+        name.as_str().into()
+    }
+}
+
+impl<'a> From<(&'a str, &'a crate::model::TestGroup)> for TestKey<'a> {
+    fn from((name, group): (&'a str, &'a crate::model::TestGroup)) -> Self {
+        TestKey {
+            name,
+            case_of: group.case_of.as_deref(),
         }
     }
 }
@@ -174,42 +208,51 @@ pub fn any_matches_file(selectors: &[Selector], file_path: &str) -> bool {
 /// True if any selector matches the given file + test (or if the list is
 /// empty). Selectors without a test component match every test in their
 /// file.
-pub fn any_matches_test(selectors: &[Selector], file_path: &str, test_name: &str) -> bool {
+pub fn any_matches_test<'a>(
+    selectors: &[Selector],
+    file_path: &str,
+    test: impl Into<TestKey<'a>>,
+) -> bool {
     if selectors.is_empty() {
         return true;
     }
+    let test = test.into();
     selectors
         .iter()
-        .any(|s| s.matches_file(file_path) && s.matches_test(test_name))
+        .any(|s| s.matches_file(file_path) && s.matches_test(test))
 }
 
 /// True if any selector matches the given file + test + step (or if the
 /// list is empty). Selectors without a step component match every step in
 /// their matched test.
-pub fn any_matches_step(
+pub fn any_matches_step<'a>(
     selectors: &[Selector],
     file_path: &str,
-    test_name: &str,
+    test: impl Into<TestKey<'a>>,
     step_index: usize,
     step_name: &str,
 ) -> bool {
     if selectors.is_empty() {
         return true;
     }
+    let test = test.into();
     selectors.iter().any(|s| {
-        s.matches_file(file_path)
-            && s.matches_test(test_name)
-            && s.matches_step(step_index, step_name)
+        s.matches_file(file_path) && s.matches_test(test) && s.matches_step(step_index, step_name)
     })
 }
 
 /// True if any active selector restricts which steps run. If no selector
 /// targets this test/file or they all match without step constraints, the
 /// runner can skip the per-step filtering loop.
-pub fn has_step_level_filter(selectors: &[Selector], file_path: &str, test_name: &str) -> bool {
+pub fn has_step_level_filter<'a>(
+    selectors: &[Selector],
+    file_path: &str,
+    test: impl Into<TestKey<'a>>,
+) -> bool {
+    let test = test.into();
     selectors
         .iter()
-        .any(|s| s.matches_file(file_path) && s.matches_test(test_name) && s.step.is_some())
+        .any(|s| s.matches_file(file_path) && s.matches_test(test) && s.step.is_some())
 }
 
 /// Compose a file-only selector (`FILE`).
@@ -284,6 +327,32 @@ fn normalize_path(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_selector_matches_a_case_by_its_own_name_or_its_test_name() {
+        let case = TestKey {
+            name: "create [role=admin]",
+            case_of: Some("create"),
+        };
+        for (selector, matches) in [
+            ("f.tarn.yaml::create", true),
+            ("f.tarn.yaml::create [role=admin]", true),
+            ("f.tarn.yaml::create [role=guest]", false),
+            ("f.tarn.yaml::creat", false),
+            ("f.tarn.yaml", true),
+        ] {
+            let selector = Selector::parse(selector).unwrap();
+            assert_eq!(selector.matches_test(case), matches, "{selector:?}");
+        }
+        // A test that is not a case matches only its own name.
+        assert!(!Selector::parse("f.tarn.yaml::create")
+            .unwrap()
+            .matches_test("create [role=admin]"));
+        let steps = [Selector::parse("f.tarn.yaml::create::1").unwrap()];
+        assert!(has_step_level_filter(&steps, "f.tarn.yaml", case));
+        assert!(any_matches_step(&steps, "f.tarn.yaml", case, 1, "s"));
+        assert!(!any_matches_step(&steps, "f.tarn.yaml", case, 0, "s"));
+    }
 
     #[test]
     fn parses_file_only() {

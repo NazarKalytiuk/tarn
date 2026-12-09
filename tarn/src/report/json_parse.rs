@@ -121,6 +121,10 @@ fn parse_test(value: &Value) -> Result<TestResult, ParseError> {
         step_results,
         captures,
         teardown_results,
+        case_of: obj
+            .get("case_of")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -332,6 +336,7 @@ mod tests {
             }],
             captures: HashMap::new(),
             teardown_results: vec![],
+            case_of: None,
         };
         tr.captures.insert("token".into(), serde_json::json!("abc"));
 
@@ -349,6 +354,21 @@ mod tests {
                 teardown_results: vec![],
             }],
         }
+    }
+
+    #[test]
+    fn round_trip_preserves_case_of() {
+        let mut run = build_run();
+        assert_eq!(
+            parse(&render(&run)).unwrap().file_results[0].test_results[0].case_of,
+            None
+        );
+        run.file_results[0].test_results[0].name = "t1 [role=admin]".into();
+        run.file_results[0].test_results[0].case_of = Some("t1".into());
+        let parsed = parse(&render(&run)).unwrap();
+        let test = &parsed.file_results[0].test_results[0];
+        assert_eq!(test.name, "t1 [role=admin]");
+        assert_eq!(test.case_of.as_deref(), Some("t1"));
     }
 
     #[test]

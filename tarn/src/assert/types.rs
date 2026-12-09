@@ -435,6 +435,9 @@ pub struct TestResult {
     /// The test's own `teardown:` steps, run after `step_results`
     /// however they ended. Their failures fail the test.
     pub teardown_results: Vec<StepResult>,
+    /// For a case of a parameterized test, the name the test is written
+    /// under (`name` is the case's own, `BASE [k=v]`).
+    pub case_of: Option<String>,
 }
 
 impl TestResult {
@@ -788,6 +791,7 @@ mod tests {
             ],
             captures: HashMap::new(),
             teardown_results: vec![],
+            case_of: None,
         };
         assert_eq!(tr.total_steps(), 2);
         assert_eq!(tr.passed_steps(), 1);
@@ -863,6 +867,7 @@ mod tests {
                 ],
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         };
@@ -907,6 +912,7 @@ mod tests {
                         }],
                         captures: HashMap::new(),
                         teardown_results: vec![],
+                        case_of: None,
                     }],
                     teardown_results: vec![],
                 },
@@ -942,6 +948,7 @@ mod tests {
                         }],
                         captures: HashMap::new(),
                         teardown_results: vec![],
+                        case_of: None,
                     }],
                     teardown_results: vec![],
                 },

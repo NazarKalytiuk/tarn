@@ -294,6 +294,8 @@ const scopedListTestSchema = z.object({
   steps: z.array(scopedListStepSchema),
   /** The test's own `teardown:` steps; absent when it has none. */
   teardown: z.array(scopedListStepSchema).optional(),
+  /** For a case of a parameterized test, the name it is written under. */
+  case_of: z.string().optional(),
 });
 
 export const scopedListFileSchema = z.object({

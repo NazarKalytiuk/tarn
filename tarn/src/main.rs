@@ -4558,6 +4558,9 @@ fn list_files_json(files: &[String], tag_filter: &[String]) -> i32 {
                             ),
                         );
                         obj.insert("steps".into(), serde_json::Value::Array(group_steps));
+                        if let Some(base) = &group.case_of {
+                            obj.insert("case_of".into(), serde_json::Value::String(base.clone()));
+                        }
                         if let Some(reason) = runner::mark_skip_reason(&tf, group) {
                             obj.insert("skip_reason".into(), serde_json::Value::String(reason));
                         }
@@ -5359,6 +5362,7 @@ steps:
                 step_results: vec![step],
                 captures: std::collections::HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         };

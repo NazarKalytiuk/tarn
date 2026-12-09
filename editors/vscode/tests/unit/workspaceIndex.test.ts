@@ -54,6 +54,45 @@ describe("mergeScopedWithAst (NAZ-282)", () => {
     expect(merged.tests[1].teardown).toBeUndefined();
   });
 
+  it("anchors each case of a parameterized test at the test it is written as", () => {
+    const scoped: ScopedListFileStrict = {
+      file: "/tmp/fixture.tarn.yaml",
+      name: "Users",
+      setup: [],
+      steps: [],
+      teardown: [],
+      tests: [
+        { name: "create [role=admin]", case_of: "create", steps: [{ name: "POST /users" }] },
+        { name: "create [role=guest]", case_of: "create", steps: [{ name: "POST /users" }] },
+      ],
+    };
+    const ast = makeAst([
+      {
+        name: "create",
+        description: null,
+        nameRange: astRange(2),
+        steps: [{ index: 0, name: "POST /users", nameRange: astRange(8) }],
+      },
+    ]);
+    const merged = mergeScopedWithAst(scoped, ast);
+    expect(merged.tests).toEqual([
+      {
+        name: "create [role=admin]",
+        caseOf: "create",
+        description: null,
+        nameRange: astRange(2),
+        steps: [{ index: 0, name: "POST /users", nameRange: astRange(8) }],
+      },
+      {
+        name: "create [role=guest]",
+        caseOf: "create",
+        description: null,
+        nameRange: astRange(2),
+        steps: [{ index: 0, name: "POST /users", nameRange: astRange(8) }],
+      },
+    ]);
+  });
+
   it("uses Tarn's tests list verbatim and overlays AST ranges by name", () => {
     // The AST reports two tests with real ranges; Tarn reports the
     // same two tests (authoritative list). The merge must carry

@@ -471,10 +471,11 @@ pub fn planned_test_steps(
                 continue;
             }
         }
-        if !selector::any_matches_test(selectors, file_path, name) {
+        let key = (name.as_str(), group);
+        if !selector::any_matches_test(selectors, file_path, key) {
             continue;
         }
-        let selected = filter_steps(&group.steps, selectors, file_path, name);
+        let selected = filter_steps(&group.steps, selectors, file_path, key);
         total = total.saturating_add(selected.len() as u32);
     }
     total
@@ -738,6 +739,7 @@ pub fn run_file_with_observers(
                     teardown: &[],
                     fixture_label: fixtures::FLAT_TEST_SLUG,
                     skip: None,
+                    case_of: None,
                 },
                 cookie_jars,
             )?);
@@ -760,7 +762,8 @@ pub fn run_file_with_observers(
             }
 
             // Skip tests that no selector matches.
-            if !selector::any_matches_test(selectors, file_path, name) {
+            let key = (name.as_str(), test_group);
+            if !selector::any_matches_test(selectors, file_path, key) {
                 continue;
             }
 
@@ -777,10 +780,11 @@ pub fn run_file_with_observers(
                 TestSpec {
                     name,
                     description: test_group.description.clone(),
-                    steps: filter_steps(&test_group.steps, selectors, file_path, name),
+                    steps: filter_steps(&test_group.steps, selectors, file_path, key),
                     teardown: &test_group.teardown,
                     fixture_label: name,
                     skip: mark_skip_reason(test_file, test_group),
+                    case_of: test_group.case_of.as_deref(),
                 },
                 cookie_jars,
             )?);
@@ -951,20 +955,21 @@ fn poll_metadata(result: &StepResult) -> (u32, Option<u16>) {
 /// input is returned. Step selection drops prior steps, so tests that
 /// rely on chained captures should use a test-level selector instead of
 /// a step-level selector.
-fn filter_steps(
+fn filter_steps<'a>(
     steps: &[Step],
     selectors: &[Selector],
     file_path: &str,
-    test_name: &str,
+    test: impl Into<selector::TestKey<'a>>,
 ) -> Vec<Step> {
-    if selectors.is_empty() || !selector::has_step_level_filter(selectors, file_path, test_name) {
+    let test = test.into();
+    if selectors.is_empty() || !selector::has_step_level_filter(selectors, file_path, test) {
         return steps.to_vec();
     }
     steps
         .iter()
         .enumerate()
         .filter(|(index, step)| {
-            selector::any_matches_step(selectors, file_path, test_name, *index, &step.name)
+            selector::any_matches_step(selectors, file_path, test, *index, &step.name)
         })
         .map(|(_, step)| step.clone())
         .collect()
@@ -1085,6 +1090,8 @@ struct TestSpec<'a> {
     /// Why the test does not run (`skip:` / `only:`); its steps are
     /// then reported skipped and its teardown does not run.
     skip: Option<String>,
+    /// For a case of a parameterized test, the test's written name.
+    case_of: Option<&'a str>,
 }
 
 /// What a test starts from: the setup's captures, which it copies, and
@@ -1186,6 +1193,7 @@ fn run_test(
         step_results,
         captures,
         teardown_results,
+        case_of: spec.case_of.map(str::to_string),
     };
     if let Some(progress) = watch.progress {
         let snapshot: Vec<String> = redacted_values.iter().cloned().collect();

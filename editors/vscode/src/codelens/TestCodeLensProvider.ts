@@ -26,6 +26,18 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
     const lenses: vscode.CodeLens[] = [];
     for (const test of parsed.ranges.tests) {
       const testItemId = ids.test(document.uri, test.name);
+      if (test.caseOf !== undefined) {
+        // The cases of a parameterized test share its lines: one Run
+        // per case, named by its parameters, and no per-step lenses.
+        lenses.push(
+          new vscode.CodeLens(test.nameRange, {
+            title: vscode.l10n.t("$(play) Run {0}", test.name.slice(test.caseOf.length).trim()),
+            command: "tarn.runTestFromCodeLens",
+            arguments: [testItemId, false],
+          }),
+        );
+        continue;
+      }
       lenses.push(
         new vscode.CodeLens(test.nameRange, {
           title: vscode.l10n.t("$(play) Run"),

@@ -897,6 +897,7 @@ mod tests {
                     ],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![StepResult {
                     name: "Cleanup".into(),
@@ -995,6 +996,7 @@ mod tests {
                     ],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],

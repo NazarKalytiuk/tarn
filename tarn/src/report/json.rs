@@ -171,6 +171,9 @@ fn render_file(file: &FileResult, mode: JsonOutputMode, opts: RenderOptions) -> 
                 "duration_ms": t.duration_ms,
                 "steps": steps_json,
             });
+            if let Some(base) = &t.case_of {
+                test_obj["case_of"] = json!(base);
+            }
             if !t.teardown_results.is_empty() {
                 test_obj["teardown"] = t
                     .teardown_results
@@ -594,6 +597,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -655,6 +659,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -767,6 +772,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -900,6 +906,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -990,6 +997,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -1127,6 +1135,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -1199,6 +1208,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],

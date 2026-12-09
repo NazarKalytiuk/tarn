@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Each case of a parameterized test (`cases:` / `matrix:`) shows in Test Explorer as a test of its own, anchored at the test in the file, with a Run CodeLens per case named by its parameters.
 - Steps skipped on purpose (`if:` / `unless:`, a test marked `skip:` or left out by `only:`, a `command:` step without `--allow-exec`) show as skipped in Test Explorer instead of passed, and so does a test whose steps were all skipped.
 - Runs whose report has a skipped step (`if:` / `unless:`, a `command:` step without `--allow-exec`, fail-fast), a `command:` failure or a response-shape mismatch show their results again. The extension knew only six failure categories and rejected the whole report on any other, so Test Explorer showed nothing for such runs. The lists now match `schemas/v1/report.json`, and a test keeps them equal.
 - Test Explorer marks a step as running when tarn reports `step_started`, so a step that hangs is the one spinning.

@@ -640,6 +640,7 @@ mod tests {
                 step_results: steps,
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         }

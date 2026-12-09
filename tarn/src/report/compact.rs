@@ -371,6 +371,7 @@ mod tests {
                 step_results: steps,
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         }
@@ -478,6 +479,7 @@ mod tests {
             step_results: vec![failing_step("login", 500)],
             captures: HashMap::new(),
             teardown_results: vec![],
+            case_of: None,
         };
         tr.captures.insert("token".into(), json!("abc"));
         tr.captures.insert("user_id".into(), json!(42));
@@ -516,6 +518,7 @@ mod tests {
             step_results: vec![failing_step("login", 500)],
             captures: HashMap::new(),
             teardown_results: vec![],
+            case_of: None,
         };
         tr.captures.insert("payload".into(), json!("a".repeat(200)));
         let file = FileResult {

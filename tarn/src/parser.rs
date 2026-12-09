@@ -5,6 +5,7 @@ use crate::parser_locations::{self, FileLocations, StepLocations};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+mod cases;
 mod static_checks;
 
 const TOP_LEVEL_FIELDS: &[(&str, &str)] = &[
@@ -51,6 +52,8 @@ const TEST_GROUP_FIELDS: &[(&str, &str)] = &[
     ("teardown", "teardown"),
     ("skip", "skip"),
     ("only", "only"),
+    ("cases", "cases"),
+    ("matrix", "matrix"),
     ("serial_only", "serial_only"),
 ];
 const STEP_FIELDS: &[(&str, &str)] = &[
@@ -215,10 +218,13 @@ pub fn static_problems(content: &str, path: &Path) -> Vec<Problem> {
     let Ok(mut value) = serde_yaml::from_str::<serde_yaml::Value>(content) else {
         return Vec::new();
     };
-    let source = SourceMap::new(content, &value);
+    let mut source = SourceMap::new(content, &value);
     if expand_includes(&mut value, content, path).is_err() {
         return Vec::new();
     }
+    // Cases are checked as written, before expansion, so a mistake is
+    // reported once rather than once per case. A file whose cases do
+    // not expand is reported by `load_str`.
     let mut problems: Vec<Problem> = bad_builtin_calls(&value)
         .into_iter()
         .map(|bad| {
@@ -231,8 +237,15 @@ pub fn static_problems(content: &str, path: &Path) -> Vec<Problem> {
             .into_iter()
             .map(|r| template_problem(content, &source, &r.expr, &r.at, r.message)),
     );
-    if let Ok(test_file) = serde_yaml::from_value::<TestFile>(value) {
-        problems.extend(source.problems(static_checks::pattern_issues(&test_file)));
+    if let Ok(expanded) = cases::expand(&mut value) {
+        source.alias_cases(&expanded);
+        if let Ok(test_file) = serde_yaml::from_value::<TestFile>(value) {
+            let mut issues = static_checks::pattern_issues(&test_file);
+            // A pattern written once in a parameterized test is reported once.
+            let mut seen = HashSet::new();
+            issues.retain(|issue| seen.insert((source.locate(&issue.at), issue.message.clone())));
+            problems.extend(source.problems(issues));
+        }
     }
     problems
 }
@@ -384,8 +397,18 @@ pub fn load_str(content: &str, path: &Path) -> Result<TestFile, LoadFailure> {
         return Err(LoadFailure::Problems(source.problems(issues)));
     }
 
+    let mut source = source;
+    let expanded = cases::expand(&mut raw_value)
+        .map_err(|issues| LoadFailure::Problems(source.problems(issues)))?;
+    source.alias_cases(&expanded);
+
     let mut test_file: TestFile = serde_path_to_error::deserialize(raw_value)
         .map_err(|e| LoadFailure::Problems(vec![type_problem(&source, &e)]))?;
+    for case in expanded {
+        if let Some(group) = test_file.tests.get_mut(&case.name) {
+            group.case_of = Some(case.base);
+        }
+    }
 
     let issues = test_file_issues(&test_file);
     if !issues.is_empty() {
@@ -450,7 +473,8 @@ fn attach_locations(test_file: &mut TestFile, locations: &FileLocations) {
     attach_section_locations(&mut test_file.teardown, &locations.teardown);
     attach_section_locations(&mut test_file.steps, &locations.flat_steps);
     for (name, group) in test_file.tests.iter_mut() {
-        if let Some(group_locations) = locations.tests.get(name) {
+        let written = group.case_of.as_ref().unwrap_or(name);
+        if let Some(group_locations) = locations.tests.get(written) {
             attach_section_locations(&mut group.steps, &group_locations.steps);
             attach_section_locations(&mut group.teardown, &group_locations.teardown);
         }
@@ -508,6 +532,11 @@ fn validate_formattable_test_file(
 ) -> Result<(), TarnError> {
     let mut validation_value = raw_value.clone();
     expand_includes(&mut validation_value, content, path)?;
+    if let Err(issues) = cases::expand(&mut validation_value) {
+        if let Some(issue) = issues.into_iter().next() {
+            return Err(issue.into_error(path));
+        }
+    }
 
     let test_file: TestFile = serde_yaml::from_value(validation_value)
         .map_err(|e| TarnError::Parse(format!("{}: {}", path.display(), e)))?;
@@ -1001,6 +1030,9 @@ struct SourceMap {
     /// `include:` expansion, so an expanded index no longer names the
     /// same item in the source.
     shifted: Vec<(String, usize)>,
+    /// `(root.tests.CASE, root.tests.BASE)` for each case of a
+    /// parameterized test: a node of a case is located in its test.
+    cases: Vec<(String, String)>,
 }
 
 impl SourceMap {
@@ -1040,12 +1072,32 @@ impl SourceMap {
                 }
             }
         }
-        SourceMap { positions, shifted }
+        SourceMap {
+            positions,
+            shifted,
+            cases: Vec::new(),
+        }
+    }
+
+    fn alias_cases(&mut self, expanded: &[cases::Expanded]) {
+        self.cases.extend(expanded.iter().map(|case| {
+            (
+                format!("root.tests.{}", case.name),
+                format!("root.tests.{}", case.base),
+            )
+        }));
     }
 
     /// Position of the node at `at`, or of its nearest ancestor that
     /// exists in the source.
     fn locate(&self, at: &str) -> Option<(usize, usize)> {
+        for (case, base) in &self.cases {
+            if let Some(rest) = at.strip_prefix(case.as_str()) {
+                if rest.is_empty() || rest.starts_with(['.', '[']) {
+                    return self.locate(&format!("{base}{rest}"));
+                }
+            }
+        }
         for (list, first_include) in &self.shifted {
             let index = at
                 .strip_prefix(list.as_str())
@@ -3166,6 +3218,97 @@ steps:
                 .collect(),
             other => panic!("expected located problems, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn cases_load_as_tests_of_their_own_located_in_the_written_test() {
+        let yaml = "\
+name: cases
+tests:
+  create:
+    cases:
+      - { code: 201 }
+      - { code: \"two\" }
+    steps:
+      - name: s
+        request: { method: GET, url: http://x }
+        retries: \"{{ params.code }}\"
+";
+        let found = problem_positions(yaml, Path::new("test.tarn.yaml"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, Some((10, 9)), "{found:?}");
+        assert!(
+            found[0]
+                .1
+                .contains("tests.create [code=two].steps[0].retries"),
+            "{found:?}"
+        );
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cases.tarn.yaml");
+        let yaml = yaml.replace("\"two\"", "3");
+        std::fs::write(&path, &yaml).unwrap();
+        let tf = parse_file(&path).unwrap();
+        let cases: Vec<(&str, Option<&str>, u32)> = tf
+            .tests
+            .iter()
+            .map(|(name, group)| {
+                (
+                    name.as_str(),
+                    group.case_of.as_deref(),
+                    group.steps[0].retries.unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            cases,
+            [
+                ("create [code=201]", Some("create"), 201),
+                ("create [code=3]", Some("create"), 3)
+            ]
+        );
+        // Each case carries the step locations of the written test.
+        let location = tf.tests["create [code=3]"].steps[0]
+            .location
+            .clone()
+            .unwrap();
+        assert_eq!(location.line, 8);
+
+        let problems = load_str(
+            "name: c\ntests:\n  t:\n    cases: [{ a: 1 }]\n    matrix: { a: [1] }\n    steps: [{ name: s, request: { method: GET, url: http://x } }]\n",
+            Path::new("test.tarn.yaml"),
+        );
+        match problems {
+            Err(LoadFailure::Problems(problems)) => {
+                assert_eq!(problems[0].position, Some((5, 5)));
+                assert_eq!(
+                    problems[0].message,
+                    "test 't' has both `cases` and `matrix`; use one of them"
+                );
+            }
+            other => panic!("expected a located problem, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fmt_keeps_cases_as_written() {
+        let yaml = "name: c\ntests:\n  t:\n    cases:\n    - code: 201\n    steps:\n    - name: s\n      request:\n        method: GET\n        url: http://x\n      assert:\n        status: '{{ params.code }}'\n";
+        let formatted = format_str(yaml, Path::new("test.tarn.yaml")).unwrap();
+        assert!(
+            formatted.contains("cases:\n    - code: 201\n"),
+            "{formatted}"
+        );
+        assert!(
+            formatted.contains("status: '{{ params.code }}'"),
+            "{formatted}"
+        );
+        let err = format_str(
+            &yaml.replace("cases:\n    - code: 201", "cases: []"),
+            Path::new("test.tarn.yaml"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("needs at least one case"), "{err}");
     }
 
     #[test]

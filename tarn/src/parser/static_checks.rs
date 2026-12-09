@@ -369,6 +369,26 @@ steps:
     }
 
     #[test]
+    fn a_bad_pattern_in_a_parameterized_test_is_reported_once_at_the_test() {
+        let yaml = "\
+name: cases
+tests:
+  t:
+    cases: [{ a: 1 }, { a: 2 }, { a: 3 }]
+    steps:
+      - name: s
+        request: { method: GET, url: \"http://x/{{ params.a }}\" }
+        assert:
+          body:
+            \"$.[\": { eq: 1 }
+";
+        let found = located(yaml);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].0, found[0].1), (10, 13));
+        assert!(found[0].2.contains("invalid JSONPath"), "{found:?}");
+    }
+
+    #[test]
     fn a_capture_no_step_sets_is_reported() {
         let found = located("name: t\nsteps:\n  - name: a\n    request: { method: GET, url: \"http://x/{{ capture.tokn | upper }}\" }\n");
         assert_eq!(found.len(), 1, "{found:?}");

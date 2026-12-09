@@ -266,6 +266,11 @@ pub struct TestGroup {
     #[serde(default)]
     pub only: bool,
 
+    /// For a case of a parameterized test (`cases:` / `matrix:`), the
+    /// name the test is written under; set by the parser.
+    #[serde(skip)]
+    pub case_of: Option<String>,
+
     /// When `true`, this named test must never run concurrently with other
     /// work under `--parallel`. Since Tarn's parallelism unit is the file,
     /// a single `serial_only` test effectively pins the containing file

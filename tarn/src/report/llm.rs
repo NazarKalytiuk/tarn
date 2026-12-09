@@ -276,6 +276,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -325,6 +326,7 @@ mod tests {
                     }],
                     captures: HashMap::new(),
                     teardown_results: vec![],
+                    case_of: None,
                 }],
                 teardown_results: vec![],
             }],
@@ -437,6 +439,7 @@ mod tests {
                 }],
                 captures: HashMap::new(),
                 teardown_results: vec![],
+                case_of: None,
             }],
             teardown_results: vec![],
         });

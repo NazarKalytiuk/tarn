@@ -25,6 +25,12 @@ export interface TestRange {
   steps: StepRange[];
   /** The test's own `teardown:` steps; absent when it has none. */
   teardown?: StepRange[];
+  /**
+   * For a case of a parameterized test (`cases:` / `matrix:`), the name
+   * the test is written under; `name` is the case's own
+   * (`TEST [k=v, ...]`), and the ranges are those of the written test.
+   */
+  caseOf?: string;
 }
 
 export interface FileRanges {
