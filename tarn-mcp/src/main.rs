@@ -3,7 +3,23 @@ use std::io::{self, BufRead, Write};
 use tarn_mcp::protocol::{self, JsonRpcRequest, JsonRpcResponse};
 use tarn_mcp::tools::{self, ToolError};
 
+const USAGE: &str = "\
+tarn-mcp: the Tarn MCP server. It speaks JSON-RPC over stdin/stdout;
+start it from an MCP client.
+
+Usage: tarn-mcp [--version | --help]
+
+Other arguments are ignored.";
+
 fn main() {
+    match std::env::args().nth(1).as_deref() {
+        Some("-V" | "--version") => println!("tarn-mcp {}", env!("CARGO_PKG_VERSION")),
+        Some("-h" | "--help") => println!("{USAGE}"),
+        _ => serve(),
+    }
+}
+
+fn serve() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut stdout = stdout.lock();
