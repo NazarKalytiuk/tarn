@@ -28,6 +28,9 @@ use crate::fixtures::{
     workspace_clear_fixtures, workspace_get_fixture, CLEAR_FIXTURES_COMMAND, GET_FIXTURE_COMMAND,
 };
 use crate::jsonpath_eval::{dispatch_evaluate_jsonpath, EVALUATE_JSONPATH_COMMAND};
+use crate::refactor_commands::{
+    CAPTURE_FIELD_COMMAND, RENAME_CAPTURE_COMMAND, SCAFFOLD_ASSERT_COMMAND,
+};
 use crate::run_commands::{
     RUN_FILE_COMMAND, RUN_LAST_FAILURES_COMMAND, RUN_STEP_COMMAND, RUN_TEST_COMMAND,
 };
@@ -52,9 +55,9 @@ pub const ALL_COMMAND_IDS: &[&str] = &[
     DIFF_LAST_PASSING_COMMAND,
     EVALUATE_JSONPATH_COMMAND,
     GET_CAPTURE_STATE_COMMAND,
-    "tarn.captureField",
-    "tarn.scaffoldAssertFromResponse",
-    "tarn.renameCapture",
+    CAPTURE_FIELD_COMMAND,
+    SCAFFOLD_ASSERT_COMMAND,
+    RENAME_CAPTURE_COMMAND,
     GET_FIXTURE_COMMAND,
     CLEAR_FIXTURES_COMMAND,
 ];
@@ -72,6 +75,9 @@ pub fn dispatch(
         GET_FIXTURE_COMMAND => workspace_get_fixture(state, params),
         CLEAR_FIXTURES_COMMAND => workspace_clear_fixtures(state, params),
         EXPLAIN_FAILURE_COMMAND => workspace_explain_failure(state, params),
+        CAPTURE_FIELD_COMMAND | SCAFFOLD_ASSERT_COMMAND | RENAME_CAPTURE_COMMAND => {
+            crate::refactor_commands::dispatch(state, params)
+        }
         // NAZ-256 commands (run*, debug*, diff*, getCaptureState) are
         // claimed by `dispatch_execute_command` in server.rs BEFORE
         // reaching this fallback (they need a `NotificationSink` +
@@ -90,10 +96,7 @@ pub fn dispatch(
         | DEBUG_RESTART_COMMAND
         | DEBUG_STOP_COMMAND
         | DIFF_LAST_PASSING_COMMAND
-        | GET_CAPTURE_STATE_COMMAND
-        | "tarn.captureField"
-        | "tarn.scaffoldAssertFromResponse"
-        | "tarn.renameCapture" => envelope::wrap(serde_json::json!({
+        | GET_CAPTURE_STATE_COMMAND => envelope::wrap(serde_json::json!({
             "error": "not_yet_implemented",
             "since": "schema_version: 1",
             "command": params.command,

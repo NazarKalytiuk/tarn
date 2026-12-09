@@ -25,6 +25,7 @@ pub mod formatting;
 pub mod hover;
 pub mod identifier;
 pub mod jsonpath_eval;
+pub mod refactor_commands;
 pub mod references;
 pub mod rename;
 pub mod run_commands;

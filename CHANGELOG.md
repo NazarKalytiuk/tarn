@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `tarn-lsp` advertised `tarn.captureField`, `tarn.scaffoldAssertFromResponse` and `tarn.renameCapture` but answered them with `not_yet_implemented`. They now return the `WorkspaceEdit` the matching code action or rename makes, for the open buffer or the file on disk (see `docs/commands.json`).
 - `tarn-lsp` exited when a client sent a notification whose params did not parse (one bad `didChange` ended the session); it now logs and drops it.
 - `tarn-lsp` diagnostics underlined nothing (zero-width ranges); they now span the token at the problem. They also report what `tarn validate` and `tarn lint` do: a `{{ env.x }}` the file's environment does not define, and `tarn lint`'s findings (TL001–TL007 at its default threshold).
 - `tarn-lsp` takes `initializationOptions.clientCommands`, command ids the client implements itself, and leaves them out of the commands it advertises (it still runs them), so a client that registers every advertised command does not collide with its own.

@@ -132,6 +132,48 @@ pub fn code_actions_for_range(
     out
 }
 
+/// The refactors also offered as `workspace/executeCommand` commands
+/// (see [`crate::refactor_commands`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refactor {
+    /// `tarn.captureField`: capture the `assert.body` JSONPath under the
+    /// cursor.
+    CaptureField,
+    /// `tarn.scaffoldAssertFromResponse`: `assert.body` entries from the
+    /// step's last recorded response.
+    ScaffoldAssert,
+}
+
+/// The edit `refactor` makes at `position` in `source`, the text of
+/// `uri` — what its code action there would apply — or `None` when it
+/// does not apply at that position.
+pub fn refactor_edit(
+    uri: &Url,
+    source: &str,
+    position: lsp_types::Position,
+    refactor: Refactor,
+) -> Option<lsp_types::WorkspaceEdit> {
+    let env_map = build_env_map(uri, source);
+    let lsp_ctx = LspCodeActionContext::default();
+    let ctx = CodeActionContext {
+        uri,
+        source,
+        env: &env_map,
+        lsp_ctx: &lsp_ctx,
+        recorded_response_reader: Some(Arc::new(DiskResponseSource)),
+    };
+    let range = Range::new(position, position);
+    let action = match refactor {
+        Refactor::CaptureField => {
+            capture_field::capture_field_code_action(uri, source, range, &ctx)
+        }
+        Refactor::ScaffoldAssert => {
+            scaffold_assert::scaffold_assert_code_action(uri, source, range, &ctx)
+        }
+    }?;
+    action.edit
+}
+
 /// `textDocument/codeAction` request entry point.
 ///
 /// Builds a [`CodeActionContext`] from the server state and delegates

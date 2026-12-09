@@ -807,7 +807,6 @@ pub fn text_document_rename(
 ) -> Result<WorkspaceEdit, ResponseError> {
     let uri = params.text_document_position.text_document.uri.clone();
     let position = params.text_document_position.position;
-    let new_name = params.new_name;
 
     if !is_tarn_file_uri(&uri) {
         return Ok(WorkspaceEdit::default());
@@ -816,6 +815,20 @@ pub fn text_document_rename(
         Some(s) => s,
         None => return Ok(WorkspaceEdit::default()),
     };
+    rename_edit(state, &uri, source, position, params.new_name)
+}
+
+/// The edit renaming the capture or env key at `position` in `source`,
+/// the text of `uri`, to `new_name`, across the workspace. Empty when
+/// nothing renamable is there.
+pub fn rename_edit(
+    state: &mut ServerState,
+    uri: &Url,
+    source: String,
+    position: Position,
+    new_name: String,
+) -> Result<WorkspaceEdit, ResponseError> {
+    let uri = uri.clone();
     let Some(span) = resolve_interpolation_token(&source, position) else {
         return Ok(WorkspaceEdit::default());
     };

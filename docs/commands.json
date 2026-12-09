@@ -151,38 +151,36 @@
     {
       "id": "tarn.captureField",
       "title": "Capture this field",
-      "status": "stub-via-codeaction",
+      "status": "implemented",
       "params": {
         "uri": "string (file URI)",
-        "position": "Position",
-        "path": "string (JSONPath)",
-        "asName": "string (new capture name)"
+        "position": "Position (on an assert.body JSONPath key)"
       },
-      "returns": "WorkspaceEdit",
-      "notes": "The LSP already exposes this refactor through `textDocument/codeAction` (see `capture_field_code_action`). The `tarn.captureField` executeCommand id is reserved so tarn-mcp can invoke the refactor directly."
+      "returns": "{ edit: WorkspaceEdit }",
+      "notes": "The edit the `Capture as capture variable…` code action applies at that position; the capture name is coined from the JSONPath. Reads the open buffer, else the file on disk. InvalidParams when no assert.body JSONPath is at the position."
     },
     {
       "id": "tarn.scaffoldAssertFromResponse",
       "title": "Scaffold assert from last response",
-      "status": "stub-via-codeaction",
+      "status": "implemented",
       "params": {
         "uri": "string (file URI)",
-        "position": "Position"
+        "position": "Position (inside a step's request:)"
       },
-      "returns": "WorkspaceEdit",
-      "notes": "Shipped as a `textDocument/codeAction` provider (see `scaffold_assert_code_action`). The executeCommand id is reserved for direct invocation by tarn-mcp."
+      "returns": "{ edit: WorkspaceEdit }",
+      "notes": "The edit the `Scaffold assert.body from last response` code action applies: an assert.body entry per top-level field of the step's last recorded response not yet asserted. InvalidParams when there is nothing to scaffold."
     },
     {
       "id": "tarn.renameCapture",
       "title": "Rename capture",
-      "status": "stub",
+      "status": "implemented",
       "params": {
         "uri": "string (file URI)",
-        "position": "Position",
+        "position": "Position (on a {{ capture.* }} or {{ env.* }} reference)",
         "newName": "string"
       },
-      "returns": "WorkspaceEdit",
-      "implementation": "NAZ-256"
+      "returns": "{ edit: WorkspaceEdit }",
+      "notes": "The edit textDocument/rename makes, across the workspace; renaming to the same name is an empty edit. Reads the open buffer, else the file on disk. InvalidParams when no reference is at the position, or for an invalid or colliding name."
     },
     {
       "id": "tarn.getFixture",
