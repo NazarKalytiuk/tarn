@@ -204,7 +204,8 @@ fn create_sandboxed_lua() -> Result<Lua, TarnError> {
                 Ok(VmState::Continue)
             }
         },
-    );
+    )
+    .map_err(|e| TarnError::Script(format!("Failed to install Lua instruction limit: {}", e)))?;
 
     let globals = lua.globals();
     for name in ["dofile", "loadfile", "collectgarbage"] {
