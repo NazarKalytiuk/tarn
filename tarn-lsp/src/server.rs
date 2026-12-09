@@ -49,10 +49,9 @@ use crate::code_lens;
 use crate::commands;
 use crate::completion;
 use crate::debounce::DebounceTracker;
-use crate::debug_session::{self, SessionRegistry};
+use crate::debug_session::SessionRegistry;
 use crate::definition;
 use crate::diagnostics;
-use crate::diff;
 use crate::formatting;
 use crate::hover;
 use crate::references;
@@ -430,13 +429,10 @@ fn dispatch_execute_command_request(
             command_response(req_id, job.execute(sink.as_ref()))
         })),
         Some(Err(err)) => Dispatched::Now(command_response(req_id, Err(err))),
-        // NAZ-256 + NAZ-257: debug and diff commands (which need a
-        // NotificationSink and the SessionRegistry) first, then the
-        // central `commands::dispatch` registry for the stateless ones.
-        None => {
-            let outcome = dispatch_execute_command(state, params, sink);
-            Dispatched::Now(command_response(req_id, outcome))
-        }
+        None => Dispatched::Now(command_response(
+            req_id,
+            commands::dispatch(state, params, sink),
+        )),
     }
 }
 
@@ -590,37 +586,6 @@ fn dispatch_request_now(req: Request, state: &mut ServerState) -> Response {
         }
         _ => method_not_found(req),
     }
-}
-
-/// Route a `workspace/executeCommand` request other than a run command
-/// through each command module in turn. The first module that
-/// recognises the command wins; if none claims it the caller surfaces
-/// an error. A debug-session worker keeps `sink` alive across threads.
-fn dispatch_execute_command(
-    state: &mut ServerState,
-    params: lsp_types::ExecuteCommandParams,
-    sink: Arc<dyn NotificationSink + Send + Sync>,
-) -> Result<serde_json::Value, lsp_server::ResponseError> {
-    // debug-session commands (NAZ-256 Req B)
-    if let Some(res) = debug_session::dispatch(
-        &params.command,
-        &params.arguments,
-        &state.debug_sessions,
-        sink,
-    ) {
-        return res;
-    }
-
-    // response diff command (NAZ-256 Req C)
-    if let Some(res) = diff::dispatch(&params.command, &params.arguments) {
-        return res;
-    }
-
-    // NAZ-252/254/257: stateless commands (explainFailure, getFixture,
-    // clearFixtures, evaluateJsonpath). The central registry in
-    // `commands::dispatch` owns these so adding a new stateless command
-    // only needs editing one module.
-    commands::dispatch(state, params)
 }
 
 /// Shared JSON serialization for successful request handlers. Produces
