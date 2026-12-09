@@ -39,7 +39,7 @@ Phase L2 layers navigation features onto the L1 MVP. Each ticket is a thin wrapp
 - [x] **L2.1 — go-to-definition (NAZ-297)**: `textDocument/definition` jumps from `{{ capture.* }}` / `{{ env.* }}` interpolation tokens to their declaration sites.
 - [x] **L2.2 — references (NAZ-298)**: `textDocument/references` lists every use site of a capture (per test, current file) or env key (every `.tarn.yaml` under the workspace root, bounded at 5000 files).
 - [x] **L2.3 — rename (NAZ-299)**: `textDocument/rename` + `textDocument/prepareRename` rewrite a capture (per test, current file) or env key (every env source file that declares it, plus every `.tarn.yaml` in the workspace) in a single `WorkspaceEdit`, with identifier validation and per-scope collision detection.
-- [x] **L2.4 — code lens (NAZ-300)**: `textDocument/codeLens` emits inline `Run test` and `Run step` actions with stable `tarn.runTest` / `tarn.runStep` command IDs. The server does not execute the commands — clients handle dispatch themselves.
+- [x] **L2.4 — code lens (NAZ-300)**: `textDocument/codeLens` emits inline `Run test` and `Run step` actions with stable `tarn.runTest` / `tarn.runStep` command IDs. The server now also runs them when a client sends them back (see *Running* under code lens below).
 
 **Phase L2 COMPLETE.** Every navigation and refactor capability listed under Epic NAZ-296 is now shipped.
 
@@ -414,7 +414,7 @@ Both affordances share the same library primitive: `tarn::jsonpath::evaluate_pat
 
 #### `workspace/executeCommand` for `tarn.evaluateJsonpath`
 
-**Capability.** Advertised via `execute_command_provider: ExecuteCommandOptions { commands: vec!["tarn.evaluateJsonpath".into()], .. }`. L3.6 is the first Phase L3 ticket to flip `workspace/executeCommand` on — earlier tickets (L2.4 `tarn.runTest` / `tarn.runStep`) used stable command IDs but the server deliberately did not handle them server-side; clients dispatched them by shelling out.
+**Capability.** `tarn.evaluateJsonpath` is one of the commands the server lists in `executeCommandProvider.commands` (every command in `docs/commands.json`, less any the client names in `clientCommands`).
 
 **Arguments.** The command accepts exactly one argument object in either of two shapes (dispatched via a `serde` untagged enum):
 
@@ -733,7 +733,7 @@ Phase L1 is the MVP. Phase L2 and L3 pick up the long tail of LSP features and a
 - [x] **`textDocument/definition`** (NAZ-297) — jump from `{{ env.x }}` / `{{ capture.y }}` to where the variable is declared.
 - [x] **`textDocument/references`** (NAZ-298) — find every use of a capture (per-test, current file) or env key (every `.tarn.yaml` under the workspace root, bounded at 5000 files).
 - [x] **`textDocument/rename`** (NAZ-299) — rename a capture (per-test, current file) or env key (every env source file that declares it + every workspace use site) in a single `WorkspaceEdit`, with identifier validation and per-scope collision detection.
-- [x] **`textDocument/codeLens`** (NAZ-300) — `Run test` / `Run step` inline actions with stable `tarn.runTest` / `tarn.runStep` command IDs; clients dispatch the commands themselves by shelling out to `tarn run --select <selector>`.
+- [x] **`textDocument/codeLens`** (NAZ-300) — `Run test` / `Run step` inline actions with stable `tarn.runTest` / `tarn.runStep` command IDs; a client runs `tarn run --select <selector>` itself or sends the command back for the server to run.
 
 **Phase L2 COMPLETE.** Epic NAZ-296 is closed. The follow-ups below were previously bundled with L2 and remain open as general housekeeping:
 

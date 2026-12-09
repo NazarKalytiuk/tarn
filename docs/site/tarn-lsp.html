@@ -78,7 +78,7 @@
             <p>Rename rewrites every declaration and every use site in a single atomic <code class="ic">WorkspaceEdit</code>. <code class="ic">textDocument/prepareRename</code> returns the sub-range of the identifier under the cursor so the client can highlight exactly the text the user is about to replace. Capture rename is single-file, single-test. Env rename is workspace-wide: it updates every env source file that declares the old name (inline <code class="ic">env:</code> block, <code class="ic">tarn.env.yaml</code>, <code class="ic">tarn.env.{name}.yaml</code>, <code class="ic">tarn.env.local.yaml</code>) and every use site across every <code class="ic">.tarn.yaml</code> in the workspace. Collisions in the target scope are rejected with a helpful <code class="ic">InvalidParams</code> message; the identifier grammar is the ASCII <code class="ic">^[A-Za-z_][A-Za-z0-9_]*$</code> the YAML parser and shell expansion agree on.</p>
 
             <h3 id="code-lens">Code lens</h3>
-            <p>Every named test in a <code class="ic">.tarn.yaml</code> file gets a <strong>Run test</strong> lens on its <code class="ic">name:</code> line, and every step inside a named test gets a <strong>Run step</strong> lens. The commands use two stable, well-known IDs &mdash; <code class="ic">tarn.runTest</code> and <code class="ic">tarn.runStep</code> &mdash; whose arguments carry a selector the client passes straight to <code class="ic">tarn run --select FILE::TEST::STEP_INDEX</code>. The server does not execute these commands itself; the client dispatches them. See the <a href="./examples.html">examples</a> page for selector syntax.</p>
+            <p>Every named test in a <code class="ic">.tarn.yaml</code> file gets a <strong>Run test</strong> lens on its <code class="ic">name:</code> line, and every step inside a named test gets a <strong>Run step</strong> lens. The commands use two stable, well-known IDs &mdash; <code class="ic">tarn.runTest</code> and <code class="ic">tarn.runStep</code> &mdash; whose arguments carry a selector the client passes straight to <code class="ic">tarn run --select FILE::TEST::STEP_INDEX</code>. A client can run the selector itself, or send the command back through <code class="ic">workspace/executeCommand</code> and let the server run it, streaming a <code class="ic">tarn/progress</code> notification per step. See the <a href="./examples.html">examples</a> page for selector syntax.</p>
 
             <h3 id="formatting">Formatting</h3>
             <p><code class="ic">textDocument/formatting</code> reformats the whole document by routing through <code class="ic">tarn::format::format_document</code> &mdash; the same library function the <code class="ic">tarn fmt</code> CLI calls. There is exactly one implementation, so a buffer formatted via LSP is byte-identical to <code class="ic">tarn fmt</code> output. Range formatting is deliberately not advertised: the formatter re-renders the whole buffer, so a range-only edit cannot be produced without touching surrounding YAML. Format requests against unparseable or schema-invalid buffers are a documented no-op, never an error &mdash; the client never sees a toast while the user is still typing.</p>
@@ -174,7 +174,7 @@
             <p>The <a href="https://github.com/NazarKalytiuk/tarn/blob/main/editors/vscode/README.md" target="_blank" rel="noopener">Tarn VS Code extension</a> (publisher <code class="ic">nazarkalytiuk</code>) is on the VS Marketplace and Open VSX. It gives agents a test-explorer surface: discovery, CodeLens, live streaming via <code class="ic">--ndjson</code>, unified-diff failure peek, environment picker, status bar, trusted/untrusted workspace handling, and Remote Development across Dev Container, Codespaces, WSL, and Remote SSH. A window-scoped <code class="ic">tarn.experimentalLspClient</code> setting (off by default) spawns <code class="ic">tarn-lsp</code> alongside the existing direct providers &mdash; Phase V scaffolding for migrating onto the LSP with no feature drift in flight. See <a href="https://github.com/NazarKalytiuk/tarn/blob/main/editors/vscode/docs/LSP_MIGRATION.md" target="_blank" rel="noopener">docs/LSP_MIGRATION.md</a> for the migration plan.</p>
 
             <h3 id="neovim">Neovim</h3>
-            <p>Register <code class="ic">tarn-lsp</code> through the built-in <code class="ic">vim.lsp</code> client (0.10+) and add a filetype rule so <code class="ic">.tarn.yaml</code> buffers get the <code class="ic">tarn</code> filetype:</p>
+            <p>Register <code class="ic">tarn-lsp</code> with Neovim's built-in client (0.11+) and add a filetype rule so <code class="ic">.tarn.yaml</code> buffers get the <code class="ic">tarn</code> filetype. <code class="ic">vim.lsp.enable</code> attaches every matching buffer; a bare top-level <code class="ic">vim.lsp.start</code> would attach only the buffer open at that moment.</p>
             <div class="code-block">
               <div class="code-block__header">
                 <span class="code-block__dot code-block__dot--red"></span>
@@ -182,18 +182,17 @@
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
               <pre>vim.filetype.add({
-  pattern = { [<span class="str">".*%.tarn%.yaml"</span>] = <span class="str">"tarn"</span> },
+  pattern = { [<span class="str">".*%.tarn%.yaml"</span>] = <span class="str">"tarn"</span>, [<span class="str">".*%.tarn%.yml"</span>] = <span class="str">"tarn"</span> },
 })
 
-vim.lsp.start({
-  name      = <span class="str">"tarn"</span>,
-  cmd       = { <span class="str">"tarn-lsp"</span> },
-  filetypes = { <span class="str">"tarn"</span> },
-  root_dir  = vim.fs.dirname(
-    vim.fs.find({ <span class="str">"tarn.config.yaml"</span>, <span class="str">".git"</span> }, { upward = <span class="str">true</span> })[1]
-  ),
-})</pre>
+vim.lsp.config.tarn = {
+  cmd          = { <span class="str">"tarn-lsp"</span> },
+  filetypes    = { <span class="str">"tarn"</span> },
+  root_markers = { <span class="str">"tarn.config.yaml"</span>, <span class="str">".git"</span> },
+}
+vim.lsp.enable(<span class="str">"tarn"</span>)</pre>
             </div>
+            <p>On an older Neovim, call <code class="ic">vim.lsp.start</code> from a <code class="ic">FileType</code> autocmd for <code class="ic">tarn</code>; see <a href="https://github.com/NazarKalytiuk/tarn/blob/main/docs/TARN_LSP.md" target="_blank" rel="noopener"><code class="ic">docs/TARN_LSP.md</code></a>. Check with <code class="ic">:checkhealth vim.lsp</code>: the buffer should be listed under <em>Attached buffers</em>.</p>
 
             <h3 id="helix">Helix</h3>
             <p>Add a <code class="ic">[[language]]</code> entry to <code class="ic">~/.config/helix/languages.toml</code> pointing at <code class="ic">tarn-lsp</code>:</p>

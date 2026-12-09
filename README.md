@@ -1272,19 +1272,32 @@ Each entry under `command.capture:` must use exactly one of:
 ## CLI Reference
 
 ```
-tarn run [PATH...] [OPTIONS]       Run test files
-tarn bench <PATH> [OPTIONS]        Benchmark a step
+tarn run [PATH...] [OPTIONS]        Run test files
+tarn bench <PATH> [OPTIONS]         Benchmark a step
 tarn validate [PATH...] [--format] [--env NAME] [--var K=V]   Validate without running
-tarn lint [PATH...]                Flag brittle test patterns
-tarn fmt [PATH...] [--check]       Normalize Tarn YAML
-tarn list [PATH...]                List all tests
-tarn summary <PATH|->              Re-render a prior JSON report (llm/compact)
-tarn import-hurl <PATH> [--force]  Convert common-case Hurl files to Tarn
-tarn init                          Scaffold a new project (--base-url URL, or --demo)
+tarn lint [PATH...]                 Flag brittle test patterns
+tarn fmt [PATH...] [--check]        Normalize Tarn YAML
+tarn list [PATH...]                 List all tests
+tarn env [--format json]            List the project's named environments
+tarn init                           Scaffold a new project (--base-url URL, or --demo)
 tarn scaffold --from-openapi SPEC --out DIR   One test file per OpenAPI operation (--op-id ID for one)
-tarn update                        Update to the latest version
-tarn update --check                Check for updates without installing
-tarn completions <SHELL>           Generate shell completions
+tarn scaffold --from-curl FILE | --method M --url URL | --from-recorded PATH   One skeleton from a curl command, a request, or a recorded fixture
+tarn import-hurl <PATH> [--force]   Convert common-case Hurl files to Tarn
+tarn impact [--diff] [--files F] [--endpoints E] [--openapi-ops OPS]   Which tests a change most likely affects
+
+# A finished run, from .tarn/runs/ (RUN: an id, or last / prev; the latest by default)
+tarn runs [--limit N]               List archived runs, newest first
+tarn failures [--run RUN]           Failures grouped by root cause, cascades collapsed
+tarn inspect [RUN] [FILE[::TEST[::STEP]]]   One run, file, test or step in full
+tarn report [--run RUN]             One-screen verdict
+tarn rerun --failed [--run RUN]     Rerun only the failing tests
+tarn diff <RUN_A> <RUN_B>           New / fixed / persistent failures between two runs
+tarn pack-context --failed [--max-chars N]   A remediation bundle for an agent
+tarn summary <PATH|->               Re-render a prior JSON report (llm/compact)
+
+tarn update                         Update to the latest version
+tarn update --check                 Check for updates without installing
+tarn completions <SHELL>            Generate shell completions
 ```
 
 Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/api run`).
@@ -1855,7 +1868,7 @@ Tarn does not aim for full Hurl parity. The main intentionally unclosed gaps are
 - XPath / HTML assertions and captures
 - full Hurl-style filter DSL
 - exotic auth and libcurl-specific transport features
-- OpenAPI-first generation workflows
+- spec-driven test generation beyond skeletons: `tarn scaffold --from-openapi` writes one skeleton per operation, with TODOs for the assertions, not a complete suite
 
 ## GitHub Action
 

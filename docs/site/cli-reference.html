@@ -403,6 +403,23 @@
               </table>
             </div>
 
+            <h2 id="tarn-runs">tarn runs</h2>
+            <p><strong>Purpose:</strong> List the project's archived runs under <code class="ic">.tarn/runs/</code>, newest first, from anywhere in the project: id, start, status and counts.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th>Flag</th>
+                    <th>Description</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>--limit &lt;N&gt;</code></td><td>Show only the newest N runs</td></tr>
+                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>human (default) or json: each run's <code>summary.json</code> plus <code>report</code>, the absolute path of its report</td></tr>
+                </tbody>
+              </table>
+            </div>
+
             <h2 id="tarn-pack-context">tarn pack-context</h2>
             <p><strong>Purpose:</strong> Pack a minimum remediation bundle for AI agents.</p>
             <div class="table-wrap">
@@ -520,6 +537,7 @@
               <a class="sidebar-link" href="#tarn-inspect"><strong>tarn inspect</strong><span>Inspect runs</span></a>
               <a class="sidebar-link" href="#tarn-diff"><strong>tarn diff</strong><span>Compare runs</span></a>
               <a class="sidebar-link" href="#tarn-report"><strong>tarn report</strong><span>Re-render report</span></a>
+              <a class="sidebar-link" href="#tarn-runs"><strong>tarn runs</strong><span>List archived runs</span></a>
               <a class="sidebar-link" href="#tarn-pack-context"><strong>tarn pack-context</strong><span>Remediation bundle</span></a>
               <a class="sidebar-link" href="#tarn-impact"><strong>tarn impact</strong><span>Map code changes</span></a>
               <a class="sidebar-link" href="#tarn-scaffold"><strong>tarn scaffold</strong><span>Scaffold from specs</span></a>

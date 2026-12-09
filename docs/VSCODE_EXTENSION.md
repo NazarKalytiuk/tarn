@@ -141,8 +141,7 @@ Every feature above is implemented against a small set of CLI flags and library 
 |---|---|
 | `tarn run --format json` | Batch run fallback when streaming is off. |
 | `tarn run --ndjson` | **Primary runtime path.** Streams `file_started`, `step_started`, `step_finished`, `test_finished`, `file_finished`, and `done` events on stdout, one JSON object per line. Composable with `--format json=<path>` so the final report is still written to disk. Parallel mode buffers each file and emits it atomically on `file_finished` so events never interleave across files. |
-| `tarn run --select FILE[::TEST[::STEP_INDEX]]` | Repeatable. Drives "Run test at cursor", "Run step", and per-item Test Explorer execution. ANDs with `--tag`. `STEP_INDEX` is zero-based and matches the `tarn::selector` parser exactly. |
-| `tarn run --only-failed` | Rerun-failed workflows (Test Explorer "Run failed only"). |
+| `tarn run --select FILE[::TEST[::STEP_INDEX]]` | Repeatable. Drives "Run test at cursor", "Run step", per-item Test Explorer execution, and "Run Failed" (the last run's failed items). ANDs with `--tag`. `STEP_INDEX` is zero-based and matches the `tarn::selector` parser exactly. |
 | `tarn validate --format json` | On-save validation and the `Tarn: Validate Current File` command. Emits `{files: [{file, valid, errors: [{message, line, column}]}]}`; fills diagnostics in the Problems view. |
 | `tarn list --file <path> --format json` | Incremental discovery refresh (see [Discovery precedence](#discovery-precedence)). Only path that sees `include:`-expanded steps with their real names — client-side AST sees only the raw `{include: ...}` entry. |
 | `tarn env --json` | Environment picker; returns every configured environment plus its `source_file`, inline vars, and resolved values (with redaction). |
