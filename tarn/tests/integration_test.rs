@@ -131,7 +131,7 @@ impl SelfSignedHttpsServer {
         ])
         .unwrap();
         fs::write(&cert_path, cert.cert.pem()).unwrap();
-        fs::write(&key_path, cert.key_pair.serialize_pem()).unwrap();
+        fs::write(&key_path, cert.signing_key.serialize_pem()).unwrap();
 
         let (listener, port) = bind_ephemeral_listener();
         let handle = axum_server::Handle::new();

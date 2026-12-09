@@ -1462,7 +1462,7 @@ mod tests {
         let key_path = write_temp_file(
             &dir,
             "client-key.pem",
-            cert.key_pair.serialize_pem().as_bytes(),
+            cert.signing_key.serialize_pem().as_bytes(),
         );
 
         let result = HttpClient::new(&HttpTransportConfig {
