@@ -472,6 +472,14 @@ Every major LSP client ends up feeding the same three facts to its launcher: a l
 
 Adapt the field names to whatever your client's config actually calls them. Nothing about `tarn-lsp` is specific to any one client — it is a plain LSP 3.17 stdio server.
 
+**Commands the client implements itself.** A client that has its own commands with some of tarn-lsp's command ids (`tarn.runFile`, `tarn.debugTest`, ...) can name them in `initializationOptions`:
+
+```json
+{ "clientCommands": ["tarn.runFile", "tarn.debugTest"] }
+```
+
+The server then leaves those ids out of `executeCommandProvider.commands` (it still executes them when asked). Clients that register a command for every advertised id, as `vscode-languageclient` does, otherwise fail to start on the duplicate.
+
 ### Neovim (built-in `vim.lsp`, 0.11+)
 
 If you do not use `nvim-lspconfig`, wire `tarn-lsp` up through Neovim's built-in client. The two patterns below are both correct; pick whichever fits your config.
@@ -546,7 +554,7 @@ The two pieces are (a) the `configs.tarn_lsp` registration — Neovim needs to k
 
 ### VS Code
 
-VS Code is **not** wired up to `tarn-lsp` today. The existing VS Code extension in `editors/vscode/` uses direct providers (hover, completion, documentSymbol) that call the `tarn` library in-process, rather than going through an LSP client. Migrating the VS Code extension onto `tarn-lsp` is deliberately deferred to Phase L2 so the MVP ships on a stable, well-tested surface. If you want to use `tarn-lsp` from VS Code today, install a generic LSP client extension (e.g. [`langserver-generic`](https://marketplace.visualstudio.com/search?term=generic%20language%20client)) and point it at the generic snippet above.
+The Tarn extension in `editors/vscode/` has its own providers (hover, completion, symbols, code lens) and does not need `tarn-lsp`. Setting `tarn.experimentalLspClient: true` also starts `tarn-lsp` (from `tarn.lspBinaryPath`) beside them, which adds the LSP-only commands such as Debug Test and Diff Last Passing; the extension passes its own commands as `clientCommands` (see above).
 
 ### Claude Code
 

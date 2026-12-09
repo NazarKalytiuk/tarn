@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `tarn-lsp` takes `initializationOptions.clientCommands`, command ids the client implements itself, and leaves them out of the commands it advertises (it still runs them), so a client that registers every advertised command does not collide with its own.
 - `tarn-mcp` always answered `initialize` with protocol revision `2024-11-05`, had no `ping`, and replied "Parse error" to valid JSON that was not a valid request. It now speaks the revision the client asks for (`2025-06-18`, `2025-03-26` or `2024-11-05`; otherwise the newest), answers `ping`, accepts batches, answers a malformed request with "Invalid Request" (keeping its `id`), and a `tools/call` without `name` with "Invalid params".
 - The Codex example config gave tool calls 60 s, too little for `tarn_run` over a large suite; it now gives 600 s.
 - `last` and `prev` (CLI `--run`, MCP `run_id`) could name a run directory with no artifacts — a run still going, or one interrupted before it wrote them — so `tarn failures`, `tarn_last_failures`, `tarn_report` and `tarn_inspect` failed until the next complete run. They now name the most recent run that finished; an unfinished run is still reachable by its id.

@@ -64,6 +64,29 @@ use lsp_types::{
 
 use crate::commands::ALL_COMMAND_IDS;
 
+/// The capabilities advertised to a client whose `initializationOptions`
+/// may name, as `clientCommands`, command ids the client implements
+/// itself. Those are left out of `executeCommandProvider.commands`
+/// (the server still executes them when asked), so a client that
+/// registers every advertised command, as `vscode-languageclient`
+/// does, does not collide with its own command of the same id.
+pub fn server_capabilities_for(
+    initialization_options: Option<&serde_json::Value>,
+) -> ServerCapabilities {
+    let client_commands: Vec<&str> = initialization_options
+        .and_then(|options| options.get("clientCommands"))
+        .and_then(serde_json::Value::as_array)
+        .map(|ids| ids.iter().filter_map(serde_json::Value::as_str).collect())
+        .unwrap_or_default();
+    let mut capabilities = server_capabilities();
+    if let Some(provider) = capabilities.execute_command_provider.as_mut() {
+        provider
+            .commands
+            .retain(|command| !client_commands.contains(&command.as_str()));
+    }
+    capabilities
+}
+
 /// Return the `ServerCapabilities` this server currently advertises.
 ///
 /// The contents of this function are the entire public surface area of the
