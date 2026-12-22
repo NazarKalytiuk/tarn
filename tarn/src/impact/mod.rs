@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
-use crate::model::{Step, TestFile};
+use crate::model::{with_deferred, Step, TestFile};
 
 pub use endpoint_match::{parse_endpoint, EndpointChange};
 
@@ -266,7 +266,7 @@ fn collect_endpoint_matches(
     let tf = test.parsed;
 
     // Flat steps (simple form).
-    for step in &tf.steps {
+    for step in with_deferred(&tf.steps).chain(&tf.after_each) {
         let Some(request) = step.request.as_ref() else {
             continue;
         };
@@ -281,7 +281,7 @@ fn collect_endpoint_matches(
 
     // Named tests.
     for (test_name, group) in &tf.tests {
-        for step in group.steps.iter().chain(&group.teardown) {
+        for step in with_deferred(&group.steps).chain(&group.teardown) {
             let Some(request) = step.request.as_ref() else {
                 continue;
             };
@@ -519,9 +519,7 @@ fn collect_substring_matches(
         }
         // Named test / step haystack.
         for (test_name, group) in &test.parsed.tests {
-            let step_urls = group
-                .steps
-                .iter()
+            let step_urls = with_deferred(&group.steps)
                 .chain(&group.teardown)
                 .map(|s| {
                     let url = s.request.as_ref().map(|r| r.url.as_str()).unwrap_or("");

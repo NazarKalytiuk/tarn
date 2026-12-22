@@ -72,6 +72,7 @@ Multiple operators combine with AND: `{ type: string, contains: "@", not_empty: 
 - `{{ $uuid }}` — UUID v4 (alias for `$uuid_v4`)
 - `{{ $uuid_v4 }}` — Random UUID v4
 - `{{ $uuid_v7 }}` — Time-ordered UUID v7 (Unix-ms prefix)
+- `{{ $run_id }}` — One id for the whole run of the file, the same in every step
 - `{{ $timestamp }}` — Unix timestamp
 - `{{ $now_iso }}` — ISO 8601 datetime
 - `{{ $random_hex(8) }}` — Random hex string
@@ -248,7 +249,9 @@ request:
 
 ## Includes
 
-Reuse shared steps: `- include: ./shared/auth.tarn.yaml` in setup/teardown/steps.
+Reuse shared steps: `- include: ./shared/auth.tarn.yaml` in setup/teardown/after_each/steps/defer.
+
+Clean up what a step creates with `defer:` on that step (runs when the test ends, last registered first), a test's `teardown:`, or `after_each:` for every test of the file.
 
 ## File Extension
 

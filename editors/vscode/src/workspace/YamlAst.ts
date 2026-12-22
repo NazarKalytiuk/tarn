@@ -38,6 +38,8 @@ export interface FileRanges {
   fileNameRange: vscode.Range | undefined;
   tests: TestRange[];
   setup: StepRange[];
+  /** `after_each:` steps; absent when the file has none. */
+  afterEach?: StepRange[];
   teardown: StepRange[];
   parseError?: string;
 }
@@ -63,12 +65,14 @@ export function parseYamlFile(source: string): FileRanges {
 
   const fileName = getScalarString(root, "name") ?? fallbackFileName();
   const fileNameRange = rangeOfKey(root, "name", lineCounter);
+  const afterEach = collectStepSequence(root, "after_each", lineCounter);
 
   return {
     fileName,
     fileNameRange,
     tests: collectTests(root, lineCounter),
     setup: collectStepSequence(root, "setup", lineCounter),
+    ...(afterEach.length > 0 ? { afterEach } : {}),
     teardown: collectStepSequence(root, "teardown", lineCounter),
   };
 }

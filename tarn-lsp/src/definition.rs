@@ -50,6 +50,7 @@ use tarn::outline::{find_capture_declarations, CaptureScope};
 use tarn::parser;
 
 use crate::hover::HoverToken;
+use crate::references::{pick_capture_scope, steps_in_scope, CaptureScopeOwned};
 use crate::server::{is_tarn_file_uri, DocumentStore};
 
 /// Context the pure renderer consults to produce a definition response.
@@ -201,73 +202,6 @@ pub fn build_definition_context(source: &str, uri: &Uri, position: Position) -> 
     DefinitionContext { env, captures }
 }
 
-/// Pick the capture scope for a cursor position.
-///
-/// Mirrors the visibility rules used by
-/// [`crate::hover::collect_visible_captures`], but in terms of the
-/// `tarn::outline` scope enum so we can hand it straight to the
-/// capture-declaration scanner.
-fn pick_capture_scope(
-    test_file: &tarn::model::TestFile,
-    cursor_line_one_based: usize,
-) -> CaptureScopeOwned {
-    let mut best: Option<(usize, CaptureScopeOwned)> = None;
-
-    let mut consider = |section: CaptureScopeOwned, steps: &[tarn::model::Step]| {
-        for step in steps {
-            if let Some(loc) = &step.location {
-                if loc.line <= cursor_line_one_based {
-                    let line = loc.line;
-                    match &best {
-                        Some((best_line, _)) if *best_line >= line => {}
-                        _ => {
-                            best = Some((line, section.clone()));
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    consider(CaptureScopeOwned::Setup, &test_file.setup);
-    consider(CaptureScopeOwned::FlatSteps, &test_file.steps);
-    for (test_name, group) in &test_file.tests {
-        consider(CaptureScopeOwned::Test(test_name.clone()), &group.steps);
-        consider(CaptureScopeOwned::Test(test_name.clone()), &group.teardown);
-    }
-    consider(CaptureScopeOwned::Teardown, &test_file.teardown);
-
-    best.map(|(_, scope)| scope)
-        .unwrap_or(CaptureScopeOwned::Any)
-}
-
-/// Owned counterpart to [`tarn::outline::CaptureScope`].
-///
-/// `CaptureScope` borrows the test name, which is painful for a
-/// function that builds its scope from data that doesn't outlive the
-/// stack frame. The LSP handler owns its own `String`s and converts to
-/// the borrowed form on demand via [`as_borrowed`].
-#[derive(Debug, Clone)]
-enum CaptureScopeOwned {
-    Setup,
-    Teardown,
-    FlatSteps,
-    Test(String),
-    Any,
-}
-
-impl CaptureScopeOwned {
-    fn as_borrowed(&self) -> CaptureScope<'_> {
-        match self {
-            CaptureScopeOwned::Setup => CaptureScope::Setup,
-            CaptureScopeOwned::Teardown => CaptureScope::Teardown,
-            CaptureScopeOwned::FlatSteps => CaptureScope::FlatSteps,
-            CaptureScopeOwned::Test(name) => CaptureScope::Test(name.as_str()),
-            CaptureScopeOwned::Any => CaptureScope::Any,
-        }
-    }
-}
-
 /// Walk every capture name declared by the file's visible sections and
 /// collect their declaration locations via
 /// [`tarn::outline::find_capture_declarations`].
@@ -289,60 +223,14 @@ fn collect_capture_locations(
     // scope. We query the scanner once per unique name so large
     // files do not pay N * parse-cost on every request.
     let mut wanted: Vec<String> = Vec::new();
-    let push_unique = |name: &str, wanted: &mut Vec<String>| {
-        if !wanted.iter().any(|n| n == name) {
-            wanted.push(name.to_owned());
-        }
-    };
-    for step in &test_file.setup {
+    let setup = steps_in_scope(test_file, &CaptureScope::Setup);
+    for step in setup
+        .into_iter()
+        .chain(steps_in_scope(test_file, &scope.as_borrowed()))
+    {
         for name in step.capture.keys() {
-            push_unique(name, &mut wanted);
-        }
-    }
-    match scope {
-        CaptureScopeOwned::Setup => {
-            // Nothing beyond setup captures — already collected above.
-        }
-        CaptureScopeOwned::FlatSteps => {
-            for step in &test_file.steps {
-                for name in step.capture.keys() {
-                    push_unique(name, &mut wanted);
-                }
-            }
-        }
-        CaptureScopeOwned::Test(test_name) => {
-            if let Some(group) = test_file.tests.get(test_name.as_str()) {
-                for step in group.steps.iter().chain(&group.teardown) {
-                    for name in step.capture.keys() {
-                        push_unique(name, &mut wanted);
-                    }
-                }
-            }
-        }
-        CaptureScopeOwned::Teardown => {
-            for step in &test_file.teardown {
-                for name in step.capture.keys() {
-                    push_unique(name, &mut wanted);
-                }
-            }
-        }
-        CaptureScopeOwned::Any => {
-            for step in &test_file.steps {
-                for name in step.capture.keys() {
-                    push_unique(name, &mut wanted);
-                }
-            }
-            for group in test_file.tests.values() {
-                for step in group.steps.iter().chain(&group.teardown) {
-                    for name in step.capture.keys() {
-                        push_unique(name, &mut wanted);
-                    }
-                }
-            }
-            for step in &test_file.teardown {
-                for name in step.capture.keys() {
-                    push_unique(name, &mut wanted);
-                }
+            if !wanted.contains(name) {
+                wanted.push(name.clone());
             }
         }
     }

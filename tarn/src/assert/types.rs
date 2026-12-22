@@ -80,6 +80,19 @@ impl FailureCategory {
         FailureCategory::CommandFailed,
     ];
 
+    /// Whether the step did not run at all.
+    pub fn is_skip(self) -> bool {
+        matches!(
+            self,
+            FailureCategory::SkippedDueToFailedCapture
+                | FailureCategory::SkippedDueToFailFast
+                | FailureCategory::SkippedByCondition
+                | FailureCategory::SkippedByPolicy
+                | FailureCategory::SkippedByMark
+                | FailureCategory::SkippedDueToInterrupt
+        )
+    }
+
     /// The category's name in reports and events, as serde writes it.
     pub fn as_str(self) -> &'static str {
         match self {

@@ -5,6 +5,8 @@ import type {
   YAMLSeq as YAMLSeqType,
 } from "yaml";
 
+export type CapturePhase = "setup" | "test" | "after_each" | "teardown";
+
 /**
  * One capture variable declared by a prior step. `stepIndex` is 0-based
  * within the phase (setup / test). `phase` lets callers prefer setup
@@ -15,7 +17,7 @@ export interface VisibleCapture {
   name: string;
   stepIndex: number;
   /** A test's own teardown counts as `test`, with its `testName`. */
-  phase: "setup" | "test" | "teardown";
+  phase: CapturePhase;
   testName?: string;
   stepName: string;
 }
@@ -28,6 +30,10 @@ export interface VisibleCapture {
  *   * Within a test, captures from strictly earlier steps are visible.
  *   * A test's own `teardown:` sees every capture of its test's steps,
  *     and those of its earlier teardown steps.
+ *   * `after_each:` runs after every test, so it sees the captures of all
+ *     of them, and its own earlier ones.
+ *   * A step in a `defer:` also sees those of the step that defers it and
+ *     of the deferred ones before it.
  *   * The file's `teardown:` sees the setup captures and its own earlier
  *     ones: each test works on a copy, so test captures never reach it.
  *   * Captures from the same step, later steps, or other tests are not.
@@ -55,8 +61,15 @@ export function collectVisibleCaptures(
     return [];
   }
 
+  const cursor = locateCursor(root, offset);
+  return [...capturesOfSection(root, cursor), ...cursor.deferred];
+}
+
+function capturesOfSection(
+  root: YAMLMapType,
+  { testName, stepIndex, location }: CursorInfo,
+): VisibleCapture[] {
   const setupCaptures = collectStepSequence(root, "setup", "setup", undefined);
-  const { testName, stepIndex, location } = locateCursor(root, offset);
 
   if (location === "outside") {
     return setupCaptures;
@@ -116,6 +129,28 @@ export function collectVisibleCaptures(
     return setupCaptures;
   }
 
+  if (location === "after_each") {
+    const captures = [
+      ...setupCaptures,
+      ...collectStepSequence(root, "steps", "test", undefined),
+    ];
+    const testsNode = getMapValue(root, "tests");
+    for (const { key, value } of isMap(testsNode) ? testsNode.items : []) {
+      if (!isScalar(key) || !isMap(value)) continue;
+      const name = String(key.value);
+      captures.push(
+        ...collectStepSequence(value, "steps", "test", name),
+        ...collectStepSequence(value, "teardown", "test", name),
+      );
+    }
+    captures.push(
+      ...collectStepSequence(root, "after_each", "after_each", undefined).filter(
+        (c) => c.stepIndex < stepIndex,
+      ),
+    );
+    return captures;
+  }
+
   if (location === "teardown") {
     return [
       ...setupCaptures,
@@ -134,64 +169,92 @@ type CursorLocation =
   | "flat-steps"
   | "test"
   | "test-teardown"
+  | "after_each"
   | "teardown";
 
 interface CursorInfo {
   location: CursorLocation;
   testName?: string;
+  /** The first step of the section whose captures the cursor cannot see. */
   stepIndex: number;
+  /** In a `defer:`, the captures of the deferred steps before the cursor. */
+  deferred: VisibleCapture[];
 }
 
 function locateCursor(root: YAMLMapType, offset: number): CursorInfo {
-  const setupSeq = getMapValue(root, "setup");
-  if (isSeq(setupSeq)) {
-    const idx = indexOfStepContainingOffset(setupSeq, offset);
-    if (idx !== undefined) {
-      return { location: "setup", stepIndex: idx };
-    }
-  }
-
-  const flatSteps = getMapValue(root, "steps");
-  if (isSeq(flatSteps)) {
-    const idx = indexOfStepContainingOffset(flatSteps, offset);
-    if (idx !== undefined) {
-      return { location: "flat-steps", stepIndex: idx };
-    }
+  const found =
+    locateIn(root, "setup", "setup", offset) ??
+    locateIn(root, "steps", "flat-steps", offset);
+  if (found) {
+    return found;
   }
 
   const testsNode = getMapValue(root, "tests");
-  if (isMap(testsNode)) {
-    for (const pair of testsNode.items) {
-      if (!isScalar(pair.key)) continue;
-      const name = String(pair.key.value);
-      const value = pair.value;
-      if (!isMap(value)) continue;
-      const stepsSeq = getMapValue(value, "steps");
-      if (isSeq(stepsSeq)) {
-        const idx = indexOfStepContainingOffset(stepsSeq, offset);
-        if (idx !== undefined) {
-          return { location: "test", testName: name, stepIndex: idx };
-        }
-      }
-      const teardownSeq = getMapValue(value, "teardown");
-      if (isSeq(teardownSeq)) {
-        const idx = indexOfStepContainingOffset(teardownSeq, offset);
-        if (idx !== undefined) {
-          return { location: "test-teardown", testName: name, stepIndex: idx };
-        }
-      }
+  for (const { key, value } of isMap(testsNode) ? testsNode.items : []) {
+    if (!isScalar(key) || !isMap(value)) continue;
+    const name = String(key.value);
+    const inTest =
+      locateIn(value, "steps", "test", offset, name) ??
+      locateIn(value, "teardown", "test-teardown", offset, name);
+    if (inTest) {
+      return inTest;
     }
   }
 
-  const teardownSeq = getMapValue(root, "teardown");
-  if (isSeq(teardownSeq)) {
-    const idx = indexOfStepContainingOffset(teardownSeq, offset);
-    if (idx !== undefined) {
-      return { location: "teardown", stepIndex: idx };
+  return (
+    locateIn(root, "after_each", "after_each", offset) ??
+    locateIn(root, "teardown", "teardown", offset) ?? {
+      location: "outside",
+      stepIndex: 0,
+      deferred: [],
     }
-  }
+  );
+}
 
-  return { location: "outside", stepIndex: 0 };
+const PHASE_OF: Record<Exclude<CursorLocation, "outside">, CapturePhase> = {
+  setup: "setup",
+  "flat-steps": "test",
+  test: "test",
+  "test-teardown": "test",
+  after_each: "after_each",
+  teardown: "teardown",
+};
+
+/** The step of the sequence `parent[key]` that contains `offset`. */
+function locateIn(
+  parent: YAMLMapType,
+  key: string,
+  location: Exclude<CursorLocation, "outside">,
+  offset: number,
+  testName?: string,
+): CursorInfo | undefined {
+  const steps = getMapValue(parent, key);
+  const stepIndex = isSeq(steps)
+    ? indexOfStepContainingOffset(steps, offset)
+    : undefined;
+  if (!isSeq(steps) || stepIndex === undefined) {
+    return undefined;
+  }
+  const step = steps.items[stepIndex];
+  const defer = isMap(step) ? getMapValue(step, "defer") : undefined;
+  const deferIndex = isSeq(defer)
+    ? indexOfStepContainingOffset(defer, offset)
+    : undefined;
+  if (!isMap(step) || deferIndex === undefined) {
+    return { location, testName, stepIndex, deferred: [] };
+  }
+  return {
+    location,
+    testName,
+    // Deferred steps run once the step that defers them has its captures.
+    stepIndex: stepIndex + 1,
+    deferred: collectStepSequence(
+      step,
+      "defer",
+      PHASE_OF[location],
+      testName,
+    ).filter((c) => c.stepIndex < deferIndex),
+  };
 }
 
 function indexOfStepContainingOffset(
@@ -301,7 +364,7 @@ function getNodeRange(node: unknown): [number, number, number | undefined] | und
  */
 export interface CaptureDeclaration {
   name: string;
-  phase: "setup" | "test" | "teardown";
+  phase: CapturePhase;
   testName?: string;
   stepIndex: number;
   stepName: string;
@@ -323,8 +386,8 @@ export interface CaptureIndex {
 
 /**
  * Walk a Tarn YAML file's CST and collect every capture declaration
- * (from setup, flat steps, named tests and their own teardowns, and
- * the file's teardown). Returns
+ * (from setup, flat steps, named tests and their own teardowns,
+ * `after_each`, the file's teardown, and the steps they defer). Returns
  * `undefined` when the document has parse errors so callers can bail
  * out before offering a broken rename.
  */
@@ -347,13 +410,14 @@ export function buildCaptureIndex(source: string): CaptureIndex | undefined {
 
   const collectStepCaptures = (
     stepsNode: unknown,
-    phase: "setup" | "test" | "teardown",
+    phase: CapturePhase,
     testName: string | undefined,
   ): void => {
     if (!isSeq(stepsNode)) return;
     stepsNode.items.forEach((item, index) => {
       if (!isMap(item)) return;
       const stepName = getScalarString(item, "name") ?? `step ${index + 1}`;
+      collectStepCaptures(getMapValue(item, "defer"), phase, testName);
       const captureBlock = getMapValue(item, "capture");
       if (!isMap(captureBlock)) return;
       for (const pair of captureBlock.items) {
@@ -389,6 +453,7 @@ export function buildCaptureIndex(source: string): CaptureIndex | undefined {
     }
   }
 
+  collectStepCaptures(getMapValue(root, "after_each"), "after_each", undefined);
   collectStepCaptures(getMapValue(root, "teardown"), "teardown", undefined);
 
   return {

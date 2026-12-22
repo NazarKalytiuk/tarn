@@ -1,9 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 — Benchmarks for whole suites, clean-up next to the step that needs it
+
+`tarn bench` grows from one step to every step of a suite, scenarios and weighted mixes, with limits kept in the test file, a baseline to compare with, and a fixed request rate. Clean-up gets `defer:` and `after_each:`.
+
+### Fixed
+
+- `tarn bench --ramp-up` added the workers' delays up: 20 workers with `--ramp-up 1s` took about 10 s to start. They now start evenly within the ramp, and throughput is measured after it (#54).
+- `tarn bench` exited with 1 on any failed request even when `--fail-above-error-rate` allowed it. When an error-rate limit is set it decides; without one any failed request still fails the run (#55).
+- Failed requests, timeouts included, were left out of the latency of `tarn bench`, and `--fail-above-p95-ms` passed with 0 ms when every request failed. They are timed and reported apart (`failed_latency`), and a latency limit without a successful request fails with "no data" (#56).
+- Headers that carry tokens (`X-Access-Token`, `X-CSRF-Token`, every `*-token`), `Proxy-Authorization` and `Ocp-Apim-Subscription-Key` were printed in reports. They are redacted by default, and names in `redaction.headers` and `--redact-header` may contain `*` (#67). A file that lists `redaction.headers` itself keeps its own list.
+- `tarn bench` lost the cookies set by a redirect, always counted 0 redirects, and printed secrets in its error messages and URL.
+- `tarn validate` did not warn about steps in a test's `teardown:`, and `--watch` did not follow the files they read.
+
+### Added
+
+- `defer:` on a step: clean-up that is registered when the step ran and set its captures, and runs when the test ends, the last registered first, with the captures of its moment. `after_each:` at the top of a file: steps that run after every test. Both are reported with the test's teardown. `{{ $run_id }}`: one id for the whole run of a file (#8).
+- `tarn bench --all` benchmarks every step of files, directories and globs, narrowed by `--tag` and `--select`, with one setup and teardown per file, one table, one export and one exit code (#57).
+- A `bench:` block on a step, in `defaults:` and in `tarn.config.yaml` holds the load and limits (`p95: "< 800ms"`). Flags win; `tarn run` ignores it, `tarn validate` checks it (#58).
+- `tarn bench --baseline before.json --fail-on-regression 20%` compares with an earlier export, with `--regression-floor` for noise (#59).
+- `tarn bench --warmup N|DURATION`: requests left out of the results (#60).
+- `compressed: true` on a step or in `defaults:`, and `--compressed`: ask for gzip or brotli and decode the response before assertions. `tarn bench` reports sizes as received and as decoded (#61). The curl export adds `--compressed`.
+- `bench.data`: a row of a CSV or JSON file for every request, as `{{ data.COLUMN }}` (#62).
+- `tarn bench --duration 5m`; Ctrl-C prints a report of what was measured (#63).
+- `tarn bench --rate 20/s` starts requests on a fixed schedule and counts latency from when each was due; late and dropped requests are reported (#64).
+- `tarn bench --scenario TEST` and `--mix=a=70,b=30` run whole tests as virtual users with their own captures and cookies (#65).
+- `tarn bench` reports p90 and p99.9, a time series in the JSON (`intervals`), one CSV line per request with `--export raw=PATH`, and progress on a terminal (#66).
 
 ### Changed
 
+- The JSON of `tarn bench` for one step keeps its fields and adds new ones, among them `passed`, the verdict of the run; the CSV keeps its columns and appends new ones.
 - The faker built-ins (`$email`, `$name`, `$uuid`, `$random_int`, …) now use `fake` 5 and `rand` 0.10. With `TARN_FAKER_SEED` / `faker.seed` a run still repeats itself, but the values a given seed produces differ from 0.15.0.
 
 ## 0.15.0 — Audit fixes: Windows CI green, `tarn fmt` house style, runnable examples

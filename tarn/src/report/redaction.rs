@@ -44,11 +44,7 @@ pub fn redact_headers(
     headers
         .iter()
         .map(|(k, v)| {
-            if redaction
-                .headers
-                .iter()
-                .any(|header| header.eq_ignore_ascii_case(k))
-            {
+            if redaction.redacts_header(k) {
                 (k.clone(), redaction.replacement.clone())
             } else {
                 (

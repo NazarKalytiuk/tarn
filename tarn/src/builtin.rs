@@ -35,6 +35,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("uuid", "$uuid", "$uuid"),
     builtin("uuid_v4", "$uuid_v4", "$uuid_v4"),
     builtin("uuid_v7", "$uuid_v7", "$uuid_v7"),
+    builtin("run_id", "$run_id", "$run_id"),
     builtin("timestamp", "$timestamp", "$timestamp"),
     builtin("now_iso", "$now_iso", "$now_iso"),
     builtin("random_hex", "$random_hex(n)", "$random_hex(8)"),
@@ -81,6 +82,12 @@ pub fn diagnose(expr: &str) -> Option<String> {
     Some(message)
 }
 
+/// A new value for `{{ $run_id }}`: 12 hex digits, short enough for an
+/// e-mail address or a resource name.
+pub fn new_run_id() -> String {
+    with_rng(|r| format!("{:012x}", r.next_u64() >> 16))
+}
+
 /// Evaluate a built-in function expression.
 /// Returns Some(result) if the expression is a recognized built-in, None otherwise.
 pub fn evaluate(expr: &str) -> Option<String> {
@@ -93,6 +100,12 @@ pub fn evaluate(expr: &str) -> Option<String> {
 
     if expr == "$uuid_v7" {
         return Some(with_rng(|r| build_uuid_v7(r).to_string()));
+    }
+
+    // One id per run of a file: the runner puts it in the context, which
+    // is asked first (see `interpolation::Context::run_id`).
+    if expr == "$run_id" {
+        return Some(new_run_id());
     }
 
     // --- wall-clock helpers (intentionally not seeded) ---

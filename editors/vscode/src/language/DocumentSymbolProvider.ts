@@ -46,6 +46,12 @@ export class TarnDocumentSymbolProvider implements vscode.DocumentSymbolProvider
       result.push(testSymbol);
     }
 
+    if (parsed.ranges.afterEach && parsed.ranges.afterEach.length > 0) {
+      result.push(
+        this.buildGroup("after_each", parsed.ranges.afterEach, vscode.SymbolKind.Event),
+      );
+    }
+
     if (parsed.ranges.teardown.length > 0) {
       result.push(
         this.buildGroup("teardown", parsed.ranges.teardown, vscode.SymbolKind.Event),

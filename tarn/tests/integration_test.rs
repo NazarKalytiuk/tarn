@@ -4301,9 +4301,8 @@ fn failed_step_request_headers(stdout: &[u8]) -> serde_json::Map<String, serde_j
         .unwrap_or_else(|| panic!("request block has no headers object: {request}"))
 }
 
-/// Baseline: custom headers are NOT redacted without `--redact-header`.
-/// This is the control case that proves the extension's ask was real — a
-/// literal `X-Custom-Token: secret-value` lands in the report.
+/// Baseline: headers whose names do not say they carry a credential are
+/// NOT redacted without `--redact-header`, while `*-token` ones are.
 #[test]
 fn redact_header_flag_defaults_leave_custom_headers_unredacted() {
     let server = DemoServer::start();
@@ -4321,7 +4320,8 @@ steps:
       method: GET
       url: "{}/health"
       headers:
-        X-Custom-Token: "secret-value"
+        X-Custom-Pass: "secret-value"
+        X-Refresh-Token: "refresh-value"
         X-Debug: "debug-value"
     assert:
       status: 404
@@ -4338,7 +4338,7 @@ steps:
     assert_eq!(output.status.code(), Some(1));
     let headers = failed_step_request_headers(&output.stdout);
     assert_eq!(
-        headers.get("X-Custom-Token").and_then(|v| v.as_str()),
+        headers.get("X-Custom-Pass").and_then(|v| v.as_str()),
         Some("secret-value"),
         "custom header must appear unredacted by default: {headers:?}"
     );
@@ -4346,6 +4346,11 @@ steps:
         headers.get("X-Debug").and_then(|v| v.as_str()),
         Some("debug-value"),
         "x-debug header must appear unredacted by default: {headers:?}"
+    );
+    assert_eq!(
+        headers.get("X-Refresh-Token").and_then(|v| v.as_str()),
+        Some("***"),
+        "token headers are redacted by default: {headers:?}"
     );
 }
 

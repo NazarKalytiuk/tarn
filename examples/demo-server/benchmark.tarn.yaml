@@ -1,0 +1,79 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Demo server benchmark
+
+defaults:
+  bench:
+    requests: 200
+    concurrency: 5
+    warmup: 10
+    error_rate: < 1%
+    mix:
+      browse: 70
+      edit: 30
+
+setup:
+  - name: Login
+    request:
+      method: POST
+      url: "{{ env.base_url }}/auth/login"
+      body:
+        email: "{{ env.admin_email }}"
+        password: "{{ env.admin_password }}"
+    capture:
+      token: "$.token"
+
+tests:
+  browse:
+    steps:
+      - name: List users
+        request:
+          method: GET
+          url: "{{ env.base_url }}/users"
+          headers:
+            Authorization: "Bearer {{ capture.token }}"
+          query:
+            page: "{{ data.page }}"
+            limit: "{{ data.limit }}"
+            sort: "{{ data.sort }}"
+        assert:
+          status: 200
+        bench:
+          p95: < 1s
+          data:
+            file: ../payloads/user-pages.csv
+
+  edit:
+    steps:
+      - name: Create a user
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          headers:
+            Authorization: "Bearer {{ capture.token }}"
+          body:
+            name: Bench User
+            email: "bench.{{ $uuid }}@example.com"
+        capture:
+          user_id: "$.id"
+        assert:
+          status: 201
+        defer:
+          - name: Delete the user
+            request:
+              method: DELETE
+              url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+              headers:
+                Authorization: "Bearer {{ capture.token }}"
+            assert:
+              status: 204
+
+      - name: Rename the user
+        request:
+          method: PATCH
+          url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+          headers:
+            Authorization: "Bearer {{ capture.token }}"
+          body:
+            name: Renamed
+        assert:
+          status: 200

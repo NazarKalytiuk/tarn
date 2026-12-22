@@ -2,13 +2,14 @@ use crate::assert;
 use crate::assert::types::{
     AssertionResult, FailureCategory, FileResult, RequestInfo, ResponseInfo, StepResult, TestResult,
 };
+use crate::bench;
 use crate::capture;
 use crate::command;
 use crate::cookie::CookieJar;
 use crate::error::TarnError;
 use crate::fixtures;
 use crate::http;
-use crate::interpolation::{self, Context};
+use crate::interpolation::{self, Context, RunId};
 use crate::model::{
     Assertion, AuthConfig, CookieMode, HttpTransportConfig, PollConfig, RedactionConfig, Step,
     StepCookies, TestFile,
@@ -675,11 +676,14 @@ pub fn run_file_with_observers(
         phase: StepPhase::Setup,
         test_name: fixtures::SETUP_TEST_SLUG,
         counter: None,
+        first_index: 0,
         progress,
         events,
     };
 
     // Run setup steps
+    let run_id = RunId::default();
+    let mut setup_deferred = Vec::new();
     let file = FileEnv {
         env,
         test_file,
@@ -688,6 +692,7 @@ pub fn run_file_with_observers(
         opts,
         cookies_enabled,
         base_dir: &base_dir,
+        run_id: &run_id,
     };
     let setup_results = run_steps(
         &test_file.setup,
@@ -703,6 +708,7 @@ pub fn run_file_with_observers(
             test_label: fixtures::SETUP_TEST_SLUG,
         },
         watch,
+        &mut setup_deferred,
     )?;
     let setup_failed = setup_results.iter().any(|s| !s.passed);
 
@@ -743,7 +749,7 @@ pub fn run_file_with_observers(
                     name: &test_file.name,
                     description: test_file.description.clone(),
                     steps: filter_steps(&test_file.steps, selectors, file_path, &test_file.name),
-                    teardown: &[],
+                    teardown: test_cleanup(test_file, &[]),
                     fixture_label: fixtures::FLAT_TEST_SLUG,
                     skip: test_skip(opts, None),
                     case_of: None,
@@ -788,7 +794,7 @@ pub fn run_file_with_observers(
                     name,
                     description: test_group.description.clone(),
                     steps: filter_steps(&test_group.steps, selectors, file_path, key),
-                    teardown: &test_group.teardown,
+                    teardown: test_cleanup(test_file, &test_group.teardown),
                     fixture_label: name,
                     skip: test_skip(opts, mark_skip_reason(test_file, test_group)),
                     case_of: test_group.case_of.as_deref(),
@@ -798,10 +804,11 @@ pub fn run_file_with_observers(
         }
     }
 
-    // Run teardown steps (always, even on failure or an interrupt,
-    // unless the file never started)
+    // Run what the setup deferred, then the teardown steps (always, even
+    // on failure or an interrupt, unless the file never started)
     let no_teardown: &[Step] = &[];
-    let teardown_results = run_steps(
+    let teardown_results = run_cleanup(
+        setup_deferred,
         if interrupted_before_start {
             no_teardown
         } else {
@@ -1003,19 +1010,29 @@ pub struct LifecycleState {
     pub captures: HashMap<String, serde_json::Value>,
     pub optional_unset: HashSet<String>,
     pub cookie_jars: HashMap<String, CookieJar>,
+    /// What the setup steps deferred until the teardown.
+    pub deferred: Vec<Deferred>,
+    /// What `{{ $run_id }}` is in every phase.
+    pub run_id: RunId,
 }
 
-/// Run one lifecycle phase (`setup:` or `teardown:` steps) of `test_file`
-/// outside a full file run, threading captures and cookies through
-/// `state`. `label` names the phase in fixtures and diagnostics.
+/// Which lifecycle phase of a file [`run_lifecycle_steps`] runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LifecyclePhase {
+    Setup,
+    /// What the setup deferred, then the `teardown:`.
+    Teardown,
+}
+
+/// Run the `setup:` or `teardown:` steps of `test_file` outside a full
+/// file run, threading captures and cookies through `state`.
 pub fn run_lifecycle_steps(
-    steps: &[Step],
+    phase: LifecyclePhase,
     test_file: &TestFile,
     file_path: &str,
     env: &HashMap<String, String>,
     opts: &RunOptions,
     state: &mut LifecycleState,
-    label: &str,
 ) -> Result<Vec<StepResult>, TarnError> {
     let client = http::HttpClient::new(&opts.http)?;
     let redaction = test_file.redaction.clone().unwrap_or_default();
@@ -1034,22 +1051,36 @@ pub fn run_lifecycle_steps(
         opts,
         cookies_enabled,
         base_dir: &base_dir,
+        run_id: &state.run_id,
     };
-    run_steps(
-        steps,
-        file,
-        StepState {
-            captures: &mut state.captures,
-            optional_unset: &mut state.optional_unset,
-            redacted_values: &mut redacted_values,
-            cookie_jars: &mut state.cookie_jars,
-        },
-        FixtureScope {
-            file_path,
-            test_label: label,
-        },
-        StepWatch::unobserved(file_path, StepPhase::Test, label),
-    )
+    let step_state = StepState {
+        captures: &mut state.captures,
+        optional_unset: &mut state.optional_unset,
+        redacted_values: &mut redacted_values,
+        cookie_jars: &mut state.cookie_jars,
+    };
+    let scope = |test_label| FixtureScope {
+        file_path,
+        test_label,
+    };
+    match phase {
+        LifecyclePhase::Setup => run_steps(
+            &test_file.setup,
+            file,
+            step_state,
+            scope(fixtures::SETUP_TEST_SLUG),
+            StepWatch::unobserved(file_path, StepPhase::Setup, fixtures::SETUP_TEST_SLUG),
+            &mut state.deferred,
+        ),
+        LifecyclePhase::Teardown => run_cleanup(
+            std::mem::take(&mut state.deferred),
+            &test_file.teardown,
+            file,
+            step_state,
+            scope(fixtures::TEARDOWN_TEST_SLUG),
+            StepWatch::unobserved(file_path, StepPhase::Teardown, fixtures::TEARDOWN_TEST_SLUG),
+        ),
+    }
 }
 
 /// The cookie jar a step reads from, honouring `cookies:` on the step and
@@ -1059,10 +1090,22 @@ pub(crate) fn cookie_jar_for_step<'a>(
     test_file: &TestFile,
     cookie_jars: &'a HashMap<String, CookieJar>,
 ) -> Option<&'a CookieJar> {
+    cookie_jar_name(step, test_file).and_then(|name| cookie_jars.get(&name))
+}
+
+/// The name of the cookie jar a step uses; `None` when it uses none.
+pub(crate) fn cookie_jar_name(step: &Step, test_file: &TestFile) -> Option<String> {
     if effective_cookie_mode(test_file.cookies, false) == CookieMode::Off {
         return None;
     }
-    resolve_jar_name(step).and_then(|name| cookie_jars.get(&name))
+    resolve_jar_name(step)
+}
+
+/// The step's `delay:`, else the one in `defaults:`.
+pub(crate) fn step_delay(step: &Step, test_file: &TestFile) -> Option<std::time::Duration> {
+    let of_defaults = || test_file.defaults.as_ref()?.delay.as_ref();
+    let spec = step.delay.as_ref().or_else(of_defaults)?;
+    parse_delay(spec).map(std::time::Duration::from_millis)
 }
 
 /// What every step of one file runs with, unchanged while it runs.
@@ -1077,6 +1120,167 @@ struct FileEnv<'a> {
     /// Directory relative paths in the file (multipart files, body
     /// files) resolve against.
     base_dir: &'a Path,
+    /// What `{{ $run_id }}` is in this run of the file.
+    run_id: &'a RunId,
+}
+
+impl FileEnv<'_> {
+    /// Interpolate a step's request against the current state of its test.
+    fn prepare(
+        &self,
+        step: &Step,
+        captures: &HashMap<String, serde_json::Value>,
+        optional_unset: &HashSet<String>,
+        cookie_jar: Option<&CookieJar>,
+    ) -> PreparedRequest {
+        prepare_request(
+            step,
+            RequestScope {
+                env: self.env,
+                captures,
+                optional_unset,
+                test_file: self.test_file,
+                cookie_jar,
+                base_dir: self.base_dir,
+                run_id: self.run_id,
+                compressed: self.opts.http.compressed,
+                row: None,
+            },
+        )
+    }
+
+    /// What the templates of a step outside its request resolve against.
+    fn context(
+        &self,
+        captures: &HashMap<String, serde_json::Value>,
+        optional_unset: &HashSet<String>,
+    ) -> Context {
+        Context::with_values(self.env.clone(), captures.clone(), optional_unset.clone())
+            .with_run_id(self.run_id)
+    }
+}
+
+/// Clean-up a step registered with `defer:`.
+#[derive(Debug, Clone)]
+pub struct Deferred {
+    steps: Vec<Step>,
+    /// The test's captures when it was registered, so a later step that
+    /// captures the same name does not change what is cleaned up.
+    captures: HashMap<String, serde_json::Value>,
+    optional_unset: HashSet<String>,
+}
+
+impl Deferred {
+    fn new(
+        steps: &[Step],
+        captures: &HashMap<String, serde_json::Value>,
+        optional_unset: &HashSet<String>,
+    ) -> Self {
+        Self {
+            steps: steps.to_vec(),
+            captures: captures.clone(),
+            optional_unset: optional_unset.clone(),
+        }
+    }
+}
+
+/// The clean-up a finished step registers: its `defer:`, when it ran and
+/// every capture it declares is set (or legally unset), so a deferred
+/// step never runs without the id it needs.
+fn deferred_by(
+    step: &Step,
+    result: &StepResult,
+    captures: &HashMap<String, serde_json::Value>,
+    optional_unset: &HashSet<String>,
+) -> Option<Deferred> {
+    if result.error_category.is_some_and(|c| c.is_skip()) {
+        return None;
+    }
+    let captured = |name: &str| {
+        result.captures_set.iter().any(|set| set == name) || optional_unset.contains(name)
+    };
+    registers_cleanup(
+        step,
+        result.passed,
+        result.response_status.is_some(),
+        captured,
+    )
+    .then(|| Deferred::new(&step.defer, captures, optional_unset))
+}
+
+/// Whether a step that ran registers its `defer:`. One that failed after
+/// its captures (in its script), or that has none and got a response, may
+/// still have created something.
+pub(crate) fn registers_cleanup(
+    step: &Step,
+    passed: bool,
+    answered: bool,
+    captured: impl Fn(&str) -> bool,
+) -> bool {
+    !step.defer.is_empty()
+        && (passed || (answered && step.capture.keys().all(|name| captured(name))))
+}
+
+/// Run the clean-up of a test or of the file: what its steps deferred,
+/// the last registered first, each with the captures of its moment, then
+/// `teardown`. The results come in the order run. Deferred steps are
+/// numbered after the teardown's, which keep their place in the file.
+fn run_cleanup(
+    deferred: Vec<Deferred>,
+    teardown: &[Step],
+    file: FileEnv<'_>,
+    state: StepState<'_>,
+    fixture_scope: FixtureScope<'_>,
+    watch: StepWatch<'_>,
+) -> Result<Vec<StepResult>, TarnError> {
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
+    let mut results = Vec::new();
+    let mut first_index = teardown.len();
+    for mut group in deferred.into_iter().rev() {
+        results.extend(run_steps(
+            &group.steps,
+            file,
+            StepState {
+                captures: &mut group.captures,
+                optional_unset: &mut group.optional_unset,
+                redacted_values,
+                cookie_jars,
+            },
+            fixture_scope.clone(),
+            watch.numbered_from(first_index),
+            &mut Vec::new(),
+        )?);
+        first_index += group.steps.len();
+    }
+    results.extend(run_steps(
+        teardown,
+        file,
+        StepState {
+            captures,
+            optional_unset,
+            redacted_values,
+            cookie_jars,
+        },
+        fixture_scope,
+        watch,
+        &mut Vec::new(),
+    )?);
+    Ok(results)
+}
+
+/// The steps that clean up after a test: its own `teardown:`, then the
+/// file's `after_each:`.
+pub(crate) fn test_cleanup(test_file: &TestFile, teardown: &[Step]) -> Vec<Step> {
+    teardown
+        .iter()
+        .chain(&test_file.after_each)
+        .cloned()
+        .collect()
 }
 
 /// What the steps of one test change as they run.
@@ -1096,8 +1300,9 @@ struct TestSpec<'a> {
     description: Option<String>,
     /// The steps the selectors chose.
     steps: Vec<Step>,
-    /// The test's `teardown:`, run in full whatever its steps did.
-    teardown: &'a [Step],
+    /// The test's `teardown:`, run in full whatever its steps did,
+    /// followed by the file's `after_each:`.
+    teardown: Vec<Step>,
     /// The label its fixtures are stored under.
     fixture_label: &'a str,
     /// Why the test does not run, if it does not; its steps are then
@@ -1168,6 +1373,7 @@ fn run_test(
             (skipped, Vec::new())
         }
         None => {
+            let mut deferred = Vec::new();
             let step_results = run_steps(
                 &spec.steps,
                 file,
@@ -1182,10 +1388,12 @@ fn run_test(
                     test_label: spec.fixture_label,
                 },
                 watch.phase(StepPhase::Test, spec.name, counter),
+                &mut deferred,
             )?;
             let teardown_label = fixtures::test_teardown_label(spec.name);
-            let teardown_results = run_steps(
-                spec.teardown,
+            let teardown_results = run_cleanup(
+                deferred,
+                &spec.teardown,
                 file,
                 StepState {
                     captures: &mut captures,
@@ -1240,6 +1448,7 @@ fn run_steps(
     state: StepState<'_>,
     fixture_scope: FixtureScope<'_>,
     watch: StepWatch<'_>,
+    deferred: &mut Vec<Deferred>,
 ) -> Result<Vec<StepResult>, TarnError> {
     let FileEnv {
         redaction, opts, ..
@@ -1260,7 +1469,8 @@ fn run_steps(
     let mut failed_captures: BTreeSet<String> = BTreeSet::new();
     let mut any_step_failed = false;
 
-    for (step_index, step) in steps.iter().enumerate() {
+    for (index, step) in steps.iter().enumerate() {
+        let step_index = watch.first_index + index;
         let position = watch.start(step_index, step);
         if watch.phase.stops_at_interrupt() && opts.interrupt.is_requested() {
             let mut skipped = interrupted_step(step);
@@ -1308,6 +1518,7 @@ fn run_steps(
             },
         )?;
         watch.finish(step_index, step, &mut result, position);
+        deferred.extend(deferred_by(step, &result, captures, optional_unset));
 
         // Persist the fixture if enabled. Dry runs, unresolved
         // templates and cascade skips never produce enough data to
@@ -1356,11 +1567,21 @@ struct StepWatch<'a> {
     test_name: &'a str,
     /// Stamps test-phase steps with their `[index/total]` position.
     counter: Option<&'a Arc<ProgressCounter>>,
+    /// The number of the phase's first step (see [`run_cleanup`]).
+    first_index: usize,
     progress: Option<&'a (dyn ProgressReporter + Send + Sync)>,
     events: Option<&'a Arc<EventStream>>,
 }
 
 impl<'a> StepWatch<'a> {
+    /// The same watch, with its steps numbered from `first_index`.
+    fn numbered_from(self, first_index: usize) -> Self {
+        Self {
+            first_index,
+            ..self
+        }
+    }
+
     /// A watch that only names the steps (no counter, reporter or
     /// event stream).
     fn unobserved(file_path: &'a str, phase: StepPhase, test_name: &'a str) -> Self {
@@ -1369,6 +1590,7 @@ impl<'a> StepWatch<'a> {
             phase,
             test_name,
             counter: None,
+            first_index: 0,
             progress: None,
             events: None,
         }
@@ -1722,7 +1944,6 @@ fn condition_skipped_step(step: &Step, message: String) -> StepResult {
 /// special-casing.
 fn run_command_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> StepResult {
     let FileEnv {
-        env,
         redaction,
         opts,
         base_dir,
@@ -1765,10 +1986,8 @@ fn run_command_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Ste
     }
 
     if opts.dry_run {
-        let interpolated = interpolation::interpolate(
-            &spec.run,
-            &Context::with_values(env.clone(), captures.clone(), optional_unset.clone()),
-        );
+        let interpolated =
+            interpolation::interpolate(&spec.run, &file.context(captures, optional_unset));
         eprintln!("  [dry-run] command: {}", interpolated);
         return StepResult {
             name,
@@ -1789,7 +2008,7 @@ fn run_command_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Ste
         };
     }
 
-    let ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone());
+    let ctx = file.context(captures, optional_unset);
 
     let started = std::time::Instant::now();
     // `workdir:` and the default working directory are the project
@@ -1917,16 +2136,14 @@ fn format_command_failure(reason: &command::CommandFailureReason) -> (String, St
 ///   - `"false"` / `"0"` / `"null"` (case-insensitive) → falsy
 ///   - anything else (including whitespace, non-empty strings,
 ///     numbers rendered as strings) → truthy
-fn evaluate_step_condition(
+pub(crate) fn evaluate_step_condition(
     step: &Step,
-    env: &HashMap<String, String>,
-    captures: &HashMap<String, serde_json::Value>,
-    optional_unset: &HashSet<String>,
+    context: impl FnOnce() -> Context,
 ) -> Option<StepResult> {
     if step.run_if.is_none() && step.unless.is_none() {
         return None;
     }
-    let ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone());
+    let ctx = context();
 
     if let Some(ref expr) = step.run_if {
         if !condition_is_truthy(expr, &ctx) {
@@ -2316,7 +2533,7 @@ fn resolve_jar_name(step: &Step) -> Option<String> {
     }
 }
 
-fn collect_redacted_env_values(
+pub(crate) fn collect_redacted_env_values(
     env: &HashMap<String, String>,
     redaction: &RedactionConfig,
 ) -> BTreeSet<String> {
@@ -2357,7 +2574,7 @@ fn record_redacted_capture_candidates(
     }
 }
 
-fn record_redacted_named_values(
+pub(crate) fn record_redacted_named_values(
     values: &HashMap<String, serde_json::Value>,
     redaction: &RedactionConfig,
     redacted_values: &mut BTreeSet<String>,
@@ -2397,6 +2614,26 @@ fn insert_redacted_value(value: &str, redacted_values: &mut BTreeSet<String>) {
     if !value.is_empty() {
         redacted_values.insert(value.to_string());
     }
+}
+
+/// What the templates of one request resolve against, and what is added
+/// to it from outside the step.
+#[derive(Clone, Copy)]
+pub(crate) struct RequestScope<'a> {
+    pub(crate) env: &'a HashMap<String, String>,
+    pub(crate) captures: &'a HashMap<String, serde_json::Value>,
+    pub(crate) optional_unset: &'a HashSet<String>,
+    pub(crate) test_file: &'a TestFile,
+    pub(crate) cookie_jar: Option<&'a CookieJar>,
+    /// Directory relative paths in the file resolve against.
+    pub(crate) base_dir: &'a Path,
+    pub(crate) run_id: &'a RunId,
+    /// Ask for a compressed response when neither the step nor the
+    /// defaults say.
+    pub(crate) compressed: bool,
+    /// The row `{{ data.* }}` reads from; `None` for the first row of the
+    /// step's data file, if it has one.
+    pub(crate) row: Option<&'a bench::data::Row>,
 }
 
 pub(crate) struct PreparedRequest {
@@ -2765,19 +3002,40 @@ fn apply_auth(
 }
 
 /// Prepare interpolated request parts from a step.
-pub(crate) fn prepare_request(
-    step: &Step,
-    env: &HashMap<String, String>,
-    captures: &HashMap<String, serde_json::Value>,
-    optional_unset: &HashSet<String>,
-    test_file: &TestFile,
-    cookie_jar: Option<&CookieJar>,
-    base_dir: &Path,
-) -> PreparedRequest {
-    let ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone());
+pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedRequest {
+    let RequestScope {
+        env,
+        captures,
+        optional_unset,
+        test_file,
+        cookie_jar,
+        base_dir,
+        run_id,
+        compressed,
+        row,
+    } = scope;
+    let mut ctx = Context::with_values(env.clone(), captures.clone(), optional_unset.clone())
+        .with_run_id(run_id);
+    // A step with a data file runs with its first row outside a
+    // benchmark, so the same file serves `tarn run`.
+    let mut data_error = None;
+    match row {
+        Some(row) => ctx.data = row.clone(),
+        None => match bench::data::first_row(step, test_file, base_dir) {
+            Ok(row) => ctx.data = row,
+            Err(error) => data_error = Some(error),
+        },
+    }
 
-    let (resolved, unresolved) =
+    let (mut resolved, unresolved) =
         ctx.collect_unresolved(|| resolve_request(step, test_file, cookie_jar, base_dir, &ctx));
+    let compressed = step
+        .compressed
+        .or_else(|| test_file.defaults.as_ref().and_then(|d| d.compressed))
+        .unwrap_or(compressed);
+    if compressed {
+        http::accept_compressed(&mut resolved.headers);
+    }
     let ResolvedRequest {
         url,
         secrets,
@@ -2802,6 +3060,7 @@ pub(crate) fn prepare_request(
         max_redirs: step
             .max_redirs
             .or_else(|| test_file.defaults.as_ref().and_then(|d| d.max_redirs)),
+        decompress: compressed,
     };
 
     PreparedRequest {
@@ -2815,7 +3074,7 @@ pub(crate) fn prepare_request(
         transport,
         ctx,
         unresolved,
-        body_error,
+        body_error: data_error.or(body_error),
         user_cookie_header,
     }
 }
@@ -3214,13 +3473,13 @@ fn run_step_inner(
     state: StepState<'_>,
 ) -> Result<StepResult, TarnError> {
     let FileEnv {
-        env,
         test_file,
         redaction,
         client,
         opts,
         cookies_enabled,
         base_dir,
+        ..
     } = file;
     let StepState {
         captures,
@@ -3235,22 +3494,15 @@ fn run_step_inner(
     // `optional_unset` is honored — an optional capture that never set
     // correctly evaluates to a falsy empty string rather than the raw
     // `{{ capture.x }}` placeholder.
-    if let Some(skipped) = evaluate_step_condition(step, env, captures, optional_unset) {
+    if let Some(skipped) = evaluate_step_condition(step, || file.context(captures, optional_unset))
+    {
         return Ok(skipped);
     }
 
     // Apply delay: step-level > defaults > none
-    let delay_spec = step
-        .delay
-        .as_ref()
-        .or_else(|| test_file.defaults.as_ref().and_then(|d| d.delay.as_ref()));
-    if let Some(delay_spec) = delay_spec {
-        if let Some(delay_ms) = parse_delay(delay_spec) {
-            // A dry run sends nothing, so there is nothing to wait for.
-            if !opts.dry_run {
-                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-            }
-        }
+    // A dry run sends nothing, so there is nothing to wait for.
+    if let Some(delay) = step_delay(step, test_file).filter(|_| !opts.dry_run) {
+        std::thread::sleep(delay);
     }
 
     // NAZ-464: shell `command:` steps. Routed before HTTP setup so
@@ -3278,16 +3530,13 @@ fn run_step_inner(
     // Dry run: show what would be sent and stop. Handled before poll
     // dispatch so polling steps never send real requests either.
     if opts.dry_run {
-        let mut request = prepare_request(
+        let mut request = file.prepare(
             step,
-            env,
             captures,
             optional_unset,
-            test_file,
             jar_name
                 .as_ref()
                 .and_then(|name| cookie_jars.get(name.as_str())),
-            base_dir,
         );
         for secret in &request.secrets {
             insert_redacted_value(secret, redacted_values);
@@ -3320,16 +3569,13 @@ fn run_step_inner(
         );
     }
 
-    let mut request = prepare_request(
+    let mut request = file.prepare(
         step,
-        env,
         captures,
         optional_unset,
-        test_file,
         jar_name
             .as_ref()
             .and_then(|name| cookie_jars.get(name.as_str())),
-        base_dir,
     );
     for secret in &request.secrets {
         insert_redacted_value(secret, redacted_values);
@@ -3600,13 +3846,12 @@ fn run_step_poll(
     state: StepState<'_>,
 ) -> Result<StepResult, TarnError> {
     let FileEnv {
-        env,
-        test_file,
         redaction,
         client,
         opts,
         cookies_enabled,
         base_dir,
+        ..
     } = file;
     let StepState {
         captures,
@@ -3646,16 +3891,13 @@ fn run_step_poll(
             std::thread::sleep(std::time::Duration::from_millis(interval_ms));
         }
 
-        let mut request = prepare_request(
+        let mut request = file.prepare(
             step,
-            env,
             captures,
             optional_unset,
-            test_file,
             jar_name
                 .as_ref()
                 .and_then(|name| cookie_jars.get(name.as_str())),
-            base_dir,
         );
         for secret in &request.secrets {
             insert_redacted_value(secret, redacted_values);
@@ -4006,7 +4248,7 @@ struct PollSnapshot {
 /// that fails to load or raises an error fails this step with a
 /// `script` assertion; it never aborts the run, so later files and the
 /// file's teardown still execute.
-fn run_script_if_present(
+pub(crate) fn run_script_if_present(
     step: &Step,
     response: &http::HttpResponse,
     captures: &mut HashMap<String, serde_json::Value>,
@@ -4332,7 +4574,7 @@ where
     // enclosing test: either a named group (`tests.<name>`), the file's
     // flat `steps:` block (test_name == test_file.name), or an empty
     // lookup error.
-    let (test_steps, test_teardown): (&[Step], &[Step]) =
+    let (test_steps, own_teardown): (&[Step], &[Step]) =
         if let Some(group) = test_file.tests.get(test_name) {
             (&group.steps, &group.teardown)
         } else if test_file.name == test_name && !test_file.steps.is_empty() {
@@ -4343,9 +4585,13 @@ where
                 test_name, file_path
             )));
         };
+    let test_teardown = test_cleanup(test_file, own_teardown);
 
+    let run_id = RunId::default();
     let mut captures: HashMap<String, serde_json::Value> = HashMap::new();
     let mut optional_unset: HashSet<String> = HashSet::new();
+    let mut setup_deferred = Vec::new();
+    let mut test_deferred = Vec::new();
     let mut aborted = false;
     let mut report = StepByStepReport::default();
     let file = FileEnv {
@@ -4356,13 +4602,14 @@ where
         opts: &opts.run,
         cookies_enabled,
         base_dir: &base_dir,
+        run_id: &run_id,
     };
 
     // Phase 1: setup
     if !opts.skip_setup && !test_file.setup.is_empty() {
         let outcome = drive_phase_steps(
             &test_file.setup,
-            StepPhase::Setup,
+            (StepPhase::Setup, 0),
             file,
             StepState {
                 captures: &mut captures,
@@ -4370,6 +4617,7 @@ where
                 redacted_values: &mut redacted_values,
                 cookie_jars: &mut cookie_jars,
             },
+            &mut setup_deferred,
             &mut on_step,
         )?;
         report.setup_results = outcome.results;
@@ -4386,7 +4634,7 @@ where
     if !aborted {
         let outcome = drive_phase_steps(
             test_steps,
-            StepPhase::Test,
+            (StepPhase::Test, 0),
             file,
             StepState {
                 captures: &mut test_captures,
@@ -4394,6 +4642,7 @@ where
                 redacted_values: &mut redacted_values,
                 cookie_jars: &mut cookie_jars,
             },
+            &mut test_deferred,
             &mut on_step,
         )?;
         report.test_results = outcome.results;
@@ -4405,9 +4654,10 @@ where
     // the caller explicitly disables them, and ignore `aborted` — they
     // are clean-up passes that should fire whether or not the user
     // stopped the debug session early.
-    if !opts.skip_teardown && !test_teardown.is_empty() {
-        let outcome = drive_phase_steps(
-            test_teardown,
+    if !opts.skip_teardown {
+        let outcome = drive_cleanup(
+            test_deferred,
+            &test_teardown,
             StepPhase::TestTeardown,
             file,
             StepState {
@@ -4420,9 +4670,8 @@ where
         )?;
         report.test_teardown_results = outcome.results;
         aborted |= outcome.aborted;
-    }
-    if !opts.skip_teardown && !test_file.teardown.is_empty() {
-        let outcome = drive_phase_steps(
+        let outcome = drive_cleanup(
+            setup_deferred,
             &test_file.teardown,
             StepPhase::Teardown,
             file,
@@ -4449,13 +4698,76 @@ struct DrivenPhaseOutcome {
     aborted: bool,
 }
 
-/// Run one phase's step list with callback-driven flow control. Shared
-/// implementation behind [`run_test_steps`].
-fn drive_phase_steps<F>(
-    steps: &[Step],
+/// [`run_cleanup`] with callback-driven flow control. A
+/// [`StepControl::Stop`] ends the group of steps it was given for; the
+/// other deferred groups and the teardown still run.
+fn drive_cleanup<F>(
+    deferred: Vec<Deferred>,
+    teardown: &[Step],
     phase: StepPhase,
     file: FileEnv<'_>,
     state: StepState<'_>,
+    on_step: &mut F,
+) -> Result<DrivenPhaseOutcome, TarnError>
+where
+    F: FnMut(&StepOutcome) -> StepControl,
+{
+    let StepState {
+        captures,
+        optional_unset,
+        redacted_values,
+        cookie_jars,
+    } = state;
+    let mut all = DrivenPhaseOutcome {
+        results: Vec::new(),
+        aborted: false,
+    };
+    let mut first_index = teardown.len();
+    for mut group in deferred.into_iter().rev() {
+        let outcome = drive_phase_steps(
+            &group.steps,
+            (phase, first_index),
+            file,
+            StepState {
+                captures: &mut group.captures,
+                optional_unset: &mut group.optional_unset,
+                redacted_values,
+                cookie_jars,
+            },
+            &mut Vec::new(),
+            on_step,
+        )?;
+        first_index += group.steps.len();
+        all.results.extend(outcome.results);
+        all.aborted |= outcome.aborted;
+    }
+    let outcome = drive_phase_steps(
+        teardown,
+        (phase, 0),
+        file,
+        StepState {
+            captures,
+            optional_unset,
+            redacted_values,
+            cookie_jars,
+        },
+        &mut Vec::new(),
+        on_step,
+    )?;
+    all.results.extend(outcome.results);
+    all.aborted |= outcome.aborted;
+    Ok(all)
+}
+
+/// Run one phase's step list with callback-driven flow control. Shared
+/// implementation behind [`run_test_steps`]. The phase comes with the
+/// number of its first step.
+fn drive_phase_steps<F>(
+    steps: &[Step],
+    (phase, first_index): (StepPhase, usize),
+    file: FileEnv<'_>,
+    state: StepState<'_>,
+    deferred: &mut Vec<Deferred>,
     on_step: &mut F,
 ) -> Result<DrivenPhaseOutcome, TarnError>
 where
@@ -4486,13 +4798,14 @@ where
 
         let outcome = StepOutcome {
             phase,
-            step_index: index,
+            step_index: first_index + index,
             result: result.clone(),
             captures: captures.clone(),
         };
 
         match on_step(&outcome) {
             StepControl::Continue => {
+                deferred.extend(deferred_by(step, &result, captures, optional_unset));
                 results.push(result);
                 index += 1;
             }
@@ -4507,6 +4820,7 @@ where
                 // attempt stays out of the final report.
             }
             StepControl::Stop => {
+                deferred.extend(deferred_by(step, &result, captures, optional_unset));
                 results.push(result);
                 aborted = true;
                 break;
@@ -4804,6 +5118,43 @@ fn detect_duplicate_test_trees(root: &Path, files: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The result of a step its condition skips.
+    fn condition_skip(
+        step: &Step,
+        captures: &HashMap<String, serde_json::Value>,
+        optional_unset: &HashSet<String>,
+    ) -> Option<StepResult> {
+        evaluate_step_condition(step, || {
+            Context::with_values(HashMap::new(), captures.clone(), optional_unset.clone())
+        })
+    }
+
+    /// [`prepare_request`] with nothing set from outside the step.
+    fn prepared(
+        step: &Step,
+        env: &HashMap<String, String>,
+        captures: &HashMap<String, serde_json::Value>,
+        optional_unset: &HashSet<String>,
+        test_file: &TestFile,
+        cookie_jar: Option<&CookieJar>,
+        base_dir: &Path,
+    ) -> PreparedRequest {
+        prepare_request(
+            step,
+            RequestScope {
+                env,
+                captures,
+                optional_unset,
+                test_file,
+                cookie_jar,
+                base_dir,
+                run_id: &RunId::default(),
+                compressed: false,
+                row: None,
+            },
+        )
+    }
 
     #[test]
     fn discover_inputs_merges_files_dirs_and_globs_without_duplicates() {
@@ -5255,6 +5606,7 @@ steps:
             headers: HashMap::new(),
             raw_headers: vec![],
             body_bytes: vec![],
+            wire_bytes: 0,
             body: serde_json::json!({"token": "captured-secret"}),
             duration_ms: 0,
             timings: http::ResponseTimings {
@@ -5408,7 +5760,7 @@ steps:
             )],
         );
 
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -5438,7 +5790,7 @@ steps:
         password: "{{ capture.password }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([("email".to_string(), "user@example.com".to_string())]),
             &HashMap::from([("password".to_string(), serde_json::json!("secret"))]),
@@ -5483,7 +5835,7 @@ steps:
         email: "user@example.com"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -5512,7 +5864,7 @@ steps:
         bearer: "{{ env.token }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([("token".to_string(), "secret-token".to_string())]),
             &HashMap::new(),
@@ -5535,7 +5887,7 @@ steps:
                 "name: auth\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: \"https://api.example.com/me?x=1\"\n{request_extra}      auth:\n        api_key: {auth}\n"
             );
             let tf: crate::model::TestFile = serde_yaml::from_str(&yaml).unwrap();
-            prepare_request(
+            prepared(
                 &tf.steps[0],
                 &HashMap::from([("key".to_string(), "k/1 2".to_string())]),
                 &HashMap::new(),
@@ -5591,7 +5943,7 @@ steps:
         bearer: "{{ capture.token }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::from([("token".to_string(), serde_json::json!("a{{ b }}"))]),
@@ -5619,7 +5971,7 @@ steps:
         bearer: "{{ env.token }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([("token".to_string(), "secret-token".to_string())]),
             &HashMap::new(),
@@ -5657,7 +6009,7 @@ steps:
       body_file: "payload.json"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([("who".to_string(), "Jane".to_string())]),
             &HashMap::from([("n".to_string(), serde_json::json!(5))]),
@@ -5678,7 +6030,7 @@ steps:
     /// in env and the capture `n = 5`, resolving files against `dir`.
     fn prepare_first_step(yaml: &str, dir: &Path) -> PreparedRequest {
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        prepare_request(
+        prepared(
             &tf.steps[0],
             &HashMap::from([
                 ("who".to_string(), "Jane".to_string()),
@@ -5947,7 +6299,7 @@ steps:
       body_file: "does-not-exist.json"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -5978,7 +6330,7 @@ steps:
       body_file: "broken.json"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -6018,7 +6370,7 @@ steps:
             value: "UC04-DOC-{{ $random_hex(8) }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([("tenant".to_string(), "acme".to_string())]),
             // numeric capture, exactly like an ID extracted from a JSON response
@@ -6054,7 +6406,7 @@ steps:
         stored: "{{ capture.doc }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::from([("doc".to_string(), serde_json::json!("{{ x }}"))]),
@@ -6092,7 +6444,7 @@ steps:
             value: "static"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([("field_key".to_string(), "manufacturerId".to_string())]),
             &HashMap::new(),
@@ -6127,7 +6479,7 @@ steps:
             content_type: "{{ env.ct }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::from([
                 ("file_field".to_string(), "document".to_string()),
@@ -6170,7 +6522,7 @@ steps:
             content_type: "image/jpeg"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -6206,7 +6558,7 @@ steps:
             value: "{{ capture.mfg_id }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::from([("mfg_id".to_string(), serde_json::json!(4271))]),
@@ -6239,7 +6591,7 @@ steps:
             value: "{{ capture.missing_id }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -6279,7 +6631,7 @@ steps:
             value: "{{ capture.mfg_id }}"
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::from([("mfg_id".to_string(), serde_json::json!(4271))]),
@@ -6309,7 +6661,7 @@ steps:
         "$.id": { not_eq: "{{ capture.typo }}" }
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -6519,17 +6871,14 @@ steps:
         let step = build_step_with_condition(Some("{{ capture.request_uuid }}"), None);
         let mut captures = HashMap::new();
         captures.insert("request_uuid".into(), serde_json::json!("abc-123"));
-        assert!(
-            evaluate_step_condition(&step, &HashMap::new(), &captures, &HashSet::new()).is_none()
-        );
+        assert!(condition_skip(&step, &captures, &HashSet::new()).is_none());
     }
 
     #[test]
     fn if_expression_falsy_unset_skips_the_step() {
         let step = build_step_with_condition(Some("{{ capture.request_uuid }}"), None);
-        let result =
-            evaluate_step_condition(&step, &HashMap::new(), &HashMap::new(), &HashSet::new())
-                .expect("falsy condition must produce a skip");
+        let result = condition_skip(&step, &HashMap::new(), &HashSet::new())
+            .expect("falsy condition must produce a skip");
         assert!(result.passed, "skip-by-condition is not a failure");
         assert_eq!(
             result.error_category,
@@ -6543,9 +6892,8 @@ steps:
         let step = build_step_with_condition(Some("{{ capture.maybe }}"), None);
         let mut optional_unset = HashSet::new();
         optional_unset.insert("maybe".to_string());
-        let result =
-            evaluate_step_condition(&step, &HashMap::new(), &HashMap::new(), &optional_unset)
-                .expect("falsy optional-unset must produce a skip");
+        let result = condition_skip(&step, &HashMap::new(), &optional_unset)
+            .expect("falsy optional-unset must produce a skip");
         assert_eq!(
             result.error_category,
             Some(FailureCategory::SkippedByCondition)
@@ -6557,26 +6905,20 @@ steps:
         let step = build_step_with_condition(None, Some("{{ capture.request_uuid }}"));
         let mut captures = HashMap::new();
         captures.insert("request_uuid".into(), serde_json::json!("abc-123"));
-        let skipped = evaluate_step_condition(&step, &HashMap::new(), &captures, &HashSet::new())
-            .expect("truthy unless must skip");
+        let skipped =
+            condition_skip(&step, &captures, &HashSet::new()).expect("truthy unless must skip");
         assert_eq!(
             skipped.error_category,
             Some(FailureCategory::SkippedByCondition)
         );
 
-        assert!(
-            evaluate_step_condition(&step, &HashMap::new(), &HashMap::new(), &HashSet::new())
-                .is_none()
-        );
+        assert!(condition_skip(&step, &HashMap::new(), &HashSet::new()).is_none());
     }
 
     #[test]
     fn no_condition_means_no_short_circuit() {
         let step = build_step_with_condition(None, None);
-        assert!(
-            evaluate_step_condition(&step, &HashMap::new(), &HashMap::new(), &HashSet::new())
-                .is_none()
-        );
+        assert!(condition_skip(&step, &HashMap::new(), &HashSet::new()).is_none());
     }
 
     // ---- NAZ-249 Scheduler: plan_schedule + SchedulingMetadata ----
@@ -6926,7 +7268,7 @@ steps:
       body: { password: "s3cret", name: "{{ capture.name }}" }
 "#;
         let tf: crate::model::TestFile = serde_yaml::from_str(yaml).unwrap();
-        let request = prepare_request(
+        let request = prepared(
             &tf.steps[0],
             &HashMap::new(),
             &HashMap::new(),
@@ -6981,7 +7323,7 @@ steps:
         .unwrap();
         let render = |index: usize| {
             let step = &tf.steps[index];
-            let request = prepare_request(
+            let request = prepared(
                 step,
                 &HashMap::new(),
                 &HashMap::new(),
@@ -7302,6 +7644,7 @@ teardown:
             file_path: "a.tarn.yaml",
             phase: StepPhase::Test,
             test_name: "login",
+            first_index: 0,
             counter: Some(&counter),
             progress: Some(&recorder),
             events: None,

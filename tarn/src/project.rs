@@ -44,7 +44,8 @@ impl Project {
 
     /// Fill what `test_file` leaves unset from the project: request
     /// defaults (headers per name, auth, timeouts, redirects, retries and
-    /// their delay and backoff, delay) and the redaction policy.
+    /// their delay and backoff, delay, compression, `bench:` settings one
+    /// by one) and the redaction policy.
     pub fn apply_defaults(&self, test_file: &mut TestFile) {
         let project_defaults = self.config.request_defaults();
         let defaults = test_file
@@ -84,6 +85,13 @@ impl Project {
         if defaults.delay.is_none() {
             defaults.delay = project_defaults.delay.clone();
         }
+        if defaults.compressed.is_none() {
+            defaults.compressed = project_defaults.compressed;
+        }
+        defaults.bench = match (defaults.bench.take(), &project_defaults.bench) {
+            (Some(own), Some(project)) => Some(own.over(project)),
+            (own, project) => own.or_else(|| project.clone()),
+        };
 
         if test_file.redaction.is_none() {
             test_file.redaction = self.config.redaction.clone();
@@ -390,9 +398,12 @@ mod tests {
                 retry_delay: None,
                 retry_backoff: None,
                 delay: None,
+                compressed: None,
+                bench: None,
             }),
             setup: vec![],
             teardown: vec![],
+            after_each: vec![],
             tests: Default::default(),
             steps: vec![],
             cookies: None,
@@ -449,9 +460,12 @@ mod tests {
                 retry_delay: None,
                 retry_backoff: None,
                 delay: None,
+                compressed: None,
+                bench: None,
             }),
             setup: vec![],
             teardown: vec![],
+            after_each: vec![],
             tests: Default::default(),
             steps: vec![],
             cookies: None,
@@ -540,6 +554,7 @@ mod tests {
             key: Some("cli-key.pem".into()),
             insecure: true,
             http_version: None,
+            compressed: false,
         });
 
         assert_eq!(transport.proxy.as_deref(), Some("http://cli-proxy:9090"));
@@ -585,5 +600,37 @@ mod tests {
         assert_eq!(transport.cert.as_deref(), Some("project-cert.pem"));
         assert_eq!(transport.key.as_deref(), Some("project-key.pem"));
         assert!(transport.insecure);
+    }
+
+    #[test]
+    fn bench_defaults_and_compression_are_layered_field_by_field() {
+        let apply = |file: &str| {
+            let config: TarnConfig = serde_yaml::from_str("test_dir: tests").unwrap();
+            let config = TarnConfig {
+                defaults: Some(
+                    serde_yaml::from_str(
+                        "compressed: true\nbench: { requests: 50, concurrency: 4, p95: '< 1s' }",
+                    )
+                    .unwrap(),
+                ),
+                ..config
+            };
+            let mut test_file: TestFile = serde_yaml::from_str(file).unwrap();
+            project(config).apply_defaults(&mut test_file);
+            test_file.defaults.unwrap()
+        };
+        let untouched = apply("name: x\nsteps: []");
+        assert_eq!(untouched.compressed, Some(true));
+        assert_eq!(untouched.bench.unwrap().requests, Some(50));
+
+        let own = apply(
+            "name: x\nsteps: []\ndefaults: { compressed: false, bench: { duration: 5s, p95: '< 2s' } }",
+        );
+        assert_eq!(own.compressed, Some(false));
+        let bench = own.bench.unwrap();
+        assert_eq!(bench.duration.as_deref(), Some("5s"));
+        assert_eq!(bench.requests, None, "a duration replaces a number");
+        assert_eq!(bench.concurrency, Some(4));
+        assert_eq!(bench.p95.as_deref(), Some("< 2s"));
     }
 }

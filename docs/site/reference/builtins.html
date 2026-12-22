@@ -70,6 +70,11 @@
                     <td>Time-ordered UUID v7 (Unix-ms prefix + random suffix)</td>
                     <td>Partial (real-time prefix)</td>
                   </tr>
+                  <tr>
+                    <td><code>{{ $run_id }}</code></td>
+                    <td>One id for the whole run of the file, the same in every step (12 hex digits)</td>
+                    <td>No</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -279,7 +284,7 @@
           <aside class="page__sidebar">
             <div class="sidebar-card">
               <h3>On this page</h3>
-              <a class="sidebar-link" href="#uuid"><strong>UUIDs</strong><span>$uuid, $uuid_v4, $uuid_v7</span></a>
+              <a class="sidebar-link" href="#uuid"><strong>UUIDs</strong><span>$uuid, $uuid_v4, $uuid_v7, $run_id</span></a>
               <a class="sidebar-link" href="#timestamps"><strong>Timestamps</strong><span>$timestamp, $now_iso</span></a>
               <a class="sidebar-link" href="#random"><strong>Random generators</strong><span>$random_hex, $random_int, $choice, $bool</span></a>
               <a class="sidebar-link" href="#faker"><strong>Faker generators</strong><span>$name, $email, $phone, and more</span></a>

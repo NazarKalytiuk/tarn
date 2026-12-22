@@ -22,6 +22,8 @@ pub struct ProjectDefaults {
     pub retry_delay: Option<String>,
     pub retry_backoff: Option<crate::model::RetryBackoff>,
     pub delay: Option<String>,
+    pub compressed: Option<bool>,
+    pub bench: Option<crate::model::BenchSettings>,
 }
 
 /// Named project environment profile.
@@ -219,6 +221,8 @@ impl TarnConfig {
             retry_delay: defaults.retry_delay,
             retry_backoff: defaults.retry_backoff,
             delay: defaults.delay,
+            compressed: defaults.compressed,
+            bench: defaults.bench,
         }
     }
 
@@ -231,6 +235,7 @@ impl TarnConfig {
             key: self.key.clone(),
             insecure: self.insecure,
             http_version: None,
+            compressed: false,
         }
     }
 }

@@ -184,6 +184,8 @@ pub struct Outline {
     pub setup: Vec<StepOutline>,
     /// Teardown steps declared under the top-level `teardown:` sequence.
     pub teardown: Vec<StepOutline>,
+    /// Steps declared under the top-level `after_each:` sequence.
+    pub after_each: Vec<StepOutline>,
     /// Flat steps declared under the top-level `steps:` sequence. These are
     /// mutually exclusive with `tests:` in practice but the scanner returns
     /// both if they both appear — downstream consumers decide how to render
@@ -328,6 +330,9 @@ impl<'a> Cursor<'a> {
                         }
                         "teardown" => {
                             outline.teardown = self.walk_step_sequence()?;
+                        }
+                        "after_each" => {
+                            outline.after_each = self.walk_step_sequence()?;
                         }
                         "steps" => {
                             outline.flat_steps = self.walk_step_sequence()?;
@@ -652,7 +657,10 @@ pub fn find_capture_declarations(
                     CaptureScope::FlatSteps => key == "steps",
                     CaptureScope::Test(_) => key == "tests",
                     CaptureScope::Any => {
-                        key == "setup" || key == "teardown" || key == "steps" || key == "tests"
+                        matches!(
+                            key.as_str(),
+                            "setup" | "teardown" | "after_each" | "steps" | "tests"
+                        )
                     }
                 };
                 if !interested {
@@ -797,6 +805,14 @@ fn scan_step_sequence_for_captures(
                             i += 1;
                             if key == "capture" {
                                 i = scan_capture_mapping(
+                                    events,
+                                    i,
+                                    display_path,
+                                    capture_name,
+                                    out,
+                                );
+                            } else if key == "defer" {
+                                i = scan_step_sequence_for_captures(
                                     events,
                                     i,
                                     display_path,

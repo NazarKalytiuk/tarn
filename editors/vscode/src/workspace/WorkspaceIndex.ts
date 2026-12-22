@@ -300,6 +300,10 @@ export function mergeScopedWithAst(
 
   const mergedSetup = mergeSteps(scoped.setup, astSetupByName);
   const mergedTeardown = mergeSteps(scoped.teardown, astTeardownByName);
+  const mergedAfterEach = mergeSteps(
+    scoped.after_each ?? [],
+    new Map((ast?.afterEach ?? []).map((s) => [s.name, s])),
+  );
 
   // Tarn folds a top-level `steps:` block into a synthetic `default`
   // test in its unscoped JSON output, but the scoped shape surfaces
@@ -353,6 +357,7 @@ export function mergeScopedWithAst(
     fileNameRange: ast?.fileNameRange,
     tests: mergedTests,
     setup: mergedSetup,
+    ...(mergedAfterEach.length > 0 ? { afterEach: mergedAfterEach } : {}),
     teardown: mergedTeardown,
     parseError: ast?.parseError,
   };
@@ -394,5 +399,8 @@ export function rangesStructurallyEqual(a: FileRanges, b: FileRanges): boolean {
   for (let i = 0; i < a.teardown.length; i++) {
     if (a.teardown[i].name !== b.teardown[i].name) return false;
   }
+  const namesOf = (ranges: FileRanges): string[] =>
+    (ranges.afterEach ?? []).map((s) => s.name);
+  if (JSON.stringify(namesOf(a)) !== JSON.stringify(namesOf(b))) return false;
   return true;
 }

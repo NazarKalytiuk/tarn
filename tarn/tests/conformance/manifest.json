@@ -7,6 +7,8 @@
     {"id": "examples-crud", "mode": "canonical", "path": "examples/crud.tarn.yaml"},
     {"id": "examples-demo-server-auth-and-redaction", "mode": "parse", "path": "examples/demo-server/auth-and-redaction.tarn.yaml"},
     {"id": "examples-demo-server-auth-user-lifecycle", "mode": "canonical", "path": "examples/demo-server/auth-user-lifecycle.tarn.yaml"},
+    {"id": "examples-demo-server-benchmark", "mode": "canonical", "path": "examples/demo-server/benchmark.tarn.yaml"},
+    {"id": "examples-demo-server-cleanup", "mode": "canonical", "path": "examples/demo-server/cleanup.tarn.yaml"},
     {"id": "examples-demo-server-command-steps", "mode": "parse", "path": "examples/demo-server/command-steps.tarn.yaml"},
     {"id": "examples-demo-server-cookies", "mode": "canonical", "path": "examples/demo-server/cookies.tarn.yaml"},
     {"id": "examples-demo-server-error-responses", "mode": "canonical", "path": "examples/demo-server/error-responses.tarn.yaml"},

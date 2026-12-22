@@ -1,6 +1,6 @@
 [package]
 name = "tarn"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2021"
 description = "CLI-first API testing tool"
 license = "MIT"
@@ -51,6 +51,9 @@ ctrlc = { version = "3", features = ["termination"] }
 # `schema:` body assertions. No default features: a schema's `$ref` to a
 # URL or another file is not followed.
 jsonschema = { version = "0.64", default-features = false }
+brotli-decompressor = "6.4.2"
+csv = "1.4.0"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 # Kill a timed-out `command:` step's whole process group.

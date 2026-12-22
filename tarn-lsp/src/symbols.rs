@@ -94,6 +94,9 @@ pub fn outline_to_document_symbols(outline: &Outline, uri: &Uri) -> Vec<Document
     for test in &outline.tests {
         children.push(test_to_symbol(test));
     }
+    for step in &outline.after_each {
+        children.push(step_to_symbol(step, "after_each"));
+    }
     for step in &outline.teardown {
         children.push(step_to_symbol(step, "teardown"));
     }
@@ -141,6 +144,7 @@ pub fn outline_to_document_symbols(outline: &Outline, uri: &Uri) -> Vec<Document
     if outline.file_name.is_none()
         && outline.setup.is_empty()
         && outline.teardown.is_empty()
+        && outline.after_each.is_empty()
         && outline.tests.is_empty()
         && outline.flat_steps.is_empty()
     {
@@ -475,5 +479,18 @@ mod tests {
             .parse::<Uri>()
             .unwrap();
         assert_eq!(basename_from_uri(&u2).as_deref(), Some("login"));
+    }
+
+    #[test]
+    fn after_each_steps_are_labelled_as_such() {
+        let outline = Outline {
+            file: "h.tarn.yaml".to_owned(),
+            after_each: vec![sample_step("sweep", 3, 4)],
+            ..Outline::default()
+        };
+        let symbols = outline_to_document_symbols(&outline, &uri());
+        let children = symbols[0].children.as_ref().unwrap();
+        assert_eq!(children[0].name, "sweep");
+        assert_eq!(children[0].detail.as_deref(), Some("after_each"));
     }
 }

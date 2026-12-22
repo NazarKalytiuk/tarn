@@ -420,9 +420,10 @@ pub fn text_document_references(
     references_for_token(&span.token, &ctx, params.context.include_declaration)
 }
 
-/// Pick the capture scope for a cursor position. Mirrors the
-/// `definition::pick_capture_scope` heuristic.
-fn pick_capture_scope(
+/// Pick the capture scope for a cursor position: that of the
+/// step list whose step starts closest above the cursor. `after_each:`
+/// follows every test, so everything is in its scope.
+pub(crate) fn pick_capture_scope(
     test_file: &tarn::model::TestFile,
     cursor_line_one_based: usize,
 ) -> CaptureScopeOwned {
@@ -450,10 +451,43 @@ fn pick_capture_scope(
         consider(CaptureScopeOwned::Test(test_name.clone()), &group.steps);
         consider(CaptureScopeOwned::Test(test_name.clone()), &group.teardown);
     }
+    consider(CaptureScopeOwned::Any, &test_file.after_each);
     consider(CaptureScopeOwned::Teardown, &test_file.teardown);
 
     best.map(|(_, scope)| scope)
         .unwrap_or(CaptureScopeOwned::Any)
+}
+
+/// The steps, deferred ones included, that `scope` covers.
+pub(crate) fn steps_in_scope<'a>(
+    test_file: &'a tarn::model::TestFile,
+    scope: &CaptureScope<'_>,
+) -> Vec<&'a tarn::model::Step> {
+    let tests = |name: Option<&str>| {
+        test_file
+            .tests
+            .iter()
+            .filter(move |(key, _)| name.is_none_or(|name| name == key.as_str()))
+            .flat_map(|(_, group)| [group.steps.as_slice(), group.teardown.as_slice()])
+            .collect::<Vec<_>>()
+    };
+    let lists: Vec<&[tarn::model::Step]> = match scope {
+        CaptureScope::Setup => vec![&test_file.setup],
+        CaptureScope::Teardown => vec![&test_file.teardown],
+        CaptureScope::FlatSteps => vec![&test_file.steps],
+        CaptureScope::Test(name) => tests(Some(name)),
+        CaptureScope::Any => {
+            let mut lists: Vec<&[tarn::model::Step]> = vec![&test_file.setup, &test_file.steps];
+            lists.extend(tests(None));
+            lists.push(&test_file.after_each);
+            lists.push(&test_file.teardown);
+            lists
+        }
+    };
+    lists
+        .into_iter()
+        .flat_map(tarn::model::with_deferred)
+        .collect()
 }
 
 #[cfg(test)]

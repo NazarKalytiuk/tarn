@@ -61,6 +61,7 @@
 //! ```
 
 use crate::assert::types::FailureCategory;
+use crate::model::with_deferred;
 use crate::report::shape_diagnosis::ShapeMismatchDiagnosis;
 use crate::report::state_writer::StateDoc;
 use crate::report::summary::{FailureEntry, FailuresDoc, SummaryDoc};
@@ -827,38 +828,34 @@ fn find_step_location(
     test_name: &str,
     step_name: &str,
 ) -> Option<crate::model::Location> {
+    let named = |mut steps: Box<dyn Iterator<Item = &crate::model::Step> + '_>| {
+        steps
+            .find(|step| step.name == step_name)
+            .and_then(|step| step.location.clone())
+    };
+    // A phase's results also hold what its steps deferred, and a test's
+    // the `after_each:` of the file.
     if test_name == crate::fixtures::SETUP_TEST_SLUG {
-        return file
-            .setup
-            .iter()
-            .find(|s| s.name == step_name)
-            .and_then(|s| s.location.clone());
+        return named(Box::new(file.setup.iter()));
     }
     if test_name == crate::fixtures::TEARDOWN_TEST_SLUG {
-        return file
-            .teardown
-            .iter()
-            .find(|s| s.name == step_name)
-            .and_then(|s| s.location.clone());
+        let deferred = file.setup.iter().flat_map(|step| &step.defer);
+        return named(Box::new(file.teardown.iter().chain(deferred)));
     }
 
     // Flat-steps files keep the test label stable as the file's `name`
     // field. Try that path first so the common single-test file format
     // is covered before we scan named tests.
     if file.tests.is_empty() {
-        return file
-            .steps
-            .iter()
-            .find(|s| s.name == step_name)
-            .and_then(|s| s.location.clone());
+        return named(Box::new(with_deferred(&file.steps).chain(&file.after_each)));
     }
 
     let group = file.tests.get(test_name)?;
-    group
-        .steps
-        .iter()
-        .find(|s| s.name == step_name)
-        .and_then(|s| s.location.clone())
+    named(Box::new(
+        with_deferred(&group.steps)
+            .chain(&group.teardown)
+            .chain(&file.after_each),
+    ))
 }
 
 /// Extract an N-line YAML snippet centered on `step_line` (1-based).

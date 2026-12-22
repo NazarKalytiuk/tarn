@@ -16,6 +16,7 @@ Complete reference for the `.tarn.yaml` test file structure.
 | `defaults` | object | No | Default settings for all requests |
 | `setup` | step[] | No | Steps run once before all tests |
 | `teardown` | step[] | No | Steps run after all tests (even on failure); they see the setup's captures, not a test's |
+| `after_each` | step[] | No | Steps run after every test, last of its clean-up; they see the setup's and that test's captures, and are reported in the test's `teardown` |
 | `tests` | object | One required | Named test groups (grouped format) |
 | `steps` | step[] | One required | Flat step list (simple format) |
 | `serial_only` | boolean | No | When true, file is pinned onto the serial worker under `--parallel` |
@@ -74,6 +75,8 @@ defaults:
   max_redirs: 10
   retries: 0
   delay: "0ms"                # e.g., "100ms", "2s"
+  compressed: false           # true: Accept-Encoding: gzip, br; decoded before assertions
+  bench: { requests: 200, error_rate: "< 1%" }   # for `tarn bench`, see Bench Settings
 ```
 
 ## Step Properties
@@ -96,6 +99,9 @@ defaults:
 | `delay` | string | No | Delay before step (`"100ms"`, `"2s"`) |
 | `poll` | object | No | Polling configuration |
 | `script` | string | No | Lua script for custom validation |
+| `defer` | step[] | No | Clean-up registered once this step ran and set its captures; runs when the test ends (in `setup`: when the file does), before the teardown, last registered first, with the captures of its moment. Not allowed in `teardown`, `after_each` or another `defer` |
+| `compressed` | boolean | No | Ask for a gzip/br response and decode it |
+| `bench` | object | No | Load and limits for `tarn bench`; `tarn run` only takes the first row of its `data` |
 | `cookies` | bool/string | No | Cookie jar control |
 | `if` | string | No | Run step only when interpolated expression is truthy (mutually exclusive with `unless`) |
 | `unless` | string | No | Run step only when interpolated expression is falsy (mutually exclusive with `if`) |
@@ -289,8 +295,9 @@ Set `max_attempts`, `timeout`, or both.
 
 ```yaml
 redaction:
-  headers:                         # header names to redact (case-insensitive)
+  headers:                         # replaces the default list; case-insensitive, `*` matches anything
     - authorization
+    - "*-token"
     - cookie
     - set-cookie
     - x-api-key
@@ -300,6 +307,27 @@ redaction:
     - secret
   captures:                        # capture values to redact
     - token
+```
+
+Default `headers`: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `ocp-apim-subscription-key`, `*-token`.
+
+## Bench Settings
+
+`bench:` on a step, in `defaults:`, or in `defaults:` of `tarn.config.yaml`; the nearest wins key by key, `tarn bench` flags win over all.
+
+```yaml
+bench:
+  requests: 500                    # or duration: 5m
+  concurrency: 20
+  ramp_up: 5s                      # or rate: 20/s
+  warmup: 20                       # or 5s
+  p95: "< 800ms"                   # also p50, p90, p99
+  error_rate: "< 1%"
+  rps: "> 50"
+  data:                            # one row per request, as {{ data.COLUMN }}
+    file: ./data/products.csv      # or a JSON array of objects
+    order: random                  # default sequential
+  mix: { search: 70, details: 30 } # only in a file's defaults, for `tarn bench --mix`
 ```
 
 ## Multipart Config
@@ -336,6 +364,8 @@ All string values support template interpolation:
 - `{{ env.name }}` — environment variable
 - `{{ capture.name }}` — captured value from previous step
 - `{{ params.name }}` — parameter from include `with:` block
+- `{{ data.column }}` — column of the row of `bench.data` this request takes (`tarn run`: the first row)
+- `{{ $run_id }}` — one id for the whole run of the file (12 hex digits)
 - `{{ $uuid }}` — UUID v4 (alias for `$uuid_v4`)
 - `{{ $uuid_v4 }}` — random UUID v4
 - `{{ $uuid_v7 }}` — time-ordered UUID v7 (Unix-ms prefix)

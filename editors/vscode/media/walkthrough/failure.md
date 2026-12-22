@@ -18,4 +18,4 @@ When a step fails, the extension renders a rich `TestMessage` with:
 
 ## Secrets
 
-Any header matching `authorization`, `cookie`, `set-cookie`, `x-api-key`, `x-auth-token` is redacted to `***`. Add more header names via the `tarn.redactionExtraHeaders` setting.
+The headers `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `ocp-apim-subscription-key` and any that end in `-token` are redacted to `***`. Add more header names via the `tarn.redactionExtraHeaders` setting.

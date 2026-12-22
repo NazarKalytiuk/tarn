@@ -3300,36 +3300,32 @@ enum BenchOutputFormat {
     Csv,
 }
 
+/// One `--export KIND=PATH`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BenchOutputTarget {
-    format: BenchOutputFormat,
-    path: PathBuf,
+enum BenchExport {
+    /// The results in one of the output formats.
+    Results(BenchOutputFormat, PathBuf),
+    /// One CSV line per request.
+    Raw(PathBuf),
 }
 
-impl std::str::FromStr for BenchOutputFormat {
+impl std::str::FromStr for BenchExport {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "human" => Ok(Self::Human),
-            "json" => Ok(Self::Json),
-            "csv" => Ok(Self::Csv),
-            other => Err(format!("Unknown bench output format: '{}'", other)),
-        }
-    }
-}
-
-impl std::str::FromStr for BenchOutputTarget {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let Some((format, path)) = s.split_once('=') else {
-            return Err("Expected FORMAT=PATH".into());
+        let Some((kind, path)) = s.split_once('=') else {
+            return Err("expected KIND=PATH".into());
         };
-        Ok(Self {
-            format: format.parse()?,
-            path: PathBuf::from(path),
-        })
+        let path = PathBuf::from(path);
+        match kind.to_ascii_lowercase().as_str() {
+            "human" => Ok(Self::Results(BenchOutputFormat::Human, path)),
+            "json" => Ok(Self::Results(BenchOutputFormat::Json, path)),
+            "csv" => Ok(Self::Results(BenchOutputFormat::Csv, path)),
+            "raw" => Ok(Self::Raw(path)),
+            other => Err(format!(
+                "unknown bench export '{other}': use human, json, csv or raw"
+            )),
+        }
     }
 }
 
@@ -3824,6 +3820,13 @@ struct TransportArgs {
     /// Force HTTP/2
     #[arg(long, conflicts_with = "http1_1")]
     http2: bool,
+
+    /// Ask for compressed responses and decode them
+    ///
+    /// Sends `Accept-Encoding: gzip, br`. A `compressed:` on a step or
+    /// in `defaults:` wins over this flag.
+    #[arg(long)]
+    compressed: bool,
 }
 
 impl TransportArgs {
@@ -3836,35 +3839,25 @@ impl TransportArgs {
             key: self.key.clone(),
             insecure: self.insecure,
             http_version: cli_http_version(self.http1_1, self.http2),
+            compressed: self.compressed,
         }
     }
 }
 
 #[derive(clap::Args, Debug)]
 struct BenchArgs {
-    /// Test file to benchmark
-    path: String,
+    /// Test file to benchmark; with --all also directories and globs
+    #[arg(required = true, value_name = "PATH")]
+    paths: Vec<String>,
 
-    /// Total number of requests
-    #[arg(short = 'n', long, default_value = "100", value_parser = at_least_one::<u64>)]
-    requests: u64,
+    #[command(flatten)]
+    target: BenchTargetArgs,
 
-    /// Number of concurrent workers
-    #[arg(short, long, default_value = "10", value_parser = at_least_one::<u64>)]
-    concurrency: u64,
+    #[command(flatten)]
+    load: BenchLoadArgs,
 
-    /// Named test that contains the step. Default: the file's flat
-    /// `steps:`, or its first named test
-    #[arg(long, value_name = "NAME")]
-    test: Option<String>,
-
-    /// Step to benchmark: 0-based index or exact step name
-    #[arg(long, default_value = "0", value_name = "INDEX|NAME")]
-    step: bench::StepRef,
-
-    /// Ramp-up duration (e.g. "5s", "1.5s", "500ms")
-    #[arg(long, value_parser = parse_ramp_up)]
-    ramp_up: Option<std::time::Duration>,
+    #[command(flatten)]
+    gates: BenchGateArgs,
 
     /// Override environment variables
     #[arg(long = "var", value_name = "KEY=VALUE")]
@@ -3874,19 +3867,124 @@ struct BenchArgs {
     #[arg(long = "env")]
     env_name: Option<String>,
 
-    /// Output format
-    #[arg(long, value_enum, default_value_t = BenchOutputFormat::Human)]
-    format: BenchOutputFormat,
+    #[command(flatten)]
+    output: BenchOutputArgs,
 
-    /// Additional benchmark exports: json=PATH, csv=PATH or human=PATH
-    #[arg(long, value_delimiter = ',')]
-    export: Vec<String>,
+    #[command(flatten)]
+    transport: TransportArgs,
+}
 
+/// What `tarn bench` sends: one step, every step, or whole tests.
+#[derive(clap::Args, Debug)]
+#[command(next_help_heading = "What to benchmark")]
+struct BenchTargetArgs {
+    /// Named test that contains the step. Default: the file's flat
+    /// `steps:`, or its first named test
+    #[arg(long, value_name = "NAME")]
+    test: Option<String>,
+
+    /// Step to benchmark: 0-based index or exact step name
+    #[arg(long, default_value = "0", value_name = "INDEX|NAME")]
+    step: bench::StepRef,
+
+    /// Benchmark every step, one after another
+    ///
+    /// The setup and teardown of each file run once. Steps that cannot
+    /// run on their own are listed with the reason.
+    #[arg(long, conflicts_with_all = ["test", "step"])]
+    all: bool,
+
+    /// Benchmark every step of the tests with these tags (implies --all)
+    ///
+    /// Comma-separated; a test needs all of them, and `!tag` excludes.
+    #[arg(long, value_name = "TAGS", conflicts_with_all = ["test", "step"])]
+    tag: Option<String>,
+
+    /// Benchmark the steps of FILE[::TEST[::STEP]] (implies --all)
+    #[arg(long, value_name = "SELECTOR", conflicts_with_all = ["test", "step"])]
+    select: Vec<String>,
+
+    /// Run a whole named test per virtual user, step by step
+    ///
+    /// Each run has its own captures and cookies. `-n` and `--rate` then
+    /// count runs of the test.
+    #[arg(long, value_name = "TEST", conflicts_with_all = ["test", "step", "all", "tag", "select", "mix"])]
+    scenario: Option<String>,
+
+    /// Run several named tests by weight: --mix=search=70,details=30
+    ///
+    /// Without a value the weights come from `defaults.bench.mix` of the
+    /// file.
+    #[arg(
+        long,
+        value_name = "TEST=WEIGHT,...",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        conflicts_with_all = ["test", "step", "all", "tag", "select"]
+    )]
+    mix: Option<bench::Mix>,
+}
+
+/// How much `tarn bench` sends. What is not given comes from the `bench:`
+/// block of the step, then of `defaults:`.
+#[derive(clap::Args, Debug)]
+#[command(next_help_heading = "Load")]
+struct BenchLoadArgs {
+    /// Total number of requests [default: 100]
+    #[arg(short = 'n', long, value_parser = at_least_one::<u64>)]
+    requests: Option<u64>,
+
+    /// Send requests for this long (30s, 5m) instead of a number of them
+    #[arg(long, conflicts_with = "requests")]
+    duration: Option<String>,
+
+    /// Requests in flight at a time [default: 10]
+    #[arg(short, long, value_parser = at_least_one::<u64>)]
+    concurrency: Option<u64>,
+
+    /// Start requests on a fixed schedule (20/s, 90/m)
+    ///
+    /// Latency then counts from when a request was due, so a slow server
+    /// is not hidden by requests that waited. --concurrency limits the
+    /// requests in flight.
+    #[arg(long, conflicts_with = "ramp_up")]
+    rate: Option<String>,
+
+    /// Start the workers evenly over this time (5s, 500ms)
+    #[arg(long)]
+    ramp_up: Option<String>,
+
+    /// Requests (20) or time (5s) before the measurement
+    #[arg(long, value_name = "N|DURATION")]
+    warmup: Option<String>,
+}
+
+impl BenchLoadArgs {
+    fn settings(&self) -> tarn::model::BenchSettings {
+        tarn::model::BenchSettings {
+            requests: self.requests,
+            duration: self.duration.clone(),
+            concurrency: self.concurrency,
+            rate: self.rate.clone(),
+            ramp_up: self.ramp_up.clone(),
+            warmup: self.warmup.clone().map(serde_yaml::Value::from),
+            ..Default::default()
+        }
+    }
+}
+
+/// When `tarn bench` exits with 1.
+#[derive(clap::Args, Debug)]
+#[command(next_help_heading = "Gates")]
+struct BenchGateArgs {
     /// Fail if throughput drops below this requests/second threshold
     #[arg(long = "fail-under-rps")]
     fail_under_rps: Option<f64>,
 
     /// Fail if the benchmark error rate rises above this percentage
+    ///
+    /// Without it, any failed request fails the benchmark.
     #[arg(long = "fail-above-error-rate")]
     fail_above_error_rate: Option<f64>,
 
@@ -3898,140 +3996,267 @@ struct BenchArgs {
     #[arg(long = "fail-above-p99-ms")]
     fail_above_p99_ms: Option<u64>,
 
-    #[command(flatten)]
-    transport: TransportArgs,
+    /// Compare with the results of an earlier `--export json=PATH`
+    #[arg(long, value_name = "PATH")]
+    baseline: Option<PathBuf>,
+
+    /// Fail if a metric is worse than the baseline by more than this
+    #[arg(long, value_name = "PERCENT", requires = "baseline", value_parser = bench::baseline::parse_limit)]
+    fail_on_regression: Option<f64>,
+
+    /// Latency changes up to this size are never a regression
+    #[arg(long, value_name = "DURATION", default_value = "10ms", value_parser = parse_duration)]
+    regression_floor: std::time::Duration,
 }
 
-fn parse_ramp_up(spec: &str) -> Result<std::time::Duration, String> {
+impl BenchGateArgs {
+    fn settings(&self) -> tarn::model::BenchSettings {
+        let at_most_ms = |ms: Option<u64>| ms.map(|ms| format!("<= {ms}ms"));
+        tarn::model::BenchSettings {
+            rps: self.fail_under_rps.map(|rps| format!(">= {rps}")),
+            error_rate: self.fail_above_error_rate.map(|rate| format!("<= {rate}%")),
+            p95: at_most_ms(self.fail_above_p95_ms),
+            p99: at_most_ms(self.fail_above_p99_ms),
+            ..Default::default()
+        }
+    }
+
+    fn tolerance(&self) -> bench::baseline::Tolerance {
+        bench::baseline::Tolerance {
+            limit_percent: self.fail_on_regression,
+            floor_ms: self.regression_floor.as_secs_f64() * 1000.0,
+        }
+    }
+}
+
+#[derive(clap::Args, Debug)]
+#[command(next_help_heading = "Output")]
+struct BenchOutputArgs {
+    /// Output format
+    #[arg(long, value_enum, default_value_t = BenchOutputFormat::Human)]
+    format: BenchOutputFormat,
+
+    /// Also write json=PATH, csv=PATH, human=PATH, or raw=PATH with one
+    /// CSV line per request
+    #[arg(long, value_name = "KIND=PATH", value_delimiter = ',')]
+    export: Vec<BenchExport>,
+
+    /// Length of the intervals of the time series in the JSON
+    #[arg(long, value_name = "DURATION", default_value = "1s", value_parser = parse_interval)]
+    interval: std::time::Duration,
+
+    /// Do not show the state of the run on the terminal
+    #[arg(long)]
+    no_progress: bool,
+}
+
+fn parse_duration(spec: &str) -> Result<std::time::Duration, String> {
     tarn::duration::parse_duration_ms(spec).map(std::time::Duration::from_millis)
 }
 
+fn parse_interval(spec: &str) -> Result<std::time::Duration, String> {
+    let interval = parse_duration(spec)?;
+    if interval < std::time::Duration::from_millis(100) {
+        return Err("must be at least 100ms".into());
+    }
+    Ok(interval)
+}
+
+/// What a benchmark gave, ready to be shown.
+enum BenchOutcome {
+    Step(Box<bench::report::SingleReport>),
+    Report(Box<bench::report::BenchReport>),
+}
+
+impl BenchOutcome {
+    fn render(&self, format: BenchOutputFormat) -> Result<String, String> {
+        use bench::report;
+        match (self, format) {
+            (Self::Step(step), BenchOutputFormat::Human) => Ok(report::render_single(step)),
+            (Self::Step(step), BenchOutputFormat::Json) => report::render_json(step),
+            (Self::Step(step), BenchOutputFormat::Csv) => report::render_csv([&step.result]),
+            (Self::Report(all), BenchOutputFormat::Human) => Ok(report::render_report(all)),
+            (Self::Report(all), BenchOutputFormat::Json) => report::render_json(all),
+            (Self::Report(all), BenchOutputFormat::Csv) => {
+                report::render_csv(all.steps.iter().chain(&all.total))
+            }
+        }
+    }
+
+    fn exit_code(&self) -> i32 {
+        match self {
+            Self::Step(step) => step.exit_code(),
+            Self::Report(all) => all.exit_code(),
+        }
+    }
+}
+
 fn bench_command(args: &BenchArgs) -> i32 {
-    let cli_vars = match env::parse_cli_vars(&args.vars) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            return e.exit_code();
-        }
-    };
-    let export_targets = match parse_bench_output_targets(&args.export) {
-        Ok(targets) => targets,
-        Err(error) => {
-            eprintln!("Error: {}", error);
-            return 2;
-        }
-    };
-
-    let file_path = Path::new(&args.path);
-    let mut test_file = match parser::parse_file(file_path) {
-        Ok(tf) => tf,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            return e.exit_code();
-        }
-    };
-    let project = match Project::discover(file_path.parent().unwrap_or(Path::new("."))) {
-        Ok(project) => project,
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            return e.exit_code();
-        }
-    };
-    project.apply_defaults(&mut test_file);
-
-    let resolved_env =
-        match project.resolve_env(&test_file.env, args.env_name.as_deref(), &cli_vars) {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("Error: {}", e);
-                return e.exit_code();
-            }
-        };
-
-    let opts = bench::BenchOptions {
-        requests: args.requests,
-        concurrency: args.concurrency,
-        ramp_up: args.ramp_up,
-        thresholds: bench::BenchThresholds {
-            min_throughput_rps: args.fail_under_rps,
-            max_error_rate: args.fail_above_error_rate,
-            max_p95_ms: args.fail_above_p95_ms,
-            max_p99_ms: args.fail_above_p99_ms,
-        },
-    };
-    let run_opts = project.run_options(&runner::RunOptions {
-        http: args.transport.to_config(),
-        allow_exec: project.config.allow_exec,
-        ..runner::RunOptions::default()
+    let interrupt = tarn::interrupt::Interrupt::new();
+    let exit_code = run_bench_command(args, &interrupt).unwrap_or_else(|e| {
+        eprintln!("Error: {}", e);
+        e.exit_code()
     });
-    let target = bench::BenchTarget {
-        test: args.test.clone(),
-        step: args.step.clone(),
+    if interrupt.is_requested() {
+        return tarn::interrupt::INTERRUPTED_EXIT_CODE;
+    }
+    exit_code
+}
+
+fn run_bench_command(
+    args: &BenchArgs,
+    interrupt: &tarn::interrupt::Interrupt,
+) -> Result<i32, TarnError> {
+    let cli_vars = env::parse_cli_vars(&args.vars)?;
+    let settings = args.load.settings().over(&args.gates.settings());
+    // A bad flag is an error before anything runs, setup included.
+    bench::settings::Plan::new(&settings).map_err(TarnError::Config)?;
+    let baseline = match &args.gates.baseline {
+        Some(path) => Some(bench::baseline::Baseline::load(path)?),
+        None => None,
+    };
+    let raw = match args.output.export.iter().find_map(|export| match export {
+        BenchExport::Raw(path) => Some(path),
+        BenchExport::Results(..) => None,
+    }) {
+        Some(path) => Some(open_raw_export(path)?),
+        None => None,
+    };
+    let run_opts = runner::RunOptions {
+        http: args.transport.to_config(),
+        interrupt: interrupt.clone(),
+        ..runner::RunOptions::default()
+    };
+    let options = bench::BenchOptions {
+        settings,
+        interval: args.output.interval,
+        progress: !args.output.no_progress && std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        raw: raw.as_ref(),
+    };
+    let load =
+        |path: &str| bench::BenchFile::load(path, args.env_name.as_deref(), &cli_vars, &run_opts);
+    install_interrupt_handler(interrupt);
+
+    let target = &args.target;
+    let compare = |results: &[bench::report::BenchResult], partial| {
+        let baseline = baseline.as_ref()?;
+        Some(baseline.compare(results, args.gates.tolerance(), partial))
+    };
+    let mix = match &target.scenario {
+        Some(test) => Some(bench::Mix::Of([(test.clone(), 1)].into_iter().collect())),
+        None => target.mix.clone(),
+    };
+    let outcome = if target.all || target.tag.is_some() || !target.select.is_empty() {
+        let mut report = bench_all(args, load, &options)?;
+        let partial = target.tag.is_some() || !target.select.is_empty();
+        report.comparison = compare(&report.steps, partial || report.interrupted);
+        report.judge();
+        BenchOutcome::Report(Box::new(report))
+    } else if let Some(mix) = mix {
+        let mut report = bench::run_mix(&load(single_file(&args.paths)?)?, &mix, &options)?;
+        report.comparison = compare(&report.steps, false);
+        report.judge();
+        BenchOutcome::Report(Box::new(report))
+    } else {
+        let step = bench::BenchTarget {
+            test: target.test.clone(),
+            step: target.step.clone(),
+        };
+        let result = bench::run_step(&load(single_file(&args.paths)?)?, &step, &options)?;
+        let comparison = compare(std::slice::from_ref(&result), true);
+        BenchOutcome::Step(Box::new(bench::report::SingleReport { result, comparison }))
     };
 
-    match bench::run_bench(
-        &test_file,
-        &args.path,
-        &target,
-        &resolved_env,
-        &opts,
-        &run_opts,
-    ) {
-        Ok(result) => {
-            print!("{}", render_bench(&result, args.format));
-            if let Err(error) = emit_bench_outputs(&result, &export_targets) {
-                eprintln!("Error: {}", error);
-                return 3;
-            }
-            if result.failed == 0 && result.passed_gates {
-                0
-            } else {
-                1
-            }
-        }
-        Err(e) => {
-            eprintln!("Error: {}", e);
-            e.exit_code()
-        }
-    }
-}
-
-fn render_bench(result: &bench::BenchResult, format: BenchOutputFormat) -> String {
-    match format {
-        BenchOutputFormat::Human => bench::render_human(result),
-        BenchOutputFormat::Json => bench::render_json(result),
-        BenchOutputFormat::Csv => bench::render_csv(result),
-    }
-}
-
-fn parse_bench_output_targets(specs: &[String]) -> Result<Vec<BenchOutputTarget>, String> {
-    specs
-        .iter()
-        .map(|spec| spec.parse::<BenchOutputTarget>())
-        .collect()
-}
-
-fn emit_bench_outputs(
-    result: &bench::BenchResult,
-    targets: &[BenchOutputTarget],
-) -> Result<(), String> {
-    for target in targets {
-        let output = render_bench(result, target.format);
-        write_output_file(&target.path, &output).map_err(|error| {
-            format!(
-                "Failed to write bench {} output to {}: {}",
-                match target.format {
-                    BenchOutputFormat::Human => "human",
-                    BenchOutputFormat::Json => "json",
-                    BenchOutputFormat::Csv => "csv",
-                },
-                target.path.display(),
+    let failed_output = |message: String| TarnError::Io(std::io::Error::other(message));
+    print!(
+        "{}",
+        outcome.render(args.output.format).map_err(failed_output)?
+    );
+    for export in &args.output.export {
+        let BenchExport::Results(format, path) = export else {
+            continue;
+        };
+        let output = outcome.render(*format).map_err(failed_output)?;
+        write_output_file(path, &output).map_err(|error| {
+            failed_output(format!(
+                "Failed to write bench output to {}: {}",
+                path.display(),
                 error
-            )
+            ))
         })?;
     }
+    if let Some(raw) = raw {
+        raw.finish()
+            .map_err(|error| failed_output(format!("Failed to write the raw export: {error}")))?;
+    }
+    Ok(outcome.exit_code())
+}
 
-    Ok(())
+/// Benchmark every selected step of the files that `args` name.
+fn bench_all(
+    args: &BenchArgs,
+    load: impl Fn(&str) -> Result<bench::BenchFile, TarnError>,
+    options: &bench::BenchOptions<'_>,
+) -> Result<bench::report::BenchReport, TarnError> {
+    let files = resolve_files(&args.paths)?;
+    if files.is_empty() {
+        return Err(TarnError::Config("No test files found".into()));
+    }
+    let tag = args.target.tag.as_deref();
+    let tags = tag.map(runner::parse_tag_filter).unwrap_or_default();
+    let selectors = selector::parse_all(&args.target.select)
+        .map_err(|errors| TarnError::Config(errors.join("; ")))?;
+    let selection = runner::Selection {
+        tags: &tags,
+        selectors: &selectors,
+    };
+    let files = files.into_iter().map(|path| {
+        let file = load(&path);
+        (path, file)
+    });
+    let report = bench::run_all(files, selection, options);
+    let nothing = report.steps.is_empty() && report.errors.is_empty() && !report.interrupted;
+    if !nothing {
+        return Ok(report);
+    }
+    let reasons: Vec<String> = report
+        .skipped
+        .iter()
+        .map(|s| format!("\n  - {}: {}: {}", s.file, s.step_name, s.reason))
+        .collect();
+    Err(TarnError::Config(if reasons.is_empty() {
+        "no step matches the selection. Check the names with `tarn list`.".into()
+    } else {
+        format!("no step can be benchmarked on its own:{}", reasons.concat())
+    }))
+}
+
+/// The one file that `--test`, `--step`, `--scenario` and `--mix` are
+/// about.
+fn single_file(paths: &[String]) -> Result<&str, TarnError> {
+    match paths {
+        [path] if !Path::new(path).is_dir() => Ok(path),
+        _ => Err(TarnError::Config(
+            "this benchmark takes one test file; use --all for the steps of several files or a directory"
+                .into(),
+        )),
+    }
+}
+
+fn open_raw_export(path: &Path) -> Result<bench::engine::RawExport, TarnError> {
+    let fail = |error: std::io::Error| {
+        TarnError::Io(std::io::Error::new(
+            error.kind(),
+            format!("cannot write {}: {}", path.display(), error),
+        ))
+    };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(fail)?;
+    }
+    let file = std::fs::File::create(path).map_err(fail)?;
+    Ok(bench::engine::RawExport::new(Box::new(
+        std::io::BufWriter::new(file),
+    )))
 }
 
 fn resolve_files(paths: &[String]) -> Result<Vec<String>, TarnError> {
@@ -4656,6 +4881,9 @@ fn list_files_human(files: &[String], tag_filter: &[String]) -> i32 {
                         println!("      teardown: {} step(s)", group.teardown.len());
                     }
                 }
+                if !tf.after_each.is_empty() {
+                    println!("    after_each: {} step(s)", tf.after_each.len());
+                }
                 if !tf.teardown.is_empty() {
                     println!("    teardown: {} step(s)", tf.teardown.len());
                 }
@@ -4758,7 +4986,7 @@ fn list_files_json(files: &[String], tag_filter: &[String]) -> i32 {
                     })
                     .collect();
 
-                file_entries.push(serde_json::json!({
+                let mut entry = serde_json::json!({
                     "file": file_path,
                     "name": tf.name,
                     "tags": tf.tags,
@@ -4766,7 +4994,11 @@ fn list_files_json(files: &[String], tag_filter: &[String]) -> i32 {
                     "steps": steps_json,
                     "tests": tests_json,
                     "teardown": teardown_json,
-                }));
+                });
+                if !tf.after_each.is_empty() {
+                    entry["after_each"] = tf.after_each.iter().map(list_step_json).collect();
+                }
+                file_entries.push(entry);
             }
             Err(e) => {
                 had_error = true;

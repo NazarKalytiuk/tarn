@@ -55,11 +55,12 @@ pub fn scaffold_from_recorded(input: &Path) -> Result<(ScaffoldRequest, Vec<Todo
     out.status_assertion = status_assertion;
 
     // Flag common sensitive headers so the emitter attaches the Auth TODO.
-    for name in ["Authorization", "Cookie", "X-Api-Key", "X-Auth-Token"] {
-        if out.headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
-            out.sensitive_headers.push(name.to_string());
-        }
-    }
+    out.sensitive_headers.extend(
+        out.headers
+            .keys()
+            .filter(|name| super::emit::is_credential_header(name))
+            .cloned(),
+    );
     out.sensitive_headers.sort();
     out.sensitive_headers.dedup();
 

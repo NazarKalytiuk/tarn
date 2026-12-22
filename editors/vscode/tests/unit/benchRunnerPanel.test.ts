@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  benchPassed,
   formatDuration,
   formatNumber,
   formatPercent,
@@ -87,6 +88,32 @@ describe("benchResultSchema", () => {
   });
 });
 
+describe("benchPassed", () => {
+  const sample = JSON.parse(SAMPLE_BENCH_JSON);
+  it.each([
+    [{ failed: 1, passed: true }, true],
+    [{ failed: 0, passed: false }, false],
+    [{ failed: 1 }, false],
+    [{ failed: 0 }, true],
+    [{ failed: 0, passed_gates: false }, false],
+  ])("%j -> %s", (fields, expected) => {
+    const result = parseBenchResult(JSON.stringify({ ...sample, ...fields }));
+    expect(benchPassed(result)).toBe(expected);
+  });
+
+  it("keeps what a gate expected and got", () => {
+    const gate = {
+      name: "latency_p95_ms",
+      passed: false,
+      expected: "<= 100",
+      actual: "no data",
+      message: "No request succeeded",
+    };
+    const result = parseBenchResult(JSON.stringify({ ...sample, gates: [gate] }));
+    expect(result.gates).toEqual([gate]);
+  });
+});
+
 describe("percentWidth", () => {
   it("scales values proportionally to max", () => {
     expect(percentWidth(50, 100)).toBe(50);
@@ -118,10 +145,12 @@ describe("formatters", () => {
     expect(formatNumber(NaN)).toBe("–");
   });
 
-  it("formatPercent multiplies by 100", () => {
+  it("formatPercent takes the percentage Tarn reports", () => {
     expect(formatPercent(0)).toBe("0.00%");
-    expect(formatPercent(0.01)).toBe("1.00%");
-    expect(formatPercent(1)).toBe("100%");
+    expect(formatPercent(1)).toBe("1.00%");
+    expect(formatPercent(12.5)).toBe("12.5%");
+    expect(formatPercent(100)).toBe("100%");
+    expect(formatPercent(NaN)).toBe("–");
   });
 
   it("formatDuration switches units at 1s", () => {

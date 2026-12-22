@@ -12,9 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// Step keys whose templates may name a capture that is not set yet:
-/// `if:` / `unless:` treat an unset value as false.
-const CONDITION_KEYS: &[&str] = &["if", "unless"];
+/// Step keys whose templates are not checked with the step's own:
+/// `if:` / `unless:` may name a capture that is not set yet, as they
+/// treat an unset value as false, and `defer:` is a step list of its own.
+const SKIPPED_KEYS: &[&str] = &["if", "unless", "defer"];
 
 /// A `{{ capture.name }}` reference, found by [`capture_references`].
 pub(super) struct CaptureReference {
@@ -48,8 +49,9 @@ impl Captures {
 /// `x` (`root` is the file with includes expanded). Setup captures are
 /// visible to every test, the flat steps and teardown; each test or the
 /// flat steps add their own, in order, and a test's teardown sees its
-/// test's. A step sees its own captures, as assertions run after they
-/// are taken.
+/// test's. `after_each` runs after every test, so it sees what any of
+/// them sets; a `defer:` sees what its step does. A step sees its own
+/// captures, as assertions run after they are taken.
 pub(super) fn undefined_captures(root: &serde_yaml::Value) -> Vec<CaptureReference> {
     let Some(map) = root.as_mapping() else {
         return Vec::new();
@@ -74,8 +76,10 @@ pub(super) fn undefined_captures(root: &serde_yaml::Value) -> Vec<CaptureReferen
     // A test's steps hand their captures to the test's teardown, which
     // follows them in `lists`.
     let mut test_captures: HashMap<&str, Captures> = HashMap::new();
+    // `after_each` follows every test: it is checked last, against all.
+    let mut any_test = setup.clone();
     for (at, steps) in &lists {
-        if at == "root.setup" {
+        if at == "root.setup" || at == "root.after_each" {
             continue;
         }
         let inherited = match at
@@ -86,12 +90,18 @@ pub(super) fn undefined_captures(root: &serde_yaml::Value) -> Vec<CaptureReferen
             _ => setup.clone(),
         };
         let visible = check_list(at, steps, &inherited, &setters, &mut found);
+        if at != "root.teardown" {
+            any_test.extend(&visible);
+        }
         if let Some(test) = at
             .strip_suffix(".steps")
             .filter(|_| at.starts_with("root.tests."))
         {
             test_captures.insert(test, visible);
         }
+    }
+    if let Some((at, steps)) = lists.iter().find(|(at, _)| at == "root.after_each") {
+        check_list(at, steps, &any_test, &setters, &mut found);
     }
     found
 }
@@ -154,7 +164,14 @@ fn check_list(
         let at = format!("{list}[{index}]");
         visible.extend(&step_captures(step));
         let mut references = Vec::new();
-        visit_step_templates(step, &at, CONDITION_KEYS, &mut |expr, node| {
+        if let Some(deferred) = step
+            .as_mapping()
+            .and_then(|step| mapping_value(step, "defer"))
+            .and_then(|steps| steps.as_sequence())
+        {
+            check_list(&format!("{at}.defer"), deferred, &visible, setters, found);
+        }
+        visit_step_templates(step, &at, SKIPPED_KEYS, &mut |expr, node| {
             // The name precedes any `| transform`.
             let name = expr
                 .strip_prefix("capture.")
@@ -248,8 +265,28 @@ pub(super) fn pattern_issues(tf: &TestFile, base_dir: &Path) -> Vec<super::Issue
     let mut issues = Issues::default();
     for (at, step) in steps_with_paths(tf) {
         check_step_patterns(step, &at, base_dir, &mut issues);
+        if let Some(bench) = &step.bench {
+            check_bench_data(bench, &format!("{at}.bench"), base_dir, &mut issues);
+        }
+    }
+    if let Some(bench) = tf.defaults.as_ref().and_then(|d| d.bench.as_ref()) {
+        check_bench_data(bench, "root.defaults.bench", base_dir, &mut issues);
     }
     issues.found
+}
+
+/// The data file of a `bench:` block loads and has rows.
+fn check_bench_data(
+    bench: &crate::model::BenchSettings,
+    at: &str,
+    base_dir: &Path,
+    issues: &mut Issues,
+) {
+    if let Some(data) = &bench.data {
+        if let Err(problem) = crate::bench::data::DataSet::load(data, base_dir) {
+            issues.push(format!("{at}.data.file"), problem.to_string());
+        }
+    }
 }
 
 fn check_step_patterns(step: &Step, at: &str, base_dir: &Path, issues: &mut Issues) {

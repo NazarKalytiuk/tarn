@@ -74,6 +74,28 @@ tests:
     ]);
   });
 
+  it("collects the captures of after_each and of deferred steps", () => {
+    const index = buildCaptureIndex(`name: T
+after_each:
+  - name: Sweep
+    request: { method: POST, url: "http://x" }
+    capture: { swept: "$.n" }
+tests:
+  lifecycle:
+    steps:
+      - name: Create
+        request: { method: POST, url: "http://x" }
+        defer:
+          - name: Undo
+            request: { method: DELETE, url: "http://x" }
+            capture: { undone: "$.ok" }
+`);
+    expect(index!.findByName("swept")[0].phase).toBe("after_each");
+    const undone = index!.findByName("undone")[0];
+    expect(undone.testName).toBe("lifecycle");
+    expect(undone.stepName).toBe("Undo");
+  });
+
   it("collects a test's own teardown captures under that test", () => {
     const index = buildCaptureIndex(`name: T
 tests:

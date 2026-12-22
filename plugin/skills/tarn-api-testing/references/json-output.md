@@ -60,7 +60,7 @@ Structured output from `tarn run --format json`. Designed for programmatic consu
 }
 ```
 
-`teardown` lists the test's own teardown steps and is present only when the test has one. A failed teardown step fails the test.
+`teardown` lists the test's clean-up in the order it ran: steps registered with `defer:`, the test's own `teardown:`, the file's `after_each:`. It is present only when there is any. A failed one fails the test.
 
 A case of a parameterized test (`cases:` / `matrix:`) is a test of its own: `name` is `TEST [k=v, ...]` and `case_of` is the name it is written under. `case_of` is absent for other tests.
 
@@ -225,7 +225,7 @@ FOR each file in report.files:
 
 ## Notes
 
-- Secrets in headers are redacted to `"***"` in output
+- Secrets in headers (`authorization`, `cookie`, `x-api-key`, every `*-token`, …) are redacted to `"***"` in output
 - `request` is present for failed executed steps; absent if step was skipped
 - `response` is absent when no HTTP response exists (connection failure)
 - Non-JSON response bodies are preserved as JSON strings

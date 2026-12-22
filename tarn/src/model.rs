@@ -28,6 +28,9 @@ pub struct HttpTransportConfig {
     pub key: Option<String>,
     pub insecure: bool,
     pub http_version: Option<HttpVersionPreference>,
+    /// Ask for compressed responses (`--compressed`) where neither the
+    /// step nor the defaults say.
+    pub compressed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,7 @@ impl HttpTransportConfig {
             key: cli.key.clone().or_else(|| project.key.clone()),
             insecure: cli.insecure || project.insecure,
             http_version: cli.http_version.or(project.http_version),
+            compressed: cli.compressed || project.compressed,
         }
     }
 
@@ -85,6 +89,15 @@ impl Default for RedactionConfig {
 }
 
 impl RedactionConfig {
+    /// Whether the value of the header `name` is masked: an entry of
+    /// `headers` names it, or matches it with `*` (see
+    /// [`header_matches`]).
+    pub fn redacts_header(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|pattern| header_matches(pattern, name))
+    }
+
     /// Append extra header names to the effective redaction list without
     /// removing any existing entries. All names are normalized to lowercase
     /// so header matching stays case-insensitive, and duplicates (by
@@ -116,14 +129,46 @@ impl RedactionConfig {
     }
 }
 
+/// Headers masked when no `redaction.headers` is set. `*-token` covers
+/// `x-auth-token`, `x-access-token`, `x-csrf-token`, `x-refresh-token`
+/// and the like.
+pub const DEFAULT_REDACTED_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "set-cookie",
+    "x-api-key",
+    "ocp-apim-subscription-key",
+    "*-token",
+];
+
 fn default_redacted_headers() -> Vec<String> {
-    vec![
-        "authorization".into(),
-        "cookie".into(),
-        "set-cookie".into(),
-        "x-api-key".into(),
-        "x-auth-token".into(),
-    ]
+    DEFAULT_REDACTED_HEADERS
+        .iter()
+        .map(|name| name.to_string())
+        .collect()
+}
+
+/// Whether the header `name` matches `pattern`, ignoring case. A `*` in
+/// the pattern stands for any run of characters, an empty one included.
+pub fn header_matches(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.trim().to_ascii_lowercase();
+    let name = name.to_ascii_lowercase();
+    let Some((prefix, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut remaining) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    let mut parts: Vec<&str> = rest.split('*').collect();
+    let suffix = parts.pop().unwrap_or_default();
+    for part in parts {
+        match remaining.find(part) {
+            Some(at) => remaining = &remaining[at + part.len()..],
+            None => return false,
+        }
+    }
+    remaining.ends_with(suffix)
 }
 
 fn default_redaction_replacement() -> String {
@@ -174,6 +219,11 @@ pub struct TestFile {
     /// Teardown steps run once after all tests (even on failure)
     #[serde(default)]
     pub teardown: Vec<Step>,
+
+    /// Steps run after every test (the flat `steps:` included), with
+    /// that test's captures, after the test's own `teardown:`.
+    #[serde(default)]
+    pub after_each: Vec<Step>,
 
     /// Named test groups (full format)
     #[serde(default)]
@@ -384,6 +434,19 @@ pub struct Step {
     /// - `false`: skip cookies entirely for this step
     /// - `"jar-name"`: use a named cookie jar (for multi-user scenarios)
     pub cookies: Option<StepCookies>,
+
+    /// Clean-up registered when this step has run and set its captures.
+    /// It runs when the test ends (for a setup step, when the file does),
+    /// the last registered first, before the `teardown:`, and sees the
+    /// captures as they stood when it was registered.
+    #[serde(default)]
+    pub defer: Vec<Step>,
+
+    /// Ask for a compressed response and decode it (overrides defaults).
+    pub compressed: Option<bool>,
+
+    /// Load and limits `tarn bench` uses for this step.
+    pub bench: Option<BenchSettings>,
 
     /// When true, record request/response details for this step in the
     /// report even when the step passes. This is a per-step opt-in
@@ -868,6 +931,77 @@ pub struct Defaults {
 
     /// Default delay before each request (e.g., "100ms", "1s")
     pub delay: Option<String>,
+
+    /// Ask for compressed responses (`Accept-Encoding: gzip, br`) and
+    /// decode them before assertions and captures.
+    pub compressed: Option<bool>,
+
+    /// Load and limits `tarn bench` uses for every step.
+    pub bench: Option<BenchSettings>,
+}
+
+/// `steps`, each followed by the ones it defers.
+pub fn with_deferred(steps: &[Step]) -> impl Iterator<Item = &Step> {
+    steps
+        .iter()
+        .flat_map(|step| std::iter::once(step).chain(&step.defer))
+}
+
+/// A `bench:` block, on a step or in `defaults:`. `tarn run` uses only
+/// its `data`. Limits are written like `"< 800ms"`; see
+/// [`crate::bench::settings`] for how they are read.
+#[derive(Debug, Deserialize, Clone, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchSettings {
+    /// How many requests to send. Exclusive with `duration`.
+    pub requests: Option<u64>,
+    /// How long to send requests for (`30s`, `5m`).
+    pub duration: Option<String>,
+    /// Requests in flight at a time.
+    pub concurrency: Option<u64>,
+    /// Start requests on a fixed schedule (`20/s`). Exclusive with
+    /// `ramp_up`.
+    pub rate: Option<String>,
+    /// Start the workers over this time.
+    pub ramp_up: Option<String>,
+    /// Requests sent before the measurement: a number or a duration.
+    pub warmup: Option<serde_yaml::Value>,
+    /// Limit of the median latency.
+    pub p50: Option<String>,
+    pub p90: Option<String>,
+    pub p95: Option<String>,
+    pub p99: Option<String>,
+    /// Limit of the share of failed requests, e.g. `"< 1%"`.
+    pub error_rate: Option<String>,
+    /// Limit of the throughput in requests per second, e.g. `"> 50"`.
+    pub rps: Option<String>,
+    /// Rows that requests take `{{ data.COLUMN }}` from.
+    pub data: Option<BenchData>,
+    /// Weight of each named test in a `--mix` run. Only in the
+    /// `defaults:` of a test file.
+    pub mix: Option<IndexMap<String, u64>>,
+}
+
+/// The `data:` of a `bench:` block.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchData {
+    /// A `.csv` file with a header row, or a `.json` file with a list of
+    /// objects, relative to the test file.
+    pub file: String,
+    #[serde(default)]
+    pub order: DataOrder,
+}
+
+/// Which row a request takes.
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DataOrder {
+    /// The rows in order, from the first again after the last.
+    #[default]
+    Sequential,
+    /// A random row each time.
+    Random,
 }
 
 /// Assertion block for a step.
@@ -2120,5 +2254,43 @@ steps:
             tf.steps[1].unless.as_deref(),
             Some("{{ capture.request_uuid }}")
         );
+    }
+
+    #[test]
+    fn token_headers_are_redacted_by_default() {
+        // Regression for issue #67.
+        let redaction = RedactionConfig::default();
+        for name in [
+            "X-Access-Token",
+            "x-auth-token",
+            "X-CSRF-Token",
+            "Proxy-Authorization",
+            "Ocp-Apim-Subscription-Key",
+            "Set-Cookie",
+        ] {
+            assert!(redaction.redacts_header(name), "{name}");
+        }
+        for name in ["X-Tokenized", "Token-Count", "Content-Type", "X-Request-Id"] {
+            assert!(!redaction.redacts_header(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_header_pattern_matches_with_stars_ignoring_case() {
+        for (pattern, name, matches) in [
+            ("x-id", "X-Id", true),
+            ("x-id", "x-ids", false),
+            ("*-token", "-token", true),
+            ("*-token", "token", false),
+            ("x-*-key", "X-Api-Key", true),
+            ("x-*-key", "x-key", false),
+            ("x-*secret*", "X-My-Secret-2", true),
+            ("x-*secret*", "my-secret", false),
+            ("*a*b*c", "xaybzc", true),
+            ("*a*b*c", "xbyazc", false),
+            ("*", "anything", true),
+        ] {
+            assert_eq!(header_matches(pattern, name), matches, "{pattern} {name}");
+        }
     }
 }

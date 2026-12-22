@@ -217,17 +217,9 @@ fn problem_to_message(path: &Path, problem: parser::Problem) -> ValidationMessag
 fn lint_brittle_patterns(test_file: &crate::model::TestFile) -> Vec<ValidationMessage> {
     let mut messages: Vec<ValidationMessage> = Vec::new();
 
-    let mut visit = |steps: &[crate::model::Step]| {
-        for step in steps {
-            lint_step(step, &mut messages);
-        }
-    };
-    visit(&test_file.setup);
-    visit(&test_file.steps);
-    for test in test_file.tests.values() {
-        visit(&test.steps);
+    for (_, step) in crate::lint::walk_steps(test_file, "") {
+        lint_step(step, &mut messages);
     }
-    visit(&test_file.teardown);
 
     messages
 }

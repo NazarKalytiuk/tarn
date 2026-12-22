@@ -994,12 +994,16 @@ pub fn tarn_list(params: &Value) -> Result<Value, ToolError> {
                     tests.push(test);
                 }
 
-                file_list.push(json!({
+                let mut file = json!({
                     "file": file_path,
                     "name": tf.name,
                     "tags": tf.tags,
                     "tests": tests,
-                }));
+                });
+                if !tf.after_each.is_empty() {
+                    file["after_each"] = tf.after_each.iter().map(|s| s.name.as_str()).collect();
+                }
+                file_list.push(file);
             }
             Err(e) => {
                 file_list.push(json!({
@@ -2780,5 +2784,26 @@ mod tests {
                 key
             );
         }
+    }
+
+    #[test]
+    fn tarn_list_names_after_each_only_when_there_is_one() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::write(tmp.path().join("tarn.config.yaml"), "test_dir: .\n").unwrap();
+        let list = |after_each: &str| {
+            let content = format!(
+                "name: users\n{after_each}steps:\n  - name: read\n    request: {{ method: GET, url: http://x }}\n"
+            );
+            std::fs::write(tmp.path().join("users.tarn.yaml"), content).unwrap();
+            tarn_list(&json!({
+                "cwd": tmp.path().display().to_string(),
+                "path": "users.tarn.yaml",
+            }))
+            .unwrap()["files"][0]
+                .clone()
+        };
+        let sweep = "after_each: [{ name: sweep, request: { method: GET, url: http://x } }]\n";
+        assert_eq!(list(sweep)["after_each"], json!(["sweep"]));
+        assert!(list("").get("after_each").is_none());
     }
 }

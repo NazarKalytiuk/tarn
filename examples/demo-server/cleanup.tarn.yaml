@@ -1,0 +1,68 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Demo server clean-up
+
+defaults:
+  headers:
+    Authorization: "Bearer {{ capture.token }}"
+
+setup:
+  - name: Login
+    request:
+      method: POST
+      url: "{{ env.base_url }}/auth/login"
+      headers:
+        Authorization: ""
+      body:
+        email: "{{ env.admin_email }}"
+        password: "{{ env.admin_password }}"
+    capture:
+      token: "$.token"
+
+after_each:
+  - name: Still healthy
+    request:
+      method: GET
+      url: "{{ env.base_url }}/health"
+    assert:
+      status: 200
+
+tests:
+  two users:
+    steps:
+      - name: Create an author
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          body:
+            name: "author {{ $run_id }}"
+            email: "author.{{ $run_id }}@example.com"
+        capture:
+          user_id: "$.id"
+        assert:
+          status: 201
+        defer:
+          - name: Delete the author
+            request:
+              method: DELETE
+              url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+            assert:
+              status: 204
+
+      - name: Create a reviewer
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          body:
+            name: "reviewer {{ $run_id }}"
+            email: "reviewer.{{ $run_id }}@example.com"
+        capture:
+          user_id: "$.id"
+        assert:
+          status: 201
+        defer:
+          - name: Delete the reviewer
+            request:
+              method: DELETE
+              url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+            assert:
+              status: 204

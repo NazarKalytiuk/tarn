@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::lint::tl001_positional_capture::{is_positional_index_path, url_looks_like_shared_list};
 use crate::lint::{capture_jsonpath, finding_from_step, Finding, Severity};
-use crate::model::TestFile;
+use crate::model::{with_deferred, TestFile};
 
 pub fn lint(file: &TestFile, path: &str) -> Vec<Finding> {
     // Bucket: normalized URL → list of (test_name, step, step_path).
@@ -19,7 +19,7 @@ pub fn lint(file: &TestFile, path: &str) -> Vec<Finding> {
     let mut buckets: HashMap<String, Vec<(&str, &crate::model::Step, String)>> = HashMap::new();
 
     for (test_name, group) in &file.tests {
-        for step in group.steps.iter().chain(&group.teardown) {
+        for step in with_deferred(&group.steps).chain(&group.teardown) {
             // Only capture-bearing steps matter.
             let has_positional_capture = step
                 .capture

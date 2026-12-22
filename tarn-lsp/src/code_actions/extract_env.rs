@@ -238,8 +238,10 @@ fn is_extractable_request_field_path(path: &[PathSegment]) -> bool {
     // field sits under `request.*` inside one of the known step
     // containers.
     let step_container = match path.first() {
-        Some(PathSegment::Key(k)) if k == "steps" || k == "setup" || k == "teardown" => {
-            // path[0] = steps / setup / teardown, path[1] should be an
+        Some(PathSegment::Key(k))
+            if ["steps", "setup", "teardown", "after_each"].contains(&k.as_str()) =>
+        {
+            // path[0] = the step list, path[1] should be an
             // Index selecting one step.
             if !matches!(path.get(1), Some(PathSegment::Index(_))) {
                 return false;
@@ -379,7 +381,7 @@ fn top_level_insertion_line(source: &str) -> u32 {
     // Walk the top-level keys until we find a suitable insertion
     // point: right after `name:` (if present) but before any of the
     // structural section keys.
-    let section_keys = ["setup", "teardown", "steps", "tests"];
+    let section_keys = ["setup", "teardown", "after_each", "steps", "tests"];
     let mut after_name: Option<u32> = None;
     for (idx, line) in lines.iter().enumerate() {
         let trimmed = line.trim_end_matches(['\n', '\r']);

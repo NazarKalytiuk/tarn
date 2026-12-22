@@ -21,6 +21,13 @@ cargo run -p tarn -- run examples/demo-server/ examples/*.tarn.yaml --allow-exec
 
 They expect the demo server at `http://127.0.0.1:3000` (each folder's `tarn.env.yaml`); point them elsewhere with `--var base_url=http://127.0.0.1:PORT`. `--allow-exec` lets `command-steps.tarn.yaml` run its shell step; without it that step is skipped. CI runs this set on every change (`scripts/ci/smoke.sh`), so every example here passes.
 
+Benchmark the same server, every step or the mix of its tests:
+
+```bash
+cargo run --release -p tarn -- bench examples/demo-server/benchmark.tarn.yaml --all
+cargo run --release -p tarn -- bench examples/demo-server/benchmark.tarn.yaml --mix
+```
+
 ## One file per feature
 
 In `demo-server/`:
@@ -33,6 +40,8 @@ In `demo-server/`:
 | `lua-script.tarn.yaml` | a Lua `script:` that checks the response and sets a capture |
 | `auth-and-redaction.tarn.yaml` | request-level `auth:` with a captured token, and `redaction:` keeping that token out of reports |
 | `command-steps.tarn.yaml` | a shell `command:` step whose output feeds an HTTP step |
+| `cleanup.tarn.yaml` | `defer:` next to the step that creates, `after_each:`, `{{ $run_id }}` in the names of what is created |
+| `benchmark.tarn.yaml` | `bench:` settings, limits, a data file and a mix for `tarn bench`; also runs as a test |
 | `cookies.tarn.yaml`, `redirects.tarn.yaml`, `form-and-text.tarn.yaml`, `error-responses.tarn.yaml`, `auth-user-lifecycle.tarn.yaml` | cookie jars, redirect assertions, form bodies and text responses, error payloads, a create → read → update → delete flow |
 
 Polling and multipart uploads are shown in the `tarn init` templates (`polling-job.tarn.yaml`, `multipart-upload.tarn.yaml`).

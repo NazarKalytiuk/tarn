@@ -61,6 +61,13 @@ if [[ "${EXAMPLES_EXIT}" -ne 0 ]]; then
   exit 1
 fi
 
+# The benchmark example: every step, then its mix against that result.
+BENCH=("${ROOT_DIR}/target/release/tarn" bench
+  "${ROOT_DIR}/examples/demo-server/benchmark.tarn.yaml"
+  --var "base_url=http://127.0.0.1:${SERVER_PORT}")
+"${BENCH[@]}" --all --export "json=${TMP_DIR}/bench.json" >/dev/null
+"${BENCH[@]}" --mix --baseline "${TMP_DIR}/bench.json" >/dev/null
+
 # Examples are written the way `tarn fmt` writes them (files with
 # comments are skipped by fmt, so it leaves those as they are).
 "${ROOT_DIR}/target/release/tarn" fmt --check "${ROOT_DIR}/examples"

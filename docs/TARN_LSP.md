@@ -167,7 +167,7 @@ tests:
 
 - **File root** (`SymbolKind::Namespace`) — the file-level `name:` value (or the URI basename if `name:` is absent).
 - **Named tests** (`SymbolKind::Module`) — every key under the top-level `tests:` mapping, in source order.
-- **Steps** (`SymbolKind::Function`) — every entry under `setup:`, `teardown:`, top-level `steps:`, and each test's `steps:` block. A test's own `teardown:` steps are listed after its steps with the detail `teardown`. Steps without a `name:` (e.g. `include:` entries) get a synthetic `<step N>` placeholder so the outline still reflects source ordering.
+- **Steps** (`SymbolKind::Function`) — every entry under `setup:`, `teardown:`, `after_each:`, top-level `steps:`, and each test's `steps:` block. A test's own `teardown:` steps are listed after its steps with the detail `teardown`. Steps without a `name:` (e.g. `include:` entries) get a synthetic `<step N>` placeholder so the outline still reflects source ordering.
 
 Each symbol's `range` covers the full YAML node (so clicking the symbol selects the whole step), and `selection_range` covers just the `name:` value (so go-to-symbol lands on the name). The ranges come from the same `yaml-rust2` second-pass scanner as NAZ-260 runtime locations, so the outline stays in lockstep with diagnostics on every line.
 

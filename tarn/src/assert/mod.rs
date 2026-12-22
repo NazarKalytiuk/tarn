@@ -69,6 +69,7 @@ mod tests {
             headers: HashMap::new(),
             raw_headers: vec![],
             body_bytes: vec![],
+            wire_bytes: 0,
             body: serde_json::Value::Null,
             duration_ms: 100,
             timings: ResponseTimings {

@@ -368,7 +368,53 @@ tests:
 - `include:` works in it like in `steps:`, so a cleanup helper can be shared between files.
 - Reports name the phase: the test's `teardown` array in JSON, `phase: "test_teardown"` in NDJSON and `events.jsonl`, `FILE::TEST::<teardown>::STEP` in `--format llm`, and the label `TEST teardown` in human, compact, JUnit and TAP output.
 
-Use the file's `teardown` for what the whole file set up (a fixture created in `setup`, a final sweep), and a test's `teardown` for what that test created.
+**`defer:` puts the clean-up next to the step that needs it.** The steps in it are registered once the step has run and set its captures, and run when the test ends:
+
+```yaml
+- name: Create user
+  request:
+    method: POST
+    url: "{{ env.base_url }}/users"
+    body: { name: "Jane {{ $run_id }}", email: "jane.{{ $run_id }}@example.com" }
+  capture:
+    user_id: "$.id"
+  defer:
+    - name: Delete user
+      request:
+        method: DELETE
+        url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+```
+
+- The last registered runs first, so what was created last is deleted first. Deferred steps run before the test's `teardown:`.
+- They see the captures as they stood when they were registered: a later step that captures the same name does not change what is deleted.
+- Nothing is registered by a step that was skipped, got no response, or did not set its captures, so no `if:` guard is needed. A step that captured its id and then failed an assertion does register.
+- In `setup:`, deferred steps run when the file ends, before its `teardown:`. In `teardown:`, `after_each:` and inside another `defer:` it is an error: those are clean-up already.
+
+**`after_each:`** at the top of a file runs after every test (or after the flat `steps:`), last of its clean-up, and sees the setup's captures and that test's:
+
+```yaml
+after_each:
+  - name: Delete what the test left
+    request:
+      method: DELETE
+      url: "{{ env.base_url }}/users?email_contains={{ $run_id }}"
+```
+
+Deferred and `after_each` steps follow the rules of a test's teardown above, and are reported with it.
+
+**`{{ $run_id }}`** is one random id for the whole run of a file, the same in every step. Put it in the names and emails of what the tests create, so a sweep in `after_each` or `teardown` finds exactly this run's records, also when files run in parallel.
+
+If you know the hooks of other test frameworks:
+
+| There | Here |
+|---|---|
+| `beforeAll` | `setup:` |
+| `afterAll` | `teardown:` of the file |
+| `afterEach` | `after_each:` |
+| `t.Cleanup` (Go), `addCleanup` (Python) | `defer:` on the step |
+| `try` / `finally` in one test | `teardown:` of the test |
+
+Use the file's `teardown` for what the whole file set up (a fixture created in `setup`, a final sweep), `defer` or a test's `teardown` for what that test created. [`examples/demo-server/cleanup.tarn.yaml`](./examples/demo-server/cleanup.tarn.yaml) runs them all.
 
 ### Skipping and focusing tests
 
@@ -831,6 +877,9 @@ request:
 "{{ $uuid_v4 }}"                 # random UUID v4
 "{{ $uuid_v7 }}"                 # time-ordered UUID v7 (Unix-ms prefix)
 
+# One id for the whole run of the file, the same in every step
+"{{ $run_id }}"                  # 12 hex digits
+
 # Random primitives
 "{{ $random_hex(8) }}"           # 8-char hex string
 "{{ $random_int(1, 100) }}"      # random integer in range
@@ -853,7 +902,7 @@ request:
 
 **Typos are caught early.** `tarn validate` and `tarn run` reject a call no built-in answers, before any request is sent, and suggest the nearest name (``unknown built-in function `$uuidd`; did you mean `$uuid`?``). Wrong arguments (`$random_int(5)`) are reported with the expected signature. Editors show the same error at the call.
 
-**Reproducible runs.** Set `TARN_FAKER_SEED=<u64>` (or `faker.seed: <u64>` in `tarn.config.yaml`) to freeze every RNG-backed built-in for the process. Wall-clock values (`$timestamp`, `$now_iso`, the timestamp prefix of `$uuid_v7`) stay real-time.
+**Reproducible runs.** Set `TARN_FAKER_SEED=<u64>` (or `faker.seed: <u64>` in `tarn.config.yaml`) to freeze every RNG-backed built-in for the process. Wall-clock values (`$timestamp`, `$now_iso`, the timestamp prefix of `$uuid_v7`) stay real-time, and `$run_id` differs on every run.
 
 ### Literal `{{`
 
@@ -1119,7 +1168,7 @@ steps:
       status: 200
 ```
 
-The included file's `setup` and `steps` are inlined at the include point. Includes work in `setup`, `teardown`, `steps`, `tests.*.steps` and `tests.*.teardown`. Circular includes are detected and rejected.
+The included file's `setup` and `steps` are inlined at the include point. Includes work in `setup`, `teardown`, `after_each`, `steps`, `tests.*.steps`, `tests.*.teardown` and a step's `defer`. Circular includes are detected and rejected.
 
 Includes also support lightweight parametrization and deep overrides for reusable step packs:
 
@@ -1309,7 +1358,7 @@ Each entry under `command.capture:` must use exactly one of:
 
 ```
 tarn run [PATH...] [OPTIONS]        Run test files
-tarn bench <PATH> [OPTIONS]         Benchmark a step
+tarn bench <PATH...> [OPTIONS]      Benchmark steps or whole scenarios
 tarn validate [PATH...] [--format] [--env NAME] [--var K=V]   Validate without running
 tarn lint [PATH...]                 Flag brittle test patterns
 tarn fmt [PATH...] [--check]        Normalize Tarn YAML
@@ -1362,7 +1411,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--no-progress` | Disable streaming progress output; print the final report in one batch |
 | `--ndjson` | Stream machine-readable NDJSON events to stdout (for editor integrations, MCP, structured CI) |
 | `--dry-run` | Print each interpolated request (method, URL, headers, body; secrets redacted) without sending anything. `delay:` and polling are skipped, `{{ capture.* }}` stays as a placeholder (captures need real responses), and a missing env key still fails the step. |
-| `-w, --watch` | Re-run on file changes: a changed test file, or a file it reads (`include:`, `body_file:`, multipart uploads), reruns that file; a new test file runs; `tarn.env*.yaml` or `tarn.config.yaml` reruns everything |
+| `-w, --watch` | Re-run on file changes: a changed test file, or a file it reads (`include:`, `body_file:`, multipart uploads, bench data), reruns that file; a new test file runs; `tarn.env*.yaml` or `tarn.config.yaml` reruns everything |
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
 | `-j, --jobs <N>` | Number of parallel workers (default: CPU count); implies `--parallel` |
 | `--no-parallel-warning` | Suppress the `--parallel` isolation warning (use in CI after the suite is audited) |
@@ -1370,6 +1419,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--bail` | Stop the run after the first file that fails; files not started yet are not run, and stderr says how many. |
 | `--timeout <DURATION>` | Request timeout (`500ms`, `5s`, `1m`) for steps that do not set their own `timeout:`; overrides the project's `timeout` and the file's `defaults.timeout`. |
 | `-H, --header <'NAME: VALUE'>` | Send a header with every request (repeatable). Replaces the same header from `defaults:` (case-insensitive); a step's own header still wins. |
+| `--compressed` | Ask for compressed responses and decode them (see [Compressed responses](#compressed-responses)) |
 
 ### Examples
 
@@ -1460,7 +1510,7 @@ output.
 }
 ```
 
-- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Alongside them, whenever the YAML parses: misspelled built-in calls, `{{ capture.x }}` that no step the reference can see sets (setup captures are visible everywhere; each test, the flat `steps` and the file's teardown add only their own, and a test's teardown also sees its test's; captures a `script:` assigns count, and `if:` / `unless:` may name an unset capture), and invalid JSONPath or regex in assertions and captures.
+- Every problem of a file is reported in one run, ordered by position. Problems are found in stages (YAML syntax, includes, unknown fields and shape, value types, semantic checks); a later stage runs only when the earlier ones found nothing, so it never reports noise caused by an earlier mistake. Alongside them, whenever the YAML parses: misspelled built-in calls, `{{ capture.x }}` that no step the reference can see sets (setup captures are visible everywhere; each test, the flat `steps` and the file's teardown add only their own, a test's teardown also sees its test's, a `defer:` what its step sees, and `after_each` what any test sets; captures a `script:` assigns count, and `if:` / `unless:` may name an unset capture), and invalid JSONPath or regex in assertions and captures.
 - A `{{ env.x }}` that the file's resolved environment does not define is a warning with code `undefined_env`: validation often runs without the secrets a run gets. `tarn validate` takes `--env` and `--var` like `tarn run` to check against the same environment.
 - `line` and `column` (1-based) point at the offending key or value. A problem in a step that comes from an `include:`, or after one in the same list, points at that step list. `line`/`column` are absent only when no node can be named: an unreadable file or an include that cannot be resolved.
 - `code` is `yaml_syntax`, `tarn_parse` or `tarn_validation`; `warnings` holds brittle-pattern findings for files that load.
@@ -1530,7 +1580,7 @@ Event types, in order:
 
 - `file_started` &mdash; a test file has begun running
 - `step_started` &mdash; a step is about to run (`phase`, `test`, `step`, `step_index`, and `progress` for test steps), so a hung step is visible while it hangs
-- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "test_teardown" | "teardown"`; a test's own teardown steps carry its name in `test`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`; a passing step that was skipped on purpose (`if:`, `skip:` / `only:`, no `--allow-exec`) carries its `failure_category`
+- `step_finished` &mdash; one step finished, right after it ran (with `phase: "setup" | "test" | "test_teardown" | "teardown"`; a test's own teardown, deferred and `after_each` steps carry its name in `test`). On failure, also carries `failure_category`, `error_code`, and `assertion_failures[]`; a passing step that was skipped on purpose (`if:`, `skip:` / `only:`, no `--allow-exec`) carries its `failure_category`
 - `test_finished` &mdash; a named test finished, with per-step counts
 - `file_finished` &mdash; a file finished, with its own summary
 - `done` &mdash; emitted once at the very end, carrying the aggregated summary for the whole run, plus `run_id` and `report`: the absolute path of the report archived under the project's `.tarn/runs/<run_id>/report.json` (absent under `--no-last-run-json`). The report is written after `done`; read it once the process has exited
@@ -1587,7 +1637,7 @@ Structured JSON with versioned schema. Key design:
 - `response_status` and `response_summary` on all executed steps (passed and failed) &mdash; AI agents can see what a passed step returned
 - `captures_set` on steps listing which capture variables were set; `captures` map on test groups showing all resolved values
 - `--json-mode compact` keeps the same top-level schema but drops passed assertion details and truncates response bodies to ~200 chars
-- Sensitive headers are redacted by default and can be customized per file with top-level `redaction:`
+- Sensitive headers are redacted by default: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `ocp-apim-subscription-key` and every `*-token`. Top-level `redaction:` replaces the list for a file; `--redact-header` adds to it. `*` in a name stands for any characters
 - `request` is present for failed executed steps; `response` is omitted for connection/setup failures where no response exists
 
 Schema files:
@@ -1643,7 +1693,7 @@ Example:
 redaction:
   headers:
     - authorization
-    - x-session-token
+    - "x-session-*"
   env:
     - api_token
   captures:
@@ -1656,12 +1706,30 @@ redaction:
 Reuses your existing test files for benchmarking.
 
 ```bash
-tarn bench tests/health.tarn.yaml -n 1000 -c 50
-tarn bench tests/health.tarn.yaml -n 500 -c 25 --ramp-up 5s
-tarn bench tests/users.tarn.yaml --test crud --step "List users"   # pick a step by name
-tarn bench tests/health.tarn.yaml --format json     # for CI thresholds
-tarn bench tests/health.tarn.yaml --format csv --export json=reports/bench.json
-tarn bench tests/health.tarn.yaml --fail-under-rps 200 --fail-above-p95-ms 80 --fail-above-error-rate 1
+tarn bench tests/health.tarn.yaml -n 1000 -c 50                    # one step
+tarn bench tests/users.tarn.yaml --test crud --step "List users"   # pick it by name
+tarn bench tests/ --all --duration 30s                             # every step, one after another
+tarn bench tests/shop.tarn.yaml --scenario checkout -c 20          # a whole test per virtual user
+tarn bench tests/health.tarn.yaml --rate 50/s --duration 5m        # a fixed request rate
+tarn bench tests/health.tarn.yaml --fail-above-p95-ms 80 --fail-above-error-rate 1
+```
+
+```
+ TARN BENCH GET http://localhost:3000/users — 200 requests, 5 concurrent
+
+  Requests:      200 total, 200 ok, 0 failed (0.0%)
+  Warm-up:       10 requests in 3ms, 0 failed (not measured)
+  Duration:      50ms
+  Throughput:    3958.7 req/s
+
+  Latency:
+    min        0ms
+    p50        1ms
+    p90        1ms
+    p95        1ms
+    p99        1ms
+    max        1ms
+    stdev      0.48ms
 ```
 
 How a bench run works:
@@ -1670,21 +1738,71 @@ How a bench run works:
 - `--step` takes a 0-based index or an exact step name. `--test` picks a named test; without it the file's flat `steps:` are used, or its first named test.
 - The request is built exactly as `tarn run` builds it (`body`, `body_file`, `form`, `multipart`, `graphql`, auth, cookies from setup) and interpolated per request, so `{{ $uuid }}` differs on every request.
 - Every response is checked against the step's whole `assert:` block, with the same matchers as `tarn run` (`status: { in: [...] }`, ranges, `"2xx"`, body, headers). A step without `assert.status` counts 4xx/5xx responses as failures.
-- The step's `timeout`, `connect_timeout`, `follow_redirects` and `max_redirs` apply (default timeout 30 s). `poll:` and `command:` steps cannot be benchmarked; a reference to a capture that only an earlier step of the test produces is rejected before any request is sent.
+- The step's `timeout`, `connect_timeout`, `follow_redirects` and `max_redirs` apply (default timeout 30 s). `poll:` and `command:` steps cannot be benchmarked; a reference to a capture that only an earlier step of the test produces is rejected before any request is sent (use `--scenario`).
+- A step's `defer:` runs after each of its requests, so a benchmarked create step does not pile up records. Those requests are not measured, but they take the worker's time, which lowers the throughput.
 
+### How much load
+
+| Flag | `bench:` key | Meaning |
+|---|---|---|
+| `-n`, `--requests` | `requests` | How many requests (default 100) |
+| `--duration 5m` | `duration` | Send for this long instead. When the time is up no new request starts; those in flight finish and count |
+| `-c`, `--concurrency` | `concurrency` | Requests in flight at a time (default 10) |
+| `--ramp-up 5s` | `ramp_up` | Start the workers evenly over this time. Throughput is then measured after the ramp, when the run is longer than it |
+| `--rate 20/s` | `rate` | Start requests on a fixed schedule (`/s` or `/m`), whatever the responses do |
+| `--warmup 20`, `--warmup 5s` | `warmup` | Requests sent first over the same connections and left out of every number. If all of them fail, the benchmark stops there |
+
+With `--rate`, latency counts from the moment a request was due, so a slow server shows as growing latency and not as a lower rate. `-c` limits the requests in flight; the report gives the achieved rate, how many requests started late and how many never did (`dropped`).
+
+Ctrl-C ends the measurement: requests in flight finish, the teardown runs, the report covers what was measured, and the exit code is 130.
+
+### Settings and limits in the test file
+
+A `bench:` block on a step keeps its load and limits next to it. `defaults.bench` sets them for the file, and `defaults.bench` in `tarn.config.yaml` for the project; the nearest one wins key by key, and flags win over all. `tarn run` ignores the settings, `tarn validate` checks them.
+
+```yaml
+defaults:
+  bench: { requests: 500, concurrency: 20, warmup: 20, error_rate: "< 1%" }
+
+steps:
+  - name: Search
+    request:
+      method: GET
+      url: "{{ env.base_url }}/search"
+      query: { q: "{{ data.term }}" }
+    bench:
+      p95: "< 800ms"
+      data: { file: ./data/terms.csv, order: random }
 ```
- TARN BENCH  GET http://localhost:3000/health — 200 requests, 20 concurrent
 
-  Requests:      200 total, 200 ok, 0 failed (0.0%)
-  Throughput:    3125.0 req/s
+Limits are `p50`, `p90`, `p95`, `p99` (`"< 800ms"`), `error_rate` (`"< 1%"`) and `rps` (`"> 50"`); `<=` and `>=` work too. On the command line: `--fail-above-p95-ms`, `--fail-above-p99-ms`, `--fail-above-error-rate`, `--fail-under-rps`.
 
-  Latency:
-    min        1ms
-    p50        2ms
-    p95        43ms
-    p99        45ms
-    max        45ms
+`data` gives every request a row of a CSV file (with a header row) or a JSON array of objects, as `{{ data.COLUMN }}`. Rows are taken in order and start again after the last, or `order: random` (repeatable with `TARN_FAKER_SEED`). An empty file or a column some row lacks is an error before any request. `tarn run` uses the first row.
+
+### When it fails
+
+`tarn bench` exits with 1 when a limit is not met, or when any request failed and no error-rate limit is set. With one, that limit decides. A latency limit fails when no request succeeded: there is nothing to measure. Failed requests are timed apart from successful ones (`failed_latency`), timeouts included. Configuration errors exit with 2.
+
+### Many steps, scenarios and mixes
+
+`--all` benchmarks every step of the files, directories and globs given, one after another, with one setup and teardown per file, one table and one exit code. `--tag` and `--select` narrow it, as in `tarn run`. Steps that cannot run on their own are listed with the reason.
+
+`--scenario TEST` runs the steps of a named test in order, as one virtual user with its own captures and cookies; `-n` and `--rate` count runs of the test. A failed step ends that run. `--mix=search=70,details=30` runs several tests by weight (`--mix` alone takes `defaults.bench.mix`). Results are given per step, per scenario and in total; clean-up of each run (`defer`, `teardown`, `after_each`) is not measured.
+
+[`examples/demo-server/benchmark.tarn.yaml`](./examples/demo-server/benchmark.tarn.yaml) has settings, data, a mix and clean-up to try.
+
+### Comparing with an earlier run
+
+```bash
+tarn bench tests/ --all --export json=before.json
+tarn bench tests/ --all --baseline before.json --fail-on-regression 20%
 ```
+
+Steps are matched by file, test and name. The change of p50, p95, p99, throughput and error rate is printed, and steps on one side only are listed. With `--fail-on-regression` the exit code is 1 when a metric is worse by more than that. Latency changes up to `--regression-floor` (default 10ms) never count, nor does an error rate up to one percentage point higher. Without the flag, changes are only shown.
+
+### Output
+
+`--format human` (default), `json` or `csv`; `--export json=PATH,csv=PATH,human=PATH` writes files as well, and `--export raw=PATH` one CSV line per request. The JSON holds p50, p90, p95, p99, p99.9 (from 1000 requests on), response sizes as received and decoded, the gates, and a time series (`intervals`, one second each; `--interval` changes it). With more than one step it is `{ "steps": [...], "scenarios": [...], "total": ..., "passed": ... }`. On a terminal, progress is shown while it runs (`--no-progress` turns it off).
 
 ## MCP Server
 
@@ -1911,7 +2029,7 @@ Tarn does not aim for full Hurl parity. The main intentionally unclosed gaps are
 ## GitHub Action
 
 ```yaml
-- uses: NazarKalytiuk/tarn@v0.15.0
+- uses: NazarKalytiuk/tarn@v0.16.0
   with:
     path: tests/
     format: junit
@@ -1958,7 +2076,7 @@ environments:
 Behavior:
 - `test_dir` sets the default discovery directory for `tarn run`, `tarn validate`, and `tarn list`
 - `env_file` changes the root env file name; Tarn also checks `.{name}` and `.local` variants
-- `defaults` acts as project-wide request policy for headers/auth/timeouts/retries/redirects/delay
+- `defaults` acts as project-wide request policy for headers/auth/timeouts/retries/redirects/delay/compression, and `defaults.bench` for [`tarn bench`](#performance-testing)
 - `redaction` provides a project-wide default report sanitization policy
 - `environments` makes named `--env` profiles first-class and powers `tarn env`
 - `parallel: true` makes parallel file execution the default for `tarn run`
@@ -1999,6 +2117,14 @@ timeout: 30000    # 30 seconds for this step
 ```yaml
 delay: "2s"    # wait before executing
 ```
+
+### Compressed responses
+
+```yaml
+compressed: true    # Accept-Encoding: gzip, br
+```
+
+The response is decoded before assertions and captures see it. Off by default, so the body is what the server sends to a client that does not ask. Set it on a step, in `defaults:` of a file or of `tarn.config.yaml`, or for a run with `--compressed`; the step has the last word. A request that sets its own `Accept-Encoding` header keeps it. `tarn bench` reports sizes as received and as decoded.
 
 ### Debug
 
@@ -2152,7 +2278,7 @@ Pipeline: **parse YAML &rarr; resolve env &rarr; interpolate &rarr; execute HTTP
 | `report/` | Human, JSON, JUnit, TAP, HTML |
 | `scripting.rs` | Lua scripting engine (mlua) |
 | `watch.rs` | File watcher (notify) |
-| `bench.rs` | Performance testing (async) |
+| `bench/` | Performance testing (async): settings, load engine, statistics, reports, baseline |
 
 ## License
 
