@@ -72,9 +72,10 @@ Key modules in `src/`:
 - **cookie.rs** - Automatic cookie jar: captures Set-Cookie, sends Cookie on subsequent requests
 - **assert/** - Assertion modules: status, headers, body (JSONPath), duration, types
 - **report/** - Output formatters: human, json, junit, tap, html, curl
-- **builtin.rs** - Built-in functions: `$uuid` (alias for `$uuid_v4`), `$uuid_v4`, `$uuid_v7`, `$random_hex(n)`, `$random_int(min,max)`, `$timestamp`, `$now_iso`, plus the faker corpus (`$email`, `$first_name`, `$last_name`, `$name`, `$username`, `$phone`, `$word`, `$words(n)`, `$sentence`, `$slug`, `$alpha(n)`, `$alnum(n)`, `$choice(a, b, …)`, `$bool`, `$ipv4`, `$ipv6`). Seedable via `TARN_FAKER_SEED` or `tarn.config.yaml: faker.seed`.
+- **builtin.rs** - Built-in functions: `$uuid` (alias for `$uuid_v4`), `$uuid_v4`, `$uuid_v7`, `$random_hex(n)`, `$random_int(min,max)`, `$timestamp`, `$now_iso`, `$run_id` (one per file run), plus the faker corpus (`$email`, `$first_name`, `$last_name`, `$name`, `$username`, `$phone`, `$word`, `$words(n)`, `$sentence`, `$slug`, `$alpha(n)`, `$alnum(n)`, `$choice(a, b, …)`, `$bool`, `$ipv4`, `$ipv6`). Seedable via `TARN_FAKER_SEED` or `tarn.config.yaml: faker.seed`.
 - **faker.rs** - Process-wide seed source routed through `with_rng(...)`. Tests use `faker::reset_for_test(Some(seed))` for per-thread determinism.
 - **config.rs** - Optional `tarn.config.yaml` parsing
+- **bench/** - `tarn bench`: `settings.rs` (`bench:` blocks, flags, limits), `engine.rs` (async load), `stats.rs`, `report.rs`, `baseline.rs`, `data.rs`
 - **main.rs** - CLI entry point using clap (derive)
 
 ## Key Crates
@@ -106,7 +107,7 @@ steps:
       status: 200
 ```
 
-Full format supports: `env`, `defaults`, `setup`, `teardown`, `tests` (with `steps`), `capture`, `cookies`, `form`, `multipart`, `include`, `auth`, polling, and rich assertions. Use `README.md`, `docs/INDEX.md`, and `schemas/v1/testfile.json` as the canonical surface reference.
+Full format supports: `env`, `defaults`, `setup`, `teardown`, `after_each`, `tests` (with `steps`), `capture`, `defer`, `bench`, `cookies`, `form`, `multipart`, `include`, `auth`, polling, and rich assertions. Use `README.md`, `docs/INDEX.md`, and `schemas/v1/testfile.json` as the canonical surface reference.
 
 ## Exit Codes
 

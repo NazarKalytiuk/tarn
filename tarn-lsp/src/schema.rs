@@ -402,13 +402,14 @@ const ROOT_KEYS: &[&str] = &[
     "defaults",
     "setup",
     "teardown",
+    "after_each",
     "tests",
     "steps",
 ];
 
 /// Keys allowed on a named test group inside `tests:`. Driven by the
 /// `$defs/TestGroup.properties` block in the schema.
-const TEST_KEYS: &[&str] = &["description", "tags", "steps"];
+const TEST_KEYS: &[&str] = &["description", "tags", "steps", "teardown"];
 
 /// Keys allowed on a single step. Driven by `$defs/Step.properties`.
 ///
@@ -430,6 +431,9 @@ const STEP_KEYS: &[&str] = &[
     "poll",
     "script",
     "cookies",
+    "defer",
+    "compressed",
+    "bench",
     "include",
 ];
 

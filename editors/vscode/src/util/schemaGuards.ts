@@ -242,8 +242,8 @@ const latencyStatsSchema = z.object({
 
 const benchGateSchema = z.object({
   name: z.string(),
-  threshold: z.unknown().optional(),
-  value: z.unknown().optional(),
+  expected: z.string().optional(),
+  actual: z.string().optional(),
   passed: z.boolean(),
   message: z.string().optional(),
 });
@@ -274,6 +274,8 @@ export const benchResultSchema = z.object({
   errors: z.array(z.string()).optional(),
   gates: z.array(benchGateSchema).optional(),
   passed_gates: z.boolean().optional(),
+  /** The verdict of the run: gates and failed requests. Since Tarn 0.16. */
+  passed: z.boolean().optional(),
 });
 
 export type BenchResult = z.infer<typeof benchResultSchema>;
@@ -288,7 +290,7 @@ export function parseBenchResult(raw: string): BenchResult {
 // which returns the same top-level envelope as the unscoped list but
 // contains exactly one `files[]` entry. The per-file shape for a
 // well-parsed YAML is:
-//   { file, name, tags, setup[], steps[], tests[], teardown[] }
+//   { file, name, tags, setup[], steps[], tests[], after_each[], teardown[] }
 // where every step and test carries `{ name }` (tests additionally
 // expose `description` and their own `steps[]` / `tags[]`, and
 // `teardown[]` when they have one).
@@ -324,6 +326,8 @@ export const scopedListFileSchema = z.object({
   setup: z.array(scopedListStepSchema).optional(),
   steps: z.array(scopedListStepSchema).optional(),
   tests: z.array(scopedListTestSchema).optional(),
+  /** Absent when the file has none, or before Tarn 0.16. */
+  after_each: z.array(scopedListStepSchema).optional(),
   teardown: z.array(scopedListStepSchema).optional(),
   /** Present when Tarn rejected the scoped file at parse time. */
   error: z.string().optional(),
@@ -355,6 +359,7 @@ export interface ScopedListFileStrict {
   readonly setup: ReadonlyArray<ScopedListStep>;
   readonly steps: ReadonlyArray<ScopedListStep>;
   readonly tests: ReadonlyArray<ScopedListTest>;
+  readonly after_each?: ReadonlyArray<ScopedListStep>;
   readonly teardown: ReadonlyArray<ScopedListStep>;
 }
 

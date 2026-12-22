@@ -109,6 +109,13 @@ pub fn request_to_curl(
         headers.insert("Content-Type".to_string(), "application/json".to_string());
     }
     append_headers(&mut lines, &headers);
+    let compressed = request.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("accept-encoding") && value == http::ACCEPTED_ENCODINGS
+    });
+    if compressed {
+        // Tarn decoded the response; curl does so only when told.
+        lines.push("  --compressed".to_string());
+    }
 
     if let Some(multipart) = &request.multipart {
         for field in &multipart.fields {
@@ -435,5 +442,21 @@ mod tests {
         assert!(output.contains("https://example.com/?token=***"));
         assert!(output.contains("Authorization: ***"));
         assert!(output.contains("{\"token\":\"***\"}"));
+    }
+
+    #[test]
+    fn request_to_curl_decodes_a_compressed_response_like_tarn() {
+        let mut headers = HashMap::new();
+        http::accept_compressed(&mut headers);
+        let mut asked = request(&[], None);
+        asked.headers = headers;
+        assert!(
+            curl(&asked).contains("\n  --compressed"),
+            "{}",
+            curl(&asked)
+        );
+        // One the user asked for by hand was not decoded.
+        let by_hand = request(&[("Accept-Encoding", "gzip")], None);
+        assert!(!curl(&by_hand).contains("--compressed"));
     }
 }

@@ -133,3 +133,15 @@ tests:
     expect(r.tests).toHaveLength(0);
   });
 });
+
+describe("parseYamlFile after_each", () => {
+  it("collects the steps, and leaves the key out when there are none", () => {
+    const step = `request: { method: GET, url: "http://x" }`;
+    const withHook = parseYamlFile(
+      `name: T\nafter_each:\n  - name: sweep\n    ${step}\nsteps:\n  - name: s\n    ${step}\n`,
+    );
+    expect(withHook.afterEach?.map((s) => s.name)).toEqual(["sweep"]);
+    expect(withHook.afterEach?.[0].nameRange.start.line).toBe(2);
+    expect(parseYamlFile(fullFile).afterEach).toBeUndefined();
+  });
+});

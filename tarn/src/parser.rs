@@ -20,6 +20,7 @@ const TOP_LEVEL_FIELDS: &[(&str, &str)] = &[
     ("defaults", "defaults"),
     ("setup", "setup"),
     ("teardown", "teardown"),
+    ("after_each", "after_each"),
     ("tests", "tests"),
     ("steps", "steps"),
     ("cookies", "cookies"),
@@ -46,7 +47,27 @@ const DEFAULT_FIELDS: &[(&str, &str)] = &[
     ("retry_delay", "retry_delay"),
     ("retry_backoff", "retry_backoff"),
     ("delay", "delay"),
+    ("compressed", "compressed"),
+    ("bench", "bench"),
 ];
+/// A `bench:` block. Mirrors `model::BenchSettings`.
+const BENCH_FIELDS: &[(&str, &str)] = &[
+    ("requests", "requests"),
+    ("duration", "duration"),
+    ("concurrency", "concurrency"),
+    ("rate", "rate"),
+    ("ramp_up", "ramp_up"),
+    ("warmup", "warmup"),
+    ("p50", "p50"),
+    ("p90", "p90"),
+    ("p95", "p95"),
+    ("p99", "p99"),
+    ("error_rate", "error_rate"),
+    ("rps", "rps"),
+    ("data", "data"),
+    ("mix", "mix"),
+];
+const BENCH_DATA_FIELDS: &[(&str, &str)] = &[("file", "file"), ("order", "order")];
 const TEST_GROUP_FIELDS: &[(&str, &str)] = &[
     ("description", "description"),
     ("tags", "tags"),
@@ -81,6 +102,9 @@ const STEP_FIELDS: &[(&str, &str)] = &[
     ("poll", "poll"),
     ("script", "script"),
     ("cookies", "cookies"),
+    ("defer", "defer"),
+    ("compressed", "compressed"),
+    ("bench", "bench"),
     // NAZ-244: per-step debug opt-in — records response_info even when
     // the step passes so operators can tail a single hot step without
     // turning on `--verbose-responses` globally.
@@ -493,6 +517,7 @@ fn location_file_display(path: &Path) -> String {
 fn attach_locations(test_file: &mut TestFile, locations: &FileLocations) {
     attach_section_locations(&mut test_file.setup, &locations.setup);
     attach_section_locations(&mut test_file.teardown, &locations.teardown);
+    attach_section_locations(&mut test_file.after_each, &locations.after_each);
     attach_section_locations(&mut test_file.steps, &locations.flat_steps);
     for (name, group) in test_file.tests.iter_mut() {
         let written = group.case_of.as_ref().unwrap_or(name);
@@ -517,6 +542,7 @@ fn attach_section_locations(steps: &mut [Step], locations: &[StepLocations]) {
         if !loc.assertions.is_empty() {
             step.assertion_locations = loc.assertions.clone();
         }
+        attach_section_locations(&mut step.defer, &loc.deferred);
     }
 }
 
@@ -600,7 +626,7 @@ fn normalize_root_value(value: &mut serde_yaml::Value) {
         normalize_known_mapping_in_place(map, TOP_LEVEL_FIELDS, |key, value| match key {
             "defaults" => normalize_defaults_value(value),
             "redaction" => normalize_redaction_value(value),
-            "setup" | "teardown" | "steps" => normalize_steps_value(value),
+            "setup" | "teardown" | "after_each" | "steps" => normalize_steps_value(value),
             "tests" => normalize_tests_value(value),
             _ => {}
         });
@@ -609,9 +635,19 @@ fn normalize_root_value(value: &mut serde_yaml::Value) {
 
 fn normalize_defaults_value(value: &mut serde_yaml::Value) {
     if let serde_yaml::Value::Mapping(map) = value {
-        normalize_known_mapping_in_place(map, DEFAULT_FIELDS, |key, value| {
-            if key == "auth" {
-                normalize_auth_value(value);
+        normalize_known_mapping_in_place(map, DEFAULT_FIELDS, |key, value| match key {
+            "auth" => normalize_auth_value(value),
+            "bench" => normalize_bench_value(value),
+            _ => {}
+        });
+    }
+}
+
+fn normalize_bench_value(value: &mut serde_yaml::Value) {
+    if let serde_yaml::Value::Mapping(map) = value {
+        normalize_known_mapping_in_place(map, BENCH_FIELDS, |key, value| {
+            if let ("data", serde_yaml::Value::Mapping(data)) = (key, value) {
+                normalize_known_mapping_in_place(data, BENCH_DATA_FIELDS, |_key, _value| {});
             }
         });
     }
@@ -661,12 +697,18 @@ fn normalize_step_value(value: &mut serde_yaml::Value) {
         });
         return;
     }
+    normalize_step_fields(map);
+}
+
+fn normalize_step_fields(map: &mut serde_yaml::Mapping) {
     normalize_known_mapping_in_place(map, STEP_FIELDS, |key, value| match key {
         "request" => normalize_request_value(value),
         "command" => normalize_command_value(value),
         "capture" => normalize_capture_map_value(value),
         "assert" => normalize_assertion_value(value),
         "poll" => normalize_poll_value(value),
+        "defer" => normalize_steps_value(value),
+        "bench" => normalize_bench_value(value),
         _ => {}
     });
 }
@@ -675,14 +717,7 @@ fn normalize_include_override_value(value: &mut serde_yaml::Value) {
     let Some(map) = value.as_mapping_mut() else {
         return;
     };
-    normalize_known_mapping_in_place(map, STEP_FIELDS, |key, value| match key {
-        "request" => normalize_request_value(value),
-        "command" => normalize_command_value(value),
-        "capture" => normalize_capture_map_value(value),
-        "assert" => normalize_assertion_value(value),
-        "poll" => normalize_poll_value(value),
-        _ => {}
-    });
+    normalize_step_fields(map);
 }
 
 fn normalize_command_value(value: &mut serde_yaml::Value) {
@@ -867,10 +902,10 @@ fn canonical_key<'a>(key: &str, fields: &'a [(&str, &str)]) -> Option<&'a str> {
 
 /// Keys of a step whose values Tarn never interpolates, so `{{ $x }}`
 /// in them is plain text, not a call.
-const UNINTERPOLATED_KEYS: &[&str] = &["name", "description", "tags", "script"];
+const UNINTERPOLATED_KEYS: &[&str] = &["name", "description", "tags", "script", "bench"];
 
 /// Keys of the file that hold steps.
-const STEP_CONTAINER_KEYS: &[&str] = &["setup", "teardown", "steps"];
+const STEP_CONTAINER_KEYS: &[&str] = &["setup", "teardown", "after_each", "steps"];
 
 /// Keys of a named test that hold steps: its own, then its teardown.
 const TEST_STEP_KEYS: &[&str] = &["steps", "teardown"];
@@ -946,7 +981,9 @@ fn visit_step_templates(
         let Some(key) = key.as_str() else {
             continue;
         };
-        if !UNINTERPOLATED_KEYS.contains(&key) && !skip.contains(&key) {
+        if key == "defer" && !skip.contains(&key) {
+            visit_step_list_templates(Some(value), &format!("{at}.defer"), visit);
+        } else if !UNINTERPOLATED_KEYS.contains(&key) && !skip.contains(&key) {
             visit_data_templates(value, &format!("{at}.{key}"), visit);
         }
     }
@@ -1081,17 +1118,8 @@ impl SourceMap {
     fn new(content: &str, value: &serde_yaml::Value) -> Self {
         let positions = parser_locations::node_positions(content).unwrap_or_default();
         let mut shifted = Vec::new();
-        let mut note = |at: String, steps: &serde_yaml::Value| {
-            let first_include = steps.as_sequence().and_then(|items| {
-                items.iter().position(|item| {
-                    item.as_mapping()
-                        .is_some_and(|m| mapping_value(m, "include").is_some())
-                })
-            });
-            if let Some(index) = first_include {
-                shifted.push((at, index));
-            }
-        };
+        let mut note =
+            |at: String, steps: &serde_yaml::Value| note_includes(at, steps, &mut shifted);
         if let Some(root) = value.as_mapping() {
             for section in STEP_CONTAINER_KEYS {
                 if let Some(steps) = mapping_value(root, section) {
@@ -1167,6 +1195,29 @@ impl SourceMap {
                 message: issue.message,
             })
             .collect()
+    }
+}
+
+/// Record in `shifted` where the step list at `at` (and the `defer:`
+/// lists of its steps) starts to differ from the source once includes
+/// are expanded.
+fn note_includes(at: String, steps: &serde_yaml::Value, shifted: &mut Vec<(String, usize)>) {
+    let steps: Vec<&serde_yaml::Mapping> = steps
+        .as_sequence()
+        .into_iter()
+        .flatten()
+        .filter_map(|step| step.as_mapping())
+        .collect();
+    for (index, step) in steps.iter().enumerate() {
+        if let Some(deferred) = mapping_value(step, "defer") {
+            note_includes(format!("{at}[{index}].defer"), deferred, shifted);
+        }
+    }
+    let first_include = steps
+        .iter()
+        .position(|step| mapping_value(step, "include").is_some());
+    if let Some(index) = first_include {
+        shifted.push((at, index));
     }
 }
 
@@ -1286,9 +1337,12 @@ fn check_shape(value: &serde_yaml::Value, issues: &mut Issues) {
             if let Some(auth) = mapping_value(defaults, "auth") {
                 check_auth(auth, "root.defaults.auth", issues);
             }
+            if let Some(bench) = mapping_value(defaults, "bench") {
+                check_bench(bench, "root.defaults.bench", issues);
+            }
         }
     }
-    for section in ["setup", "teardown", "steps"] {
+    for section in STEP_CONTAINER_KEYS {
         if let Some(value) = mapping_value(root, section) {
             check_steps_sequence(value, &format!("root.{section}"), issues);
         }
@@ -1362,6 +1416,21 @@ fn check_step(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
     if let Some(request) = mapping_value(step, "request") {
         check_request(request, &format!("{context}.request"), issues);
     }
+    if let Some(deferred) = mapping_value(step, "defer") {
+        let list = context.rfind('[').map_or(context, |at| &context[..at]);
+        if is_cleanup_list(list) {
+            issues.push(
+                format!("{context}.defer"),
+                format!(
+                    "{context} has `defer:`, but {list} is clean-up itself; list the steps there"
+                ),
+            );
+        }
+        check_steps_sequence(deferred, &format!("{context}.defer"), issues);
+    }
+    if let Some(bench) = mapping_value(step, "bench") {
+        check_bench(bench, &format!("{context}.bench"), issues);
+    }
     if let Some(command) = mapping_value(step, "command") {
         check_command(command, &format!("{context}.command"), issues);
         // Command steps cannot share request-only sub-blocks. The
@@ -1369,7 +1438,7 @@ fn check_step(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
         // than JSONPath/header), and `assert:` / `poll:` only make sense
         // for HTTP responses — flag them early so users do not silently
         // get ignored fields.
-        for forbidden in ["assert", "poll"] {
+        for forbidden in ["assert", "poll", "bench", "compressed"] {
             if mapping_value(step, forbidden).is_some() {
                 issues.push(
                     format!("{context}.{forbidden}"),
@@ -1387,6 +1456,23 @@ fn check_step(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
         if let Some(poll) = mapping_value(step, "poll") {
             check_poll(poll, &format!("{context}.poll"), issues);
         }
+    }
+}
+
+/// Whether the step list at `context` is clean-up already, where a
+/// `defer:` would have nothing to wait for.
+fn is_cleanup_list(context: &str) -> bool {
+    [".teardown", ".after_each", ".defer"]
+        .iter()
+        .any(|list| context.ends_with(list))
+}
+
+fn check_bench(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(bench) = issues.known_mapping(value, BENCH_FIELDS, context) else {
+        return;
+    };
+    if let Some(data) = mapping_value(bench, "data") {
+        issues.known_mapping(data, BENCH_DATA_FIELDS, &format!("{context}.data"));
     }
 }
 
@@ -1732,8 +1818,8 @@ fn resolve_includes(
     file: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), TarnError> {
-    // Process setup, teardown, steps arrays
-    for key in &["setup", "teardown", "steps"] {
+    // Process the file's step arrays
+    for key in STEP_CONTAINER_KEYS {
         if let Some(steps) = value.get_mut(*key) {
             resolve_step_includes(steps, file, visited)?;
         }
@@ -1834,8 +1920,12 @@ fn resolve_step_includes(
                 // Remove from visited to allow re-inclusion in sibling arrays
                 visited.remove(&canonical);
             } else {
-                // Regular step — keep as-is
-                new_seq.push(item.clone());
+                // Regular step — keep it, with its own `defer:` resolved
+                let mut step = item.clone();
+                if let Some(deferred) = step.get_mut("defer") {
+                    resolve_step_includes(deferred, file, visited)?;
+                }
+                new_seq.push(step);
             }
         }
 
@@ -1864,8 +1954,8 @@ fn collect_include_dependencies_from_value(
     dependencies: &mut BTreeSet<PathBuf>,
     visiting: &mut HashSet<PathBuf>,
 ) -> Result<(), TarnError> {
-    for key in ["setup", "teardown", "steps"] {
-        if let Some(steps) = value.get(key) {
+    for key in STEP_CONTAINER_KEYS {
+        if let Some(steps) = value.get(*key) {
             collect_include_dependencies_from_steps(steps, base_dir, dependencies, visiting)?;
         }
     }
@@ -1899,6 +1989,9 @@ fn collect_include_dependencies_from_steps(
     };
 
     for item in sequence {
+        if let Some(deferred) = item.get("defer") {
+            collect_include_dependencies_from_steps(deferred, base_dir, dependencies, visiting)?;
+        }
         let Some(include_path) = item
             .as_mapping()
             .and_then(|map| map.get(serde_yaml::Value::String("include".into())))
@@ -2040,24 +2133,40 @@ fn parse_error_hint(raw: &str) -> String {
 
 /// Every step of the file with the logical path it is reported at.
 fn steps_with_paths(tf: &TestFile) -> Vec<(String, &Step)> {
-    let mut out = Vec::new();
-    for (name, steps) in [
-        ("setup", &tf.setup),
-        ("steps", &tf.steps),
-        ("teardown", &tf.teardown),
-    ] {
+    fn collect<'a>(list: &str, steps: &'a [Step], out: &mut Vec<(String, &'a Step)>) {
         for (index, step) in steps.iter().enumerate() {
-            out.push((format!("root.{name}[{index}]"), step));
+            let at = format!("{list}[{index}]");
+            let deferred = format!("{at}.defer");
+            out.push((at, step));
+            collect(&deferred, &step.defer, out);
         }
     }
+    let mut out = Vec::new();
+    collect("root.setup", &tf.setup, &mut out);
+    collect("root.steps", &tf.steps, &mut out);
+    collect("root.after_each", &tf.after_each, &mut out);
+    collect("root.teardown", &tf.teardown, &mut out);
     for (test, group) in &tf.tests {
-        for (key, steps) in [("steps", &group.steps), ("teardown", &group.teardown)] {
-            for (index, step) in steps.iter().enumerate() {
-                out.push((format!("root.tests.{test}.{key}[{index}]"), step));
-            }
-        }
+        collect(&format!("root.tests.{test}.steps"), &group.steps, &mut out);
+        collect(
+            &format!("root.tests.{test}.teardown"),
+            &group.teardown,
+            &mut out,
+        );
     }
     out
+}
+
+/// Values of a `bench:` block a benchmark would only reject when it runs.
+fn check_bench_values(
+    bench: &crate::model::BenchSettings,
+    field: &str,
+    at: &str,
+    issues: &mut Issues,
+) {
+    for (key, problem) in bench.problems() {
+        issues.push(format!("{at}.{key}"), format!("{field}.{key}: {problem}"));
+    }
 }
 
 /// Values the runner would only reject (or silently replace) mid-run:
@@ -2074,6 +2183,19 @@ fn check_step_values(step: &Step, at: &str, issues: &mut Issues) {
             &format!("{at}.retry_delay"),
             issues,
         );
+    }
+    if let Some(bench) = &step.bench {
+        let at = format!("{at}.bench");
+        check_bench_values(bench, &field("bench"), &at, issues);
+        if bench.mix.is_some() {
+            issues.push(
+                format!("{at}.mix"),
+                format!(
+                    "{} is about the tests of the file; set it in `defaults:`",
+                    field("bench.mix")
+                ),
+            );
+        }
     }
     if let Some(poll) = &step.poll {
         check_duration(
@@ -2180,6 +2302,21 @@ fn test_file_issues(tf: &TestFile) -> Vec<Issue> {
             "root.defaults.retry_delay",
             &mut issues,
         );
+    }
+    if let Some(bench) = tf.defaults.as_ref().and_then(|d| d.bench.as_ref()) {
+        check_bench_values(bench, "defaults.bench", "root.defaults.bench", &mut issues);
+        for test in bench.mix.iter().flat_map(|mix| mix.keys()) {
+            let known = tf
+                .tests
+                .iter()
+                .any(|(name, group)| name == test || group.case_of.as_ref() == Some(test));
+            if !known {
+                issues.push(
+                    format!("root.defaults.bench.mix.{test}"),
+                    format!("defaults.bench.mix: the file has no test '{test}'"),
+                );
+            }
+        }
     }
     for (at, step) in steps_with_paths(tf) {
         check_step_semantics(step, &at, &mut issues);
@@ -4329,6 +4466,138 @@ steps:
                 assert!(ext.when.is_some());
             }
             other => panic!("expected Extended, got {:?}", other),
+        }
+    }
+
+    const CLEANUP_YAML: &str = "\
+name: Cleanup
+after_each:
+  - name: Sweep
+    request: { method: POST, url: \"http://x/{{ capture.user_id }}\" }
+tests:
+  lifecycle:
+    steps:
+      - name: Create user
+        request: { method: POST, url: http://x/users }
+        capture: { user_id: $.id }
+        defer:
+          - include: ./delete.tarn.yaml
+          - name: Confirm
+            request: { method: GET, url: \"http://x/{{ capture.user_id }}\" }
+";
+
+    #[test]
+    fn deferred_steps_and_after_each_parse_with_includes_and_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("delete.tarn.yaml"),
+            "name: d\nsteps:\n  - name: Delete user\n    request: { method: DELETE, url: \"http://x/{{ capture.user_id }}\" }\n",
+        )
+        .unwrap();
+        let path = dir.path().join("main.tarn.yaml");
+        std::fs::write(&path, CLEANUP_YAML).unwrap();
+        let file = parse_file(&path).unwrap();
+        let deferred = &file.tests["lifecycle"].steps[0].defer;
+        let names: Vec<&str> = deferred.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Delete user", "Confirm"]);
+        assert!(include_dependencies(&path)
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("delete.tarn.yaml")));
+
+        let plain = CLEANUP_YAML.replace("          - include: ./delete.tarn.yaml\n", "");
+        let file = parse_str(&plain, &path).unwrap();
+        let line = |step: &Step| step.location.as_ref().map(|l| l.line);
+        assert_eq!(line(&file.after_each[0]), Some(3));
+        assert_eq!(line(&file.tests["lifecycle"].steps[0].defer[0]), Some(12));
+    }
+
+    #[test]
+    fn mistakes_in_deferred_steps_and_after_each_name_their_place() {
+        let plain = CLEANUP_YAML.replace("          - include: ./delete.tarn.yaml\n", "");
+        let error = |yaml: &str| {
+            parse_str(yaml, Path::new("a.tarn.yaml"))
+                .unwrap_err()
+                .to_string()
+        };
+        let typo = error(&plain.replace("method: GET", "methd: GET"));
+        assert!(
+            typo.contains("root.tests.lifecycle.steps[0].defer[0].request"),
+            "{typo}"
+        );
+        let typo = error(&plain.replacen("method: POST", "methd: POST", 1));
+        assert!(typo.contains("root.after_each[0].request"), "{typo}");
+        let nested = error(&plain.replace(
+            "          - name: Confirm\n",
+            "          - name: Confirm\n            defer: [{ name: n, request: { method: GET, url: http://x } }]\n",
+        ));
+        assert!(nested.contains("is clean-up itself"), "{nested}");
+        let bench = error(&plain.replace(
+            "        capture: {",
+            "        bench: { data: { file: x.csv, sort: up } }\n        capture: {",
+        ));
+        assert!(bench.contains("steps[0].bench.data"), "{bench}");
+    }
+
+    #[test]
+    fn captures_are_checked_against_what_the_clean_up_can_see() {
+        let undefined = |yaml: &str| {
+            let problems = static_problems(yaml, Path::new("a.tarn.yaml"));
+            let messages: Vec<String> = problems.into_iter().map(|p| p.message).collect();
+            messages.join("; ")
+        };
+        let plain = CLEANUP_YAML.replace("          - include: ./delete.tarn.yaml\n", "");
+        // What the test captured is visible in both lists.
+        assert_eq!(undefined(&plain), "");
+        let typo = undefined(&plain.replace(
+            "GET, url: \"http://x/{{ capture.user_id",
+            "GET, url: \"http://x/{{ capture.usr",
+        ));
+        assert!(typo.contains("capture.usr"), "{typo}");
+        let typo = undefined(&plain.replacen("capture.user_id", "capture.nope", 1));
+        assert!(typo.contains("capture.nope"), "{typo}");
+    }
+
+    #[test]
+    fn schema_knows_clean_up_compression_and_bench_settings() {
+        let text = std::fs::read_to_string("../schemas/v1/testfile.json").unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            schema["$defs"]["RedactionConfig"]["properties"]["headers"]["default"],
+            serde_json::json!(crate::model::DEFAULT_REDACTED_HEADERS)
+        );
+        let schema = jsonschema::validator_for(&schema).unwrap();
+        let step = |more: &str| {
+            format!("name: x\nsteps:\n  - name: s\n    request: {{ method: GET, url: http://x }}\n    {more}\n")
+        };
+        let both = |yaml: &str| {
+            let value: serde_json::Value = serde_yaml::from_str(yaml).unwrap();
+            let parsed = parse_str(yaml, Path::new("a.tarn.yaml"));
+            (schema.is_valid(&value), parsed.is_ok())
+        };
+        for good in [
+            step("defer: [{ name: d, request: { method: GET, url: http://x } }]"),
+            step("compressed: true"),
+            step("bench: { requests: 5, concurrency: 2, ramp_up: 5s, warmup: 10, error_rate: '< 1%' }"),
+            step("bench: { duration: 5m, rate: 20/s, warmup: 5s, p50: '<200', p99: '<= 1.5s', rps: '> 50' }"),
+            "name: x\ndefaults: { compressed: true, bench: { p90: '< 1s', mix: { t: 1 } } }\nafter_each: [{ name: a, request: { method: GET, url: http://x } }]\ntests: { t: { steps: [{ name: s, request: { method: GET, url: http://x } }] } }".to_string(),
+        ] {
+            assert_eq!(both(&good), (true, true), "{good}");
+        }
+        for bad in [
+            "bench: { requests: 0 }",
+            "bench: { requests: 5, duration: 5s }",
+            "bench: { rate: 5/s, ramp_up: 5s }",
+            "bench: { p95: 800ms }",
+            "bench: { rps: fast }",
+            "bench: { mix: { t: 1 } }",
+            "bench: { data: { order: random } }",
+            "bench: { data: { file: x.csv, order: up } }",
+            "bench: { nope: 1 }",
+            "compressed: 5",
+            "defer: 5",
+        ] {
+            assert_eq!(both(&step(bad)), (false, false), "{bad}");
         }
     }
 }

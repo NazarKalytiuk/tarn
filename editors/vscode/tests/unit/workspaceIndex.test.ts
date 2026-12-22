@@ -22,6 +22,25 @@ const makeAst = (tests: TestRange[]): FileRanges => ({
 });
 
 describe("mergeScopedWithAst (NAZ-282)", () => {
+  it("carries after_each with its AST ranges", () => {
+    const scoped: ScopedListFileStrict = {
+      file: "/tmp/fixture.tarn.yaml",
+      name: "Cleanup",
+      setup: [],
+      steps: [],
+      tests: [],
+      after_each: [{ name: "Sweep" }],
+      teardown: [],
+    };
+    const sweep = { index: 0, name: "Sweep", nameRange: astRange(7) };
+    const ast = { ...makeAst([]), afterEach: [sweep] };
+    const merged = mergeScopedWithAst(scoped, ast);
+    expect(merged.afterEach).toEqual([sweep]);
+    const without = mergeScopedWithAst({ ...scoped, after_each: undefined }, ast);
+    expect(without.afterEach).toBeUndefined();
+    expect(rangesStructurallyEqual(merged, without)).toBe(false);
+  });
+
   it("carries a test's own teardown with its AST ranges", () => {
     const scoped: ScopedListFileStrict = {
       file: "/tmp/fixture.tarn.yaml",

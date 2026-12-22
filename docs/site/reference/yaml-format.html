@@ -63,9 +63,10 @@
                   <tr><td><code>env</code></td><td>No</td><td>object</td><td>Inline environment variables</td></tr>
                   <tr><td><code>cookies</code></td><td>No</td><td>string</td><td><code>"auto"</code> (default), <code>"off"</code>, <code>"per-test"</code></td></tr>
                   <tr><td><code>redaction</code></td><td>No</td><td>object</td><td>Report-time redaction of headers, env, captures</td></tr>
-                  <tr><td><code>defaults</code></td><td>No</td><td>object</td><td>Project-wide request defaults (headers, auth, timeout)</td></tr>
+                  <tr><td><code>defaults</code></td><td>No</td><td>object</td><td>Defaults for every request of the file (headers, auth, timeout, <code>compressed</code>) and for <code>tarn bench</code> (<code>bench</code>)</td></tr>
                   <tr><td><code>setup</code></td><td>No</td><td>[step]</td><td>Setup steps run before all tests</td></tr>
                   <tr><td><code>teardown</code></td><td>No</td><td>[step]</td><td>Teardown steps run after all tests</td></tr>
+                  <tr><td><code>after_each</code></td><td>No</td><td>[step]</td><td>Steps run after every test, last of its clean-up; they see that test's captures</td></tr>
                   <tr><td><code>tests</code></td><td>See note</td><td>[test]</td><td>Named test groups (mutually exclusive with <code>steps</code>)</td></tr>
                   <tr><td><code>steps</code></td><td>See note</td><td>[step]</td><td>Flat (unnamed) steps (mutually exclusive with <code>tests</code>)</td></tr>
                 </tbody>
@@ -103,6 +104,9 @@
                   <tr><td><code>if</code></td><td>No</td><td>string</td><td>Skip step unless interpolated expression is truthy</td></tr>
                   <tr><td><code>unless</code></td><td>No</td><td>string</td><td>Skip step if interpolated expression is truthy</td></tr>
                   <tr><td><code>debug</code></td><td>No</td><td>boolean</td><td>Record full response for debugging</td></tr>
+                  <tr><td><code>defer</code></td><td>No</td><td>[step]</td><td>Clean-up registered once this step ran and set its captures; runs when the test ends, last registered first, before the teardown</td></tr>
+                  <tr><td><code>compressed</code></td><td>No</td><td>boolean</td><td>Ask for a <code>gzip</code> / <code>br</code> response and decode it before assertions (default: false)</td></tr>
+                  <tr><td><code>bench</code></td><td>No</td><td>object</td><td>Load and limits for <code>tarn bench</code>: <code>requests</code> or <code>duration</code>, <code>concurrency</code>, <code>rate</code> or <code>ramp_up</code>, <code>warmup</code>, <code>p50</code>, <code>p90</code>, <code>p95</code>, <code>p99</code>, <code>error_rate</code>, <code>rps</code>, <code>data</code></td></tr>
                 </tbody>
               </table>
             </div>

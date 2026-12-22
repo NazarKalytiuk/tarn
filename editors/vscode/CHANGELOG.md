@@ -1,7 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.16.0 — Clean-up steps, benchmark verdicts
 
+- `after_each:` steps (new in Tarn) show in the outline, and capture completion, hover, rename and references know them and the steps of a `defer:`.
+- The benchmark panel showed "ok" when requests failed and no gate was set, ten or a hundred times the real error rate (Tarn reports a percentage, the panel multiplied it by 100), and empty threshold and value columns for gates.
 - `tarn.experimentalLspClient: true` failed in the installed extension with "Cannot find package 'vscode-languageclient'": the bundle left the language client out for `node_modules` to provide, but the VSIX ships none. It is now bundled, and the build fails if the bundle imports anything but `vscode` and Node built-ins. Development runs and the integration tests load the extension from the source folder, where `node_modules` exists, so neither noticed.
 - Requires VS Code 1.91 or later (was 1.90): `vscode-languageclient` 12 needs it.
 - Dependencies: `vscode-languageclient` 9 → 12, `mocha` 12, `vitest` 4, `ovsx` 1.

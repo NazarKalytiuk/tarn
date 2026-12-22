@@ -72,6 +72,11 @@
       "description": "Steps run once after all tests, even on failure. Supports include directives.",
       "items": { "$ref": "#/$defs/StepOrInclude" }
     },
+    "after_each": {
+      "type": "array",
+      "description": "Steps run after every test, after what its steps deferred and its own teardown, whether it passed or failed. They see the setup captures and the test's captures, and are reported with the test's teardown. A failure fails the test. Supports include directives.",
+      "items": { "$ref": "#/$defs/StepOrInclude" }
+    },
     "tests": {
       "type": "object",
       "description": "Named test groups (full format)",
@@ -151,6 +156,84 @@
           "description": "Default delay before each request: milliseconds (500 or 500ms), seconds (2s, 1.5s) or minutes (1m)",
           "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$",
           "examples": ["100ms", "1s"]
+        },
+        "compressed": {
+          "type": "boolean",
+          "description": "Ask for compressed responses (`Accept-Encoding: gzip, br`) and decode them before assertions and captures. Off by default.",
+          "default": false
+        },
+        "bench": {
+          "$ref": "#/$defs/DefaultBenchSettings",
+          "description": "Load and limits `tarn bench` uses for every step of this file. A step's own `bench:` and the command line win."
+        }
+      },
+      "additionalProperties": false
+    },
+    "BenchSettings": {
+      "type": "object",
+      "description": "How `tarn bench` loads a step, and the limits its results must keep",
+      "properties": {
+        "requests": { "type": "integer", "minimum": 1, "description": "How many requests to send (default 100). Not with `duration`." },
+        "duration": { "type": "string", "description": "How long to send requests for. Not with `requests`.", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["30s", "5m"] },
+        "concurrency": { "type": "integer", "minimum": 1, "description": "Requests in flight at a time (default 10)" },
+        "rate": { "type": "string", "description": "Start requests on a fixed schedule: per second (20/s) or minute (90/m). Not with `ramp_up`.", "examples": ["20/s", "90/m"] },
+        "ramp_up": { "type": "string", "description": "Start the workers evenly over this time. Not with `rate`.", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["5s"] },
+        "warmup": { "type": ["integer", "string"], "minimum": 0, "description": "Requests (20) or time (5s) before the measurement", "examples": [20, "5s"] },
+        "p50": { "type": "string", "description": "Limit of the median latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 200ms"] },
+        "p90": { "type": "string", "description": "Limit of the 90th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 500ms"] },
+        "p95": { "type": "string", "description": "Limit of the 95th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 800ms"] },
+        "p99": { "type": "string", "description": "Limit of the 99th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 1.5s"] },
+        "error_rate": { "type": "string", "description": "Limit of the share of failed requests. Without it any failed request fails the benchmark.", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*%?\\s*$", "examples": ["< 1%"] },
+        "rps": { "type": "string", "description": "Limit of the throughput in requests per second", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*$", "examples": ["> 50"] },
+        "data": { "$ref": "#/$defs/BenchData" }
+      },
+      "allOf": [
+        { "not": { "required": ["requests", "duration"] } },
+        { "not": { "required": ["rate", "ramp_up"] } }
+      ],
+      "additionalProperties": false
+    },
+    "DefaultBenchSettings": {
+      "type": "object",
+      "description": "How `tarn bench` loads the steps of the file, and the limits their results must keep",
+      "properties": {
+        "requests": { "type": "integer", "minimum": 1, "description": "How many requests to send (default 100). Not with `duration`." },
+        "duration": { "type": "string", "description": "How long to send requests for. Not with `requests`.", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["30s", "5m"] },
+        "concurrency": { "type": "integer", "minimum": 1, "description": "Requests in flight at a time (default 10)" },
+        "rate": { "type": "string", "description": "Start requests on a fixed schedule: per second (20/s) or minute (90/m). Not with `ramp_up`.", "examples": ["20/s", "90/m"] },
+        "ramp_up": { "type": "string", "description": "Start the workers evenly over this time. Not with `rate`.", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["5s"] },
+        "warmup": { "type": ["integer", "string"], "minimum": 0, "description": "Requests (20) or time (5s) before the measurement", "examples": [20, "5s"] },
+        "p50": { "type": "string", "description": "Limit of the median latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 200ms"] },
+        "p90": { "type": "string", "description": "Limit of the 90th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 500ms"] },
+        "p95": { "type": "string", "description": "Limit of the 95th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 800ms"] },
+        "p99": { "type": "string", "description": "Limit of the 99th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 1.5s"] },
+        "error_rate": { "type": "string", "description": "Limit of the share of failed requests. Without it any failed request fails the benchmark.", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*%?\\s*$", "examples": ["< 1%"] },
+        "rps": { "type": "string", "description": "Limit of the throughput in requests per second", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*$", "examples": ["> 50"] },
+        "data": { "$ref": "#/$defs/BenchData" },
+        "mix": { "type": "object", "description": "Weight of each named test in a `tarn bench --mix` run", "minProperties": 1, "additionalProperties": { "type": "integer", "minimum": 1 }, "examples": [{ "search": 70, "details": 30 }] }
+      },
+      "allOf": [
+        { "not": { "required": ["requests", "duration"] } },
+        { "not": { "required": ["rate", "ramp_up"] } }
+      ],
+      "additionalProperties": false
+    },
+    "BenchData": {
+      "type": "object",
+      "description": "Rows that requests take `{{ data.COLUMN }}` from, one per request, starting again after the last",
+      "required": ["file"],
+      "properties": {
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "description": "CSV file with a header row, or JSON file with an array of objects, relative to the test file",
+          "examples": ["./data/products.csv"]
+        },
+        "order": {
+          "type": "string",
+          "enum": ["sequential", "random"],
+          "description": "Rows in order, or a random one each time (TARN_FAKER_SEED makes it repeatable)",
+          "default": "sequential"
         }
       },
       "additionalProperties": false
@@ -161,9 +244,9 @@
       "properties": {
         "headers": {
           "type": "array",
-          "description": "Case-insensitive header names to redact",
+          "description": "Case-insensitive header names to redact. `*` stands for any characters, so `*-token` covers `X-Access-Token`. A list here replaces the default one.",
           "items": { "type": "string", "minLength": 1 },
-          "default": ["authorization", "cookie", "set-cookie", "x-api-key", "x-auth-token"]
+          "default": ["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "ocp-apim-subscription-key", "*-token"]
         },
         "replacement": {
           "type": "string",
@@ -386,6 +469,19 @@
           "type": "string",
           "description": "Conditionally run this step only when the interpolated expression is falsy (inverse of 'if'). Mutually exclusive with 'if'.",
           "examples": ["{{ capture.already_provisioned }}"]
+        },
+        "defer": {
+          "type": "array",
+          "description": "Clean-up registered once this step has run and set its captures, and not when it is skipped or gets no response. It runs when the test ends (for a setup step, when the file does), before the teardown, the last registered first, and sees the captures as they stood when it was registered. Not allowed in teardown, after_each or another defer. Supports include directives.",
+          "items": { "$ref": "#/$defs/StepOrInclude" }
+        },
+        "compressed": {
+          "type": "boolean",
+          "description": "Ask for a compressed response (`Accept-Encoding: gzip, br`) and decode it before assertions and captures (overrides defaults.compressed and --compressed)."
+        },
+        "bench": {
+          "$ref": "#/$defs/BenchSettings",
+          "description": "Load and limits `tarn bench` uses for this step. `tarn run` only takes the first row of its `data`."
         },
         "debug": {
           "type": "boolean",

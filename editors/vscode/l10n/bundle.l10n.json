@@ -217,6 +217,7 @@
   "clear active environment": "clear active environment",
   "default": "default",
   "gates failed": "gates failed",
+  "requests failed": "requests failed",
   "health check + auth / multipart / polling / multi-user examples": "health check + auth / multipart / polling / multi-user examples",
   "inline `env:` block in this test file": "inline `env:` block in this test file",
   "just the health check and configs — no examples/ folder": "just the health check and configs — no examples/ folder",

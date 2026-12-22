@@ -205,15 +205,16 @@ fn flush_todos(out: &mut String, pending: &mut Vec<Todo>, sink: &mut Vec<Todo>, 
     }
 }
 
+/// Whether a header usually carries a credential: the ones reports mask
+/// by default.
+pub(super) fn is_credential_header(name: &str) -> bool {
+    crate::model::DEFAULT_REDACTED_HEADERS
+        .iter()
+        .any(|pattern| crate::model::header_matches(pattern, name))
+}
+
 fn is_sensitive(name: &str, flagged: &[String]) -> bool {
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "authorization" | "cookie" | "x-api-key" | "x-auth-token"
-    ) {
-        return true;
-    }
-    flagged.iter().any(|h| h.eq_ignore_ascii_case(name))
+    is_credential_header(name) || flagged.iter().any(|h| h.eq_ignore_ascii_case(name))
 }
 
 /// Render a JSON body as a YAML mapping/sequence rooted at `indent`.

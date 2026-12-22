@@ -169,3 +169,46 @@ tests:
     expect(collectVisibleCaptures(broken, 20)).toEqual([]);
   });
 });
+
+const CLEANUP = `name: Cleanup
+after_each:
+  - name: sweep
+    request: { method: GET, url: "http://x/sweep" }
+    capture: { swept: "$.n" }
+  - name: sweep again
+    request: { method: GET, url: "http://x/again" }
+tests:
+  main:
+    steps:
+      - name: create
+        request: { method: POST, url: "http://x/create" }
+        capture: { user_id: "$.id" }
+        defer:
+          - name: undo
+            request: { method: GET, url: "http://x/undo" }
+            capture: { undone: "$.ok" }
+          - name: check
+            request: { method: GET, url: "http://x/check" }
+      - name: later
+        request: { method: POST, url: "http://x/later" }
+        capture: { later_id: "$.id" }
+  other:
+    steps:
+      - name: read
+        request: { method: GET, url: "http://x/read" }
+        capture: { other_id: "$.id" }
+`;
+
+describe("collectVisibleCaptures in clean-up", () => {
+  it.each([
+    ["undo", ["user_id"]],
+    ["check", ["undone", "user_id"]],
+    ["later", ["user_id"]],
+    ["sweep", ["later_id", "other_id", "user_id"]],
+    ["again", ["later_id", "other_id", "swept", "user_id"]],
+  ])("at /%s sees %j", (path, expected) => {
+    const offset = CLEANUP.indexOf(`http://x/${path}"`);
+    const names = collectVisibleCaptures(CLEANUP, offset).map((c) => c.name);
+    expect(names.sort()).toEqual(expected);
+  });
+});

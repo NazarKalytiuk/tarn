@@ -83,7 +83,7 @@ use tarn::env::{self, inline_env_locations_from_source, EnvSource};
 use tarn::outline::{find_capture_declarations, CaptureScope};
 use tarn::parser;
 
-use crate::references::{CaptureScopeOwned, WorkspaceFile};
+use crate::references::{pick_capture_scope, steps_in_scope, CaptureScopeOwned, WorkspaceFile};
 use crate::server::{is_tarn_file_uri, ServerState};
 use crate::token::{
     byte_offset_to_position, position_to_byte_offset, resolve_interpolation_token,
@@ -585,50 +585,8 @@ fn collect_capture_key_names(
     let Ok(test_file) = parser::parse_str(source, Path::new("rename.tarn.yaml")) else {
         return out;
     };
-    let push = |step: &tarn::model::Step, out: &mut HashSet<String>| {
-        for name in step.capture.keys() {
-            out.insert(name.clone());
-        }
-    };
-    match scope {
-        CaptureScope::Setup => {
-            for step in &test_file.setup {
-                push(step, &mut out);
-            }
-        }
-        CaptureScope::Teardown => {
-            for step in &test_file.teardown {
-                push(step, &mut out);
-            }
-        }
-        CaptureScope::FlatSteps => {
-            for step in &test_file.steps {
-                push(step, &mut out);
-            }
-        }
-        CaptureScope::Test(name) => {
-            if let Some(group) = test_file.tests.get(*name) {
-                for step in group.steps.iter().chain(&group.teardown) {
-                    push(step, &mut out);
-                }
-            }
-        }
-        CaptureScope::Any => {
-            for step in &test_file.setup {
-                push(step, &mut out);
-            }
-            for step in &test_file.steps {
-                push(step, &mut out);
-            }
-            for group in test_file.tests.values() {
-                for step in group.steps.iter().chain(&group.teardown) {
-                    push(step, &mut out);
-                }
-            }
-            for step in &test_file.teardown {
-                push(step, &mut out);
-            }
-        }
+    for step in steps_in_scope(&test_file, scope) {
+        out.extend(step.capture.keys().cloned());
     }
     out
 }
@@ -979,43 +937,6 @@ fn collect_env_source_texts(
     }
 
     out
-}
-
-/// Pick the capture scope for a cursor line. Mirrors the
-/// `references::pick_capture_scope` heuristic so all three L2
-/// navigation features agree on which test the cursor lives in.
-fn pick_capture_scope(
-    test_file: &tarn::model::TestFile,
-    cursor_line_one_based: usize,
-) -> CaptureScopeOwned {
-    let mut best: Option<(usize, CaptureScopeOwned)> = None;
-
-    let mut consider = |section: CaptureScopeOwned, steps: &[tarn::model::Step]| {
-        for step in steps {
-            if let Some(loc) = &step.location {
-                if loc.line <= cursor_line_one_based {
-                    let line = loc.line;
-                    match &best {
-                        Some((best_line, _)) if *best_line >= line => {}
-                        _ => {
-                            best = Some((line, section.clone()));
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    consider(CaptureScopeOwned::Setup, &test_file.setup);
-    consider(CaptureScopeOwned::FlatSteps, &test_file.steps);
-    for (test_name, group) in &test_file.tests {
-        consider(CaptureScopeOwned::Test(test_name.clone()), &group.steps);
-        consider(CaptureScopeOwned::Test(test_name.clone()), &group.teardown);
-    }
-    consider(CaptureScopeOwned::Teardown, &test_file.teardown);
-
-    best.map(|(_, scope)| scope)
-        .unwrap_or(CaptureScopeOwned::Any)
 }
 
 #[cfg(test)]

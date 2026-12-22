@@ -150,11 +150,13 @@ pub fn scaffold_from_curl(
     // Always flag `Authorization` / `Cookie` / API key style headers;
     // the emitter also has a built-in sensitive list but mode-specific
     // hints let the TODO text say "we synthesized this from -u".
-    for name in ["Authorization", "Cookie", "X-Api-Key", "X-Auth-Token"] {
-        if request.headers.keys().any(|k| k.eq_ignore_ascii_case(name)) {
-            request.sensitive_headers.push(name.to_string());
-        }
-    }
+    request.sensitive_headers.extend(
+        request
+            .headers
+            .keys()
+            .filter(|name| super::emit::is_credential_header(name))
+            .cloned(),
+    );
     request.sensitive_headers.sort();
     request.sensitive_headers.dedup();
 

@@ -116,8 +116,9 @@ pub struct LintOptions {
 
 /// Iterator-friendly view of every step in a [`TestFile`] paired with a
 /// synthetic `step_path`. Setup and teardown steps, the file's and each
-/// test's (`FILE::TEST::teardown::STEP`), are included so rules see the
-/// whole surface; per-rule logic can filter further.
+/// test's (`FILE::TEST::teardown::STEP`), `after_each:` and deferred
+/// steps (`...::STEP::defer::STEP`) are included so rules see the whole
+/// surface; per-rule logic can filter further.
 ///
 /// `file_path` is the *file-system* path the file was loaded from,
 /// used as the stable prefix in `FILE::TEST::STEP` selectors. Tarn's
@@ -125,27 +126,28 @@ pub struct LintOptions {
 /// the file path — we keep that distinction explicit so selector
 /// output matches what `tarn run --select` expects.
 pub(crate) fn walk_steps<'a>(file: &'a TestFile, file_path: &str) -> Vec<(String, &'a Step)> {
+    fn collect<'a>(prefix: &str, steps: &'a [Step], out: &mut Vec<(String, &'a Step)>) {
+        for step in steps {
+            let path = format!("{prefix}::{}", step.name);
+            let deferred = format!("{path}::defer");
+            out.push((path, step));
+            collect(&deferred, &step.defer, out);
+        }
+    }
     let mut out = Vec::new();
-    for step in &file.setup {
-        out.push((format!("{}::setup::{}", file_path, step.name), step));
-    }
-    for step in &file.steps {
-        out.push((format!("{}::{}", file_path, step.name), step));
-    }
+    collect(&format!("{file_path}::setup"), &file.setup, &mut out);
+    collect(file_path, &file.steps, &mut out);
     for (test_name, group) in &file.tests {
-        for step in &group.steps {
-            out.push((format!("{}::{}::{}", file_path, test_name, step.name), step));
-        }
-        for step in &group.teardown {
-            out.push((
-                format!("{}::{}::teardown::{}", file_path, test_name, step.name),
-                step,
-            ));
-        }
+        let test = format!("{file_path}::{test_name}");
+        collect(&test, &group.steps, &mut out);
+        collect(&format!("{test}::teardown"), &group.teardown, &mut out);
     }
-    for step in &file.teardown {
-        out.push((format!("{}::teardown::{}", file_path, step.name), step));
-    }
+    collect(
+        &format!("{file_path}::after_each"),
+        &file.after_each,
+        &mut out,
+    );
+    collect(&format!("{file_path}::teardown"), &file.teardown, &mut out);
     out
 }
 
@@ -262,5 +264,20 @@ mod tests {
         assert_eq!(Severity::parse_threshold("warn"), Some(Severity::Warning));
         assert_eq!(Severity::parse_threshold("info"), Some(Severity::Info));
         assert_eq!(Severity::parse_threshold("nonsense"), None);
+    }
+
+    #[test]
+    fn walk_steps_visits_after_each_and_deferred_steps() {
+        let file = parser::parse_str(
+            "name: f\nafter_each:\n  - name: s\n    request: { method: GET, url: http://x }\ntests:\n  t:\n    steps:\n      - name: a\n        request: { method: GET, url: http://x }\n        defer:\n          - name: b\n            request: { method: GET, url: http://x }\n",
+            std::path::Path::new("f.tarn.yaml"),
+        )
+        .unwrap();
+        let mut names: Vec<&str> = walk_steps(&file, "f.tarn.yaml")
+            .into_iter()
+            .map(|(_, step)| step.name.as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["a", "b", "s"]);
     }
 }

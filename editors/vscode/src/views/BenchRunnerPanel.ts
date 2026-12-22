@@ -115,16 +115,14 @@ function renderHtml(context: BenchRunContext): string {
       return `<tr>
         <td class="icon ${iconClass}">${icon}</td>
         <td class="mono">${escapeHtml(gate.name)}</td>
-        <td class="mono">${escapeHtml(String(gate.threshold ?? ""))}</td>
-        <td class="mono">${escapeHtml(String(gate.value ?? ""))}</td>
+        <td class="mono">${escapeHtml(String(gate.expected ?? ""))}</td>
+        <td class="mono">${escapeHtml(String(gate.actual ?? ""))}</td>
         <td>${escapeHtml(gate.message ?? "")}</td>
       </tr>`;
     })
     .join("");
   const errorRateClass = result.error_rate === 0 ? "ok" : "bad";
-  const summaryClass = (result.passed_gates ?? result.error_rate === 0)
-    ? "ok"
-    : "bad";
+  const passed = benchPassed(result);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -234,10 +232,12 @@ function renderHtml(context: BenchRunContext): string {
     </div>
     <div class="summary-card">
       <div class="label">${escapeHtml(vscode.l10n.t("Outcome"))}</div>
-      <div class="value ${summaryClass}">${escapeHtml(
+      <div class="value ${passed ? "ok" : "bad"}">${escapeHtml(
         result.passed_gates === false
           ? vscode.l10n.t("gates failed")
-          : vscode.l10n.t("ok"),
+          : passed
+            ? vscode.l10n.t("ok")
+            : vscode.l10n.t("requests failed"),
       )}</div>
     </div>
   </div>
@@ -281,6 +281,12 @@ function renderHtml(context: BenchRunContext): string {
 </html>`;
 }
 
+/** The verdict of a benchmark. Before 0.16 Tarn had no `passed` in the
+ * JSON, and any failed request failed the run. */
+export function benchPassed(result: BenchResult): boolean {
+  return result.passed ?? (result.passed_gates !== false && result.failed === 0);
+}
+
 export function renderBar(label: string, valueMs: number, maxMs: number): string {
   const pct = percentWidth(valueMs, maxMs);
   return `<div class="bar-row">
@@ -309,9 +315,10 @@ export function formatNumber(value: number): string {
   return value.toFixed(2);
 }
 
-export function formatPercent(rate: number): string {
-  if (!Number.isFinite(rate)) return "–";
-  return `${formatNumber(rate * 100)}%`;
+/** `percent` is 0 to 100, as in the `error_rate` of `tarn bench`. */
+export function formatPercent(percent: number): string {
+  if (!Number.isFinite(percent)) return "–";
+  return `${formatNumber(percent)}%`;
 }
 
 export function formatDuration(ms: number): string {

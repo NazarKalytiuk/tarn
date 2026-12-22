@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use serde_json::Value;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 fn interpolation_regex() -> &'static regex::Regex {
     static REGEX: OnceLock<regex::Regex> = OnceLock::new();
@@ -26,9 +26,26 @@ pub struct Context {
     pub env: HashMap<String, String>,
     pub captures: HashMap<String, serde_json::Value>,
     pub optional_unset: HashSet<String>,
+    /// The row `{{ data.COLUMN }}` reads from; empty for a step without
+    /// `bench.data`.
+    pub data: serde_json::Map<String, serde_json::Value>,
+    /// What `{{ $run_id }}` is in this run of the file.
+    pub run_id: RunId,
     /// While [`Context::collect_unresolved`] runs: the expressions that
     /// could not be resolved, in the order met.
     unresolved: RefCell<Option<Vec<String>>>,
+}
+
+/// The value of `{{ $run_id }}`, shared by every clone: made when it is
+/// first read, so a file that does not use it draws nothing from a
+/// seeded generator.
+#[derive(Debug, Clone, Default)]
+pub struct RunId(Arc<OnceLock<String>>);
+
+impl RunId {
+    pub fn get(&self) -> &str {
+        self.0.get_or_init(builtin::new_run_id)
+    }
 }
 
 impl Context {
@@ -46,8 +63,15 @@ impl Context {
             env,
             captures,
             optional_unset,
-            unresolved: RefCell::default(),
+            ..Context::default()
         }
+    }
+
+    /// The same context, in the run of a file whose `{{ $run_id }}` is
+    /// `run_id`.
+    pub fn with_run_id(mut self, run_id: &RunId) -> Self {
+        self.run_id = run_id.clone();
+        self
     }
 
     /// Run `interpolate` and return its result with every `{{ expr }}` it
@@ -79,7 +103,9 @@ impl Context {
 /// Supports:
 ///   - `{{ env.var_name }}` — environment variables
 ///   - `{{ capture.var_name }}` — captured values from previous steps
+///   - `{{ data.column }}` — the request's row of `bench.data`
 ///   - `{{ $builtin }}` — built-in functions ($uuid, $random_hex, etc.)
+///   - `{{ $run_id }}` — one id for the whole run of the file
 ///   - `{{ "text" }}` / `{{ 'text' }}` — the text as it is, so
 ///     `{{ "{{" }}` writes a literal `{{`
 ///
@@ -193,7 +219,18 @@ pub fn unresolved_hint(names: &[String]) -> String {
             sentence
         })
         .collect();
-    if sentences.is_empty() || names.iter().any(|name| !name.trim().starts_with('$')) {
+    let is_data = |name: &str| name.trim().starts_with("data.");
+    if names.iter().any(|name| is_data(name)) {
+        sentences.push(
+            "`data.*` is a column of the `bench: { data: ... }` file of the step or of `defaults:`."
+                .to_string(),
+        );
+    }
+    if sentences.is_empty()
+        || names
+            .iter()
+            .any(|name| !name.trim().starts_with('$') && !is_data(name))
+    {
         sentences.push("Check that prior captures succeeded and env vars are set.".to_string());
     }
     sentences.join(" ")
@@ -314,7 +351,7 @@ pub fn pipeline_source(expr: &str) -> String {
 
 /// Resolve an expression, `SOURCE | transform | ...`, to its value. The
 /// source is `env.NAME` (a string), `capture.NAME` (the captured value),
-/// a `$builtin` call (a string) or a quoted string; the transforms are
+/// `data.COLUMN` (the row's value), a `$builtin` call (a string) or a quoted string; the transforms are
 /// the capture transforms (`to_int`, `first`, ...).
 fn resolve_value(expr: &str, ctx: &Context) -> Result<Value, ()> {
     let mut stages = split_pipeline(expr).into_iter();
@@ -326,6 +363,10 @@ fn resolve_value(expr: &str, ctx: &Context) -> Result<Value, ()> {
             return Err(());
         }
         ctx.captures.get(name).ok_or(())?.clone()
+    } else if let Some(column) = source.strip_prefix("data.") {
+        ctx.data.get(column.trim()).ok_or(())?.clone()
+    } else if source == "$run_id" {
+        Value::String(ctx.run_id.get().to_string())
     } else if source.starts_with('$') {
         Value::String(builtin::evaluate(&source).ok_or(())?)
     } else if let Some(text) = quoted_text(&source) {

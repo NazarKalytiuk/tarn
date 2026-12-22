@@ -80,6 +80,11 @@ pub const BUILTIN_DOCS: &[BuiltinDoc] = &[
         doc: "Generate a random UUID v4 (36 characters, `8-4-4-4-12` format).",
     },
     BuiltinDoc {
+        name: "run_id",
+        signature: "$run_id",
+        doc: "One id for the whole run of the file, the same in every step (12 hex digits). Put it in the names of what the tests create, so clean-up can find it.",
+    },
+    BuiltinDoc {
         name: "uuid_v7",
         signature: "$uuid_v7",
         doc:
@@ -307,6 +312,7 @@ pub enum CapturePhase {
     Setup,
     Test,
     FlatSteps,
+    AfterEach,
     Teardown,
 }
 
@@ -602,6 +608,8 @@ const SCHEMA_KEY_NAMES: &[&str] = &[
     "defaults",
     "setup",
     "teardown",
+    "after_each",
+    "defer",
     "tests",
     "steps",
     "request",
@@ -648,6 +656,7 @@ enum CursorSection<'a> {
     Test(&'a str),
     /// The named test's own `teardown:`.
     TestTeardown(&'a str),
+    AfterEach,
     Teardown,
 }
 
@@ -660,6 +669,10 @@ enum CursorSection<'a> {
 ///   * Within a test, captures from strictly earlier steps are visible.
 ///   * A test's teardown sees every capture of its test's steps, and
 ///     those of its own earlier teardown steps.
+///   * `after_each:` sees the captures of every test and its own earlier
+///     steps.
+///   * A deferred step also sees those of the step that defers it, and of
+///     the deferred ones before it.
 ///   * The file's teardown sees the setup's captures and its own earlier
 ///     ones, as the runner gives it: tests work on copies.
 ///   * Same-step, later-step, and cross-test captures are not visible.
@@ -675,8 +688,7 @@ pub fn collect_visible_captures(
     cursor_line_one_based: usize,
 ) -> Vec<VisibleCapture> {
     let setup_snapshot = collect_step_captures(&test_file.setup, CapturePhase::Setup, None);
-    let Some((section, step_idx)) = closest_preceding_section(test_file, cursor_line_one_based)
-    else {
+    let Some(preceding) = closest_preceding_section(test_file, cursor_line_one_based) else {
         // Cursor is before the first step of any section — only setup
         // captures (of which there are none that "precede" the cursor)
         // would apply. Return the setup snapshot so hovers outside any
@@ -684,7 +696,12 @@ pub fn collect_visible_captures(
         return setup_snapshot;
     };
 
-    match section {
+    let Preceding {
+        section,
+        visible_steps: step_idx,
+        deferred,
+    } = preceding;
+    let mut visible = match section {
         CursorSection::Setup => setup_snapshot
             .into_iter()
             .filter(|c| c.step_index < step_idx)
@@ -726,6 +743,14 @@ pub fn collect_visible_captures(
             );
             out
         }
+        CursorSection::AfterEach => collect_all_captures(test_file)
+            .into_iter()
+            .filter(|c| match c.phase {
+                CapturePhase::AfterEach => c.step_index < step_idx,
+                CapturePhase::Teardown => false,
+                _ => true,
+            })
+            .collect(),
         CursorSection::Teardown => {
             let mut out = setup_snapshot;
             out.extend(
@@ -735,31 +760,69 @@ pub fn collect_visible_captures(
             );
             out
         }
+    };
+    let (phase, test_name) = section.phase();
+    visible.extend(collect_step_captures(deferred, phase, test_name));
+    visible
+}
+
+impl<'a> CursorSection<'a> {
+    /// The phase and test the captures of the section belong to.
+    fn phase(&self) -> (CapturePhase, Option<&'a str>) {
+        match self {
+            CursorSection::Setup => (CapturePhase::Setup, None),
+            CursorSection::FlatSteps => (CapturePhase::FlatSteps, None),
+            CursorSection::Test(name) | CursorSection::TestTeardown(name) => {
+                (CapturePhase::Test, Some(name))
+            }
+            CursorSection::AfterEach => (CapturePhase::AfterEach, None),
+            CursorSection::Teardown => (CapturePhase::Teardown, None),
+        }
     }
 }
 
+/// The step a cursor is in.
+struct Preceding<'a> {
+    section: CursorSection<'a>,
+    /// How many steps of the section have set their captures there.
+    visible_steps: usize,
+    /// In a `defer:`, the deferred steps before the one at the cursor.
+    deferred: &'a [Step],
+}
+
 /// Scan every step vector in the test file and pick the step whose line
-/// is the greatest value ≤ the cursor line. Returns the section that
-/// step belongs to along with its 0-based index within that section.
+/// is the greatest value ≤ the cursor line.
 fn closest_preceding_section<'a>(
     test_file: &'a TestFile,
     cursor_line_one_based: usize,
-) -> Option<(CursorSection<'a>, usize)> {
-    let mut best: Option<(usize, CursorSection<'a>, usize)> = None;
+) -> Option<Preceding<'a>> {
+    let mut best: Option<(usize, Preceding<'a>)> = None;
+    let line_above = |step: &Step| {
+        let line = step.location.as_ref()?.line;
+        (line <= cursor_line_one_based).then_some(line)
+    };
 
-    let mut consider = |section: CursorSection<'a>, steps: &[Step]| {
+    let mut consider = |section: CursorSection<'a>, steps: &'a [Step]| {
         for (idx, step) in steps.iter().enumerate() {
-            if let Some(loc) = &step.location {
-                if loc.line <= cursor_line_one_based {
-                    let line = loc.line;
-                    match &best {
-                        Some((best_line, _, _)) if *best_line >= line => {}
-                        _ => {
-                            best = Some((line, section.clone(), idx));
-                        }
-                    }
-                }
+            let Some(line) = line_above(step) else {
+                continue;
+            };
+            if best.as_ref().is_some_and(|(best, _)| *best >= line) {
+                continue;
             }
+            // Deferred steps follow the name of the step in the source.
+            let deferred = step
+                .defer
+                .iter()
+                .rposition(|step| line_above(step).is_some());
+            best = Some((
+                line,
+                Preceding {
+                    section: section.clone(),
+                    visible_steps: idx + usize::from(deferred.is_some()),
+                    deferred: &step.defer[..deferred.unwrap_or(0)],
+                },
+            ));
         }
     };
 
@@ -772,9 +835,10 @@ fn closest_preceding_section<'a>(
             &group.teardown,
         );
     }
+    consider(CursorSection::AfterEach, &test_file.after_each);
     consider(CursorSection::Teardown, &test_file.teardown);
 
-    best.map(|(_, section, idx)| (section, idx))
+    best.map(|(_, preceding)| preceding)
 }
 
 /// Collect *every* capture declared anywhere in the test file, regardless
@@ -795,6 +859,11 @@ pub fn collect_all_captures(test_file: &TestFile) -> Vec<VisibleCapture> {
             ));
         }
     }
+    out.extend(collect_step_captures(
+        &test_file.after_each,
+        CapturePhase::AfterEach,
+        None,
+    ));
     out.extend(collect_step_captures(
         &test_file.teardown,
         CapturePhase::Teardown,
@@ -1091,6 +1160,7 @@ fn render_capture(name: &str, ctx: &HoverContext) -> String {
 fn format_capture_line(cap: &VisibleCapture) -> String {
     let scope = match (&cap.phase, &cap.test_name) {
         (CapturePhase::Setup, _) => "setup".to_owned(),
+        (CapturePhase::AfterEach, _) => "after_each".to_owned(),
         (CapturePhase::Teardown, _) => "teardown".to_owned(),
         (CapturePhase::FlatSteps, _) => "flat steps".to_owned(),
         (CapturePhase::Test, Some(name)) => format!("test `{name}`"),
@@ -1739,6 +1809,61 @@ teardown:
         let tf = parse_fixture(TEARDOWN_SOURCE);
         let all = collect_all_captures(&tf);
         assert!(all.iter().any(|c| c.name == "untagged"), "{all:?}");
+    }
+
+    const CLEANUP_SOURCE: &str = r#"name: cap-cleanup
+after_each:
+  - name: sweep
+    request: { method: GET, url: http://x }
+    capture: { swept: $.n }
+  - name: sweep-again
+    request: { method: GET, url: http://x }
+tests:
+  main:
+    steps:
+      - name: create
+        request: { method: POST, url: http://x }
+        capture: { user_id: $.id }
+        defer:
+          - name: undo
+            request: { method: GET, url: http://x }
+            capture: { undone: $.ok }
+          - name: check
+            request: { method: GET, url: http://x }
+      - name: later
+        request: { method: POST, url: http://x }
+        capture: { later_id: $.id }
+  other:
+    steps:
+      - name: read
+        request: { method: GET, url: http://x }
+        capture: { other_id: $.id }
+"#;
+
+    #[test]
+    fn a_deferred_step_sees_its_owner_and_the_deferred_steps_before_it() {
+        let tf = parse_fixture(CLEANUP_SOURCE);
+        let defer = &tf.tests["main"].steps[0].defer;
+        let line = |step: &Step| step.location.as_ref().unwrap().line;
+        assert_eq!(visible_names(&tf, line(&defer[0])), ["user_id"]);
+        assert_eq!(visible_names(&tf, line(&defer[1])), ["undone", "user_id"]);
+        // What is deferred runs after the steps that follow.
+        let later = line(&tf.tests["main"].steps[1]);
+        assert_eq!(visible_names(&tf, later), ["user_id"]);
+    }
+
+    #[test]
+    fn after_each_sees_every_test_and_its_own_earlier_steps() {
+        let tf = parse_fixture(CLEANUP_SOURCE);
+        let line = |step: &Step| step.location.as_ref().unwrap().line;
+        assert_eq!(
+            visible_names(&tf, line(&tf.after_each[0])),
+            ["later_id", "other_id", "user_id"]
+        );
+        assert_eq!(
+            visible_names(&tf, line(&tf.after_each[1])),
+            ["later_id", "other_id", "swept", "user_id"]
+        );
     }
 
     #[test]

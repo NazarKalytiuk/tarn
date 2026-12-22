@@ -271,7 +271,7 @@
         },
         "teardown": {
           "type": "array",
-          "description": "The test's own `teardown:` steps, run after its steps however they ended. Present only when the test has a teardown.",
+          "description": "The clean-up of the test, in the order run after its steps however they ended: what its steps deferred (`defer:`), its own `teardown:` steps, the file's `after_each:`. Present only when there is any.",
           "items": { "$ref": "#/$defs/stepResult" }
         },
         "captures": {

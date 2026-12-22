@@ -30,6 +30,8 @@ pub(crate) struct StepLocations {
     /// `"duration"`, `"redirect.url"`, `"header Content-Type"`,
     /// `"body $.name"`).
     pub(crate) assertions: HashMap<String, Location>,
+    /// The steps under this step's `defer:`.
+    pub(crate) deferred: Vec<StepLocations>,
 }
 
 /// Locations collected from a single YAML file, grouped by the section
@@ -38,6 +40,7 @@ pub(crate) struct StepLocations {
 pub(crate) struct FileLocations {
     pub(crate) setup: Vec<StepLocations>,
     pub(crate) teardown: Vec<StepLocations>,
+    pub(crate) after_each: Vec<StepLocations>,
     pub(crate) flat_steps: Vec<StepLocations>,
     pub(crate) tests: HashMap<String, TestLocations>,
 }
@@ -257,6 +260,9 @@ impl<'a> Cursor<'a> {
                         "teardown" => {
                             locations.teardown = self.walk_step_sequence()?;
                         }
+                        "after_each" => {
+                            locations.after_each = self.walk_step_sequence()?;
+                        }
                         "steps" => {
                             locations.flat_steps = self.walk_step_sequence()?;
                         }
@@ -388,6 +394,9 @@ impl<'a> Cursor<'a> {
                         }
                         "assert" => {
                             self.walk_assert_mapping(&mut locations.assertions)?;
+                        }
+                        "defer" => {
+                            locations.deferred = self.walk_step_sequence()?;
                         }
                         _ => {
                             self.skip_node()?;

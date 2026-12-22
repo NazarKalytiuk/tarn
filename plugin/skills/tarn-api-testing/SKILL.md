@@ -118,6 +118,18 @@ tarn diff prev last                   # diff two runs' failure sets (fixed/new/p
 
 `failures`, `rerun --failed`, `inspect`, and `diff` all read the per-run archives under `.tarn/runs/<run_id>/` introduced in NAZ-400/401. They are the preferred failure-triage entry points. See the **Failures-First Loop** section near the top of this file.
 
+### Benchmarks
+
+```bash
+tarn bench FILE --step NAME -n 500 -c 20 --format json   # one step
+tarn bench tests/ --all --export json=before.json        # every step, one table, one exit code
+tarn bench tests/ --all --baseline before.json --fail-on-regression 20%
+tarn bench FILE --scenario TEST --duration 1m            # a whole test per virtual user
+tarn bench FILE --rate 20/s --duration 1m                # fixed request rate
+```
+
+Exit 1 when a limit is not met, or when any request failed and no error-rate limit is set. Read `passed`, `gates[]`, `latency`, `errors[]`; with more than one step, `steps[]`. Load and limits can live in a `bench:` block (see `references/yaml-format.md`). Only benchmark a server the user owns or named.
+
 ### Output formats for agents vs humans
 
 When stdout is not a TTY and no `--format` is set, tarn auto-selects `llm` so piped output is always LLM-digestible without an external parser. When stdout is a TTY, the default is `human`. Pass `--format human` explicitly to force boxed human output into a pipe.
@@ -234,6 +246,8 @@ tests:
 - Must have either `steps` (flat) or `tests` (grouped) — not both
 - `setup` runs once before all tests; `teardown` runs even if tests fail
 - Each test works on a copy of the setup captures: the file's `teardown` never sees a test's captures. Clean up what a test created in that test's own `teardown:` (under `tests.<name>`), which runs after its steps however they ended (fail-fast included), sees their captures, and fails the test when one of its steps fails. Guard the delete with `if: "{{ capture.id }}"` so it is skipped when the create step never captured an id
+- Or put the clean-up on the step that creates: `defer:` holds steps that are registered only when the step ran and set its captures (no `if:` needed) and run when the test ends, last registered first. `after_each:` at the top of the file runs after every test. All of these are reported in the test's `teardown`
+- `{{ $run_id }}` is the same in every step of a file's run: put it in names and emails of created records so a sweep finds exactly this run's
 - Steps within a test are sequential and share captures
 - Each test group is independent
 - Captures preserve JSON types (numbers stay numbers, not strings)
@@ -318,6 +332,7 @@ Use in any string field:
 - `{{ $uuid }}` — UUID v4 (alias for `$uuid_v4`)
 - `{{ $uuid_v4 }}` — random UUID v4
 - `{{ $uuid_v7 }}` — time-ordered UUID v7 (Unix-ms prefix)
+- `{{ $run_id }}` — one id for the whole run of the file (12 hex digits)
 - `{{ $timestamp }}` — Unix epoch seconds
 - `{{ $now_iso }}` — ISO 8601 datetime
 - `{{ $random_hex(8) }}` — random hex string of length N

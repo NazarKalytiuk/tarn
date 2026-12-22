@@ -238,7 +238,7 @@ fn detect_yaml_scope(source: &str, position: Position) -> Option<YamlScope> {
                 (Some("tests"), 0) => {
                     saw_tests_key = Some(indent);
                 }
-                (Some("setup"), _) | (Some("teardown"), _) => {
+                (Some("setup" | "teardown" | "after_each" | "defer"), _) => {
                     // These are step-array parents. Cursor is a step.
                     return Some(YamlScope::Step);
                 }
@@ -370,6 +370,7 @@ pub fn capture_completions(captures: &[VisibleCapture]) -> Vec<CompletionItem> {
         .map(|(name, cap)| {
             let scope_label = match (&cap.phase, &cap.test_name) {
                 (CapturePhase::Setup, _) => "setup".to_owned(),
+                (CapturePhase::AfterEach, _) => "after_each".to_owned(),
                 (CapturePhase::Teardown, _) => "teardown".to_owned(),
                 (CapturePhase::FlatSteps, _) => "this file".to_owned(),
                 (CapturePhase::Test, Some(name)) => format!("test `{name}`"),
@@ -414,6 +415,13 @@ pub fn builtin_completions() -> Vec<CompletionItem> {
             "uuid_v4",
             "$uuid_v4",
             "Generate a random UUID v4.",
+            false,
+        ),
+        builtin_item(
+            "run_id",
+            "run_id",
+            "$run_id",
+            "One id for the whole run of the file, the same in every step.",
             false,
         ),
         builtin_item(

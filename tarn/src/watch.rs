@@ -133,8 +133,9 @@ impl WatchState {
 }
 
 /// Files a test file reads besides itself: its `include:` files, and
-/// the `body_file:` and multipart files of its steps (resolved from the
-/// file's directory, as the runner does). Paths built from templates
+/// the `body_file:`, multipart and `bench.data` files of its steps
+/// (resolved from the file's directory, as the runner does). Paths built
+/// from templates
 /// are left out.
 fn file_dependencies(file: &Path) -> HashSet<PathBuf> {
     let mut dependencies: HashSet<PathBuf> = crate::parser::include_dependencies(file)
@@ -144,22 +145,30 @@ fn file_dependencies(file: &Path) -> HashSet<PathBuf> {
         return dependencies;
     };
     let base_dir = file.parent().unwrap_or(Path::new("."));
-    let steps = test_file
-        .setup
-        .iter()
-        .chain(&test_file.steps)
-        .chain(test_file.tests.values().flat_map(|group| &group.steps))
-        .chain(&test_file.teardown);
-    for request in steps.filter_map(|step| step.request.as_ref()) {
+    let steps: Vec<&crate::model::Step> = crate::lint::walk_steps(&test_file, "")
+        .into_iter()
+        .map(|(_, step)| step)
+        .collect();
+    let requests = steps.iter().filter_map(|step| step.request.as_ref());
+    let request_files = requests.flat_map(|request| {
         let multipart_files = request.multipart.iter().flat_map(|m| &m.files);
-        let referenced = request
+        request
             .body_file
             .iter()
-            .chain(multipart_files.map(|f| &f.path));
-        for path in referenced.filter(|path| !path.contains("{{")) {
-            if let Some(resolved) = canonical_or_original(&base_dir.join(path)) {
-                dependencies.insert(resolved);
-            }
+            .chain(multipart_files.map(|f| &f.path))
+    });
+    let data_files = steps
+        .iter()
+        .filter_map(|step| step.bench.as_ref())
+        .chain(test_file.defaults.iter().filter_map(|d| d.bench.as_ref()))
+        .filter_map(|bench| bench.data.as_ref())
+        .map(|data| &data.file);
+    for path in request_files
+        .chain(data_files)
+        .filter(|path| !path.contains("{{"))
+    {
+        if let Some(resolved) = canonical_or_original(&base_dir.join(path)) {
+            dependencies.insert(resolved);
         }
     }
     dependencies
@@ -449,5 +458,26 @@ mod tests {
         assert!(state
             .apply(&[notes], &|| panic!("no discovery expected"))
             .is_empty());
+    }
+
+    #[test]
+    fn a_file_depends_on_its_bench_data_and_the_files_of_deferred_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["own.csv", "shared.json", "undo.json"] {
+            std::fs::write(dir.path().join(name), "[]").unwrap();
+        }
+        let file = dir.path().join("a.tarn.yaml");
+        std::fs::write(
+            &file,
+            "name: a\ndefaults: { bench: { data: { file: shared.json } } }\nsteps:\n  - name: s\n    request: { method: GET, url: 'http://x' }\n    bench: { data: { file: own.csv } }\n    defer:\n      - name: undo\n        request: { method: POST, url: 'http://x', body_file: undo.json }\n",
+        )
+        .unwrap();
+        let dependencies = file_dependencies(&file);
+        for name in ["own.csv", "shared.json", "undo.json"] {
+            assert!(
+                dependencies.iter().any(|path| path.ends_with(name)),
+                "{name}: {dependencies:?}"
+            );
+        }
     }
 }

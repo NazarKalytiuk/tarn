@@ -80,6 +80,7 @@
                   <tr><td><code>--proxy &lt;URL&gt;</code></td><td>Proxy URL</td></tr>
                   <tr><td><code>--cacert &lt;FILE&gt;</code></td><td>Custom CA bundle</td></tr>
                   <tr><td><code>--cert &lt;FILE&gt;</code> / <code>--key &lt;FILE&gt;</code></td><td>Client certificates</td></tr>
+                  <tr><td><code>--compressed</code></td><td>Ask for compressed responses and decode them before assertions</td></tr>
                   <tr><td><code>--agent</code></td><td>Emit AgentReport JSON for MCP/automation</td></tr>
                 </tbody>
               </table>
@@ -266,7 +267,7 @@
             </div>
 
             <h2 id="tarn-bench">tarn bench</h2>
-            <p><strong>Purpose:</strong> Benchmark a test step with concurrent requests. The file's <code>setup:</code> runs once first (so the step can use its captures), <code>teardown:</code> once at the end. Each request is built and interpolated exactly like <code>tarn run</code> builds it, and every response is checked against the step's full <code>assert:</code> block. A step without <code>assert.status</code> counts 4xx/5xx responses as failures.</p>
+            <p><strong>Purpose:</strong> Benchmark one step, every step, or whole tests with concurrent requests. The file's <code>setup:</code> runs once first (so the step can use its captures), <code>teardown:</code> once at the end. Each request is built and interpolated exactly like <code>tarn run</code> builds it, and every response is checked against the step's full <code>assert:</code> block. A step without <code>assert.status</code> counts 4xx/5xx responses as failures. Load, limits and data can also be set in a <code>bench:</code> block of the step or of <code>defaults:</code>; flags win.</p>
             <div class="table-wrap">
               <table class="table">
                 <thead>
@@ -276,23 +277,36 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td><code>PATH</code></td><td>Test file (required)</td></tr>
-                  <tr><td><code>-n, --requests &lt;N&gt;</code></td><td>Total requests (default 100)</td></tr>
-                  <tr><td><code>-c, --concurrency &lt;N&gt;</code></td><td>Concurrent workers (default 10)</td></tr>
+                  <tr><td><code>PATH...</code></td><td>Test file (required); with <code>--all</code> also directories and globs</td></tr>
                   <tr><td><code>--test &lt;NAME&gt;</code></td><td>Named test containing the step (default: flat <code>steps:</code>, else the first test)</td></tr>
                   <tr><td><code>--step &lt;INDEX|NAME&gt;</code></td><td>Step to benchmark: 0-based index or exact name (default 0)</td></tr>
-                  <tr><td><code>--ramp-up &lt;DURATION&gt;</code></td><td>Ramp-up duration, e.g. <code>5s</code>, <code>1.5s</code>, <code>500ms</code></td></tr>
-                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>human</code> (default), <code>json</code> or <code>csv</code></td></tr>
-                  <tr><td><code>--export &lt;FORMAT=PATH&gt;</code></td><td>Also write <code>json</code>, <code>csv</code> or <code>human</code> output to a file (repeatable)</td></tr>
-                  <tr><td><code>--var</code>, <code>--env</code></td><td>Same as <code>tarn run</code></td></tr>
+                  <tr><td><code>--all</code></td><td>Benchmark every step, one after another, with one setup and teardown per file</td></tr>
+                  <tr><td><code>--tag &lt;TAGS&gt;</code>, <code>--select &lt;SELECTOR&gt;</code></td><td>Narrow <code>--all</code>, as in <code>tarn run</code></td></tr>
+                  <tr><td><code>--scenario &lt;TEST&gt;</code></td><td>Run a whole named test per virtual user, with its own captures and cookies</td></tr>
+                  <tr><td><code>--mix=&lt;TEST=WEIGHT,...&gt;</code></td><td>Run several named tests by weight; without a value, <code>defaults.bench.mix</code></td></tr>
+                  <tr><td><code>-n, --requests &lt;N&gt;</code></td><td>Total requests (default 100)</td></tr>
+                  <tr><td><code>--duration &lt;DURATION&gt;</code></td><td>Send requests for this long instead</td></tr>
+                  <tr><td><code>-c, --concurrency &lt;N&gt;</code></td><td>Requests in flight at a time (default 10)</td></tr>
+                  <tr><td><code>--ramp-up &lt;DURATION&gt;</code></td><td>Start the workers evenly over this time, e.g. <code>5s</code>, <code>500ms</code></td></tr>
+                  <tr><td><code>--rate &lt;RATE&gt;</code></td><td>Start requests on a fixed schedule: <code>20/s</code>, <code>90/m</code></td></tr>
+                  <tr><td><code>--warmup &lt;N|DURATION&gt;</code></td><td>Requests or time before the measurement, left out of the results</td></tr>
                   <tr><td><code>--fail-under-rps &lt;N&gt;</code></td><td>Fail if throughput below N req/s</td></tr>
-                  <tr><td><code>--fail-above-error-rate &lt;PCT&gt;</code></td><td>Fail if the share of failed requests is above PCT percent</td></tr>
+                  <tr><td><code>--fail-above-error-rate &lt;PCT&gt;</code></td><td>Fail if the share of failed requests is above PCT percent; without it any failed request fails the run</td></tr>
                   <tr><td><code>--fail-above-p95-ms &lt;N&gt;</code></td><td>Fail if p95 latency above N ms</td></tr>
                   <tr><td><code>--fail-above-p99-ms &lt;N&gt;</code></td><td>Fail if p99 latency above N ms</td></tr>
-                  <tr><td><code>--proxy</code>, <code>--cacert</code>, <code>--insecure</code>, <code>--http2</code>, …</td><td>Same transport flags as <code>tarn run</code></td></tr>
+                  <tr><td><code>--baseline &lt;PATH&gt;</code></td><td>Compare with the results of an earlier <code>--export json=PATH</code></td></tr>
+                  <tr><td><code>--fail-on-regression &lt;PERCENT&gt;</code></td><td>Fail if a metric is worse than the baseline by more than this</td></tr>
+                  <tr><td><code>--regression-floor &lt;DURATION&gt;</code></td><td>Latency changes up to this are never a regression (default <code>10ms</code>)</td></tr>
+                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>human</code> (default), <code>json</code> or <code>csv</code></td></tr>
+                  <tr><td><code>--export &lt;KIND=PATH&gt;</code></td><td>Also write <code>json</code>, <code>csv</code> or <code>human</code> output to a file, or <code>raw</code>: one CSV line per request (repeatable)</td></tr>
+                  <tr><td><code>--interval &lt;DURATION&gt;</code></td><td>Length of the intervals of the JSON time series (default <code>1s</code>)</td></tr>
+                  <tr><td><code>--no-progress</code></td><td>Do not show the state of the run on the terminal</td></tr>
+                  <tr><td><code>--var</code>, <code>--env</code></td><td>Same as <code>tarn run</code></td></tr>
+                  <tr><td><code>--proxy</code>, <code>--cacert</code>, <code>--insecure</code>, <code>--http2</code>, <code>--compressed</code>, …</td><td>Same transport flags as <code>tarn run</code></td></tr>
                 </tbody>
               </table>
             </div>
+            <p>Exit code 1 when a limit is not met, or when a request failed and no error-rate limit is set; 130 after Ctrl-C, with a report of what was measured.</p>
             <p><strong>Examples:</strong></p>
             <div class="code-block">
               <div class="code-block__header">
@@ -301,8 +315,9 @@
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
               <pre><span class="prompt">$</span> tarn bench tests/endpoint.tarn.yaml <span class="flag">-n</span> <span class="value">1000</span> <span class="flag">-c</span> <span class="value">20</span>
-<span class="prompt">$</span> tarn bench tests/endpoint.tarn.yaml <span class="flag">--step</span> <span class="value">0</span> <span class="flag">--format</span> <span class="value">json</span>
-<span class="prompt">$</span> tarn bench tests/endpoint.tarn.yaml <span class="flag">--fail-under-rps</span> <span class="value">500</span></pre>
+<span class="prompt">$</span> tarn bench tests/ <span class="flag">--all</span> <span class="flag">--duration</span> <span class="value">30s</span> <span class="flag">--export</span> <span class="value">json=before.json</span>
+<span class="prompt">$</span> tarn bench tests/ <span class="flag">--all</span> <span class="flag">--baseline</span> <span class="value">before.json</span> <span class="flag">--fail-on-regression</span> <span class="value">20%</span>
+<span class="prompt">$</span> tarn bench tests/shop.tarn.yaml <span class="flag">--scenario</span> <span class="value">checkout</span> <span class="flag">--rate</span> <span class="value">5/s</span> <span class="flag">--duration</span> <span class="value">1m</span></pre>
             </div>
 
             <h2 id="tarn-failures">tarn failures</h2>

@@ -4,7 +4,6 @@ use indexmap::IndexMap;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -17,8 +16,11 @@ pub struct HttpResponse {
     pub headers: HashMap<String, String>,
     /// Raw headers preserving duplicates (e.g., multiple Set-Cookie)
     pub raw_headers: Vec<(String, String)>,
-    /// Raw response body bytes before any text/JSON normalization.
+    /// Raw response body bytes before any text/JSON normalization
+    /// (decompressed, when the request asked for compression).
     pub body_bytes: Vec<u8>,
+    /// Size of the body as received, before decompression.
+    pub wire_bytes: u64,
     pub body: serde_json::Value,
     pub duration_ms: u64,
     pub timings: ResponseTimings,
@@ -39,6 +41,8 @@ pub struct RequestTransportOptions {
     pub connect_timeout_ms: Option<u64>,
     pub follow_redirects: Option<bool>,
     pub max_redirs: Option<u32>,
+    /// Decode a `gzip` or `br` response body.
+    pub decompress: bool,
 }
 
 #[derive(Debug)]
@@ -98,48 +102,23 @@ fn build_blocking_client(
     config: &HttpTransportConfig,
     connect_timeout_ms: Option<u64>,
 ) -> Result<reqwest::blocking::Client, TarnError> {
-    let options = RequestTransportOptions {
-        connect_timeout_ms,
-        follow_redirects: Some(false),
-        ..RequestTransportOptions::default()
-    };
-    apply_transport_config(reqwest::blocking::Client::builder(), config, options, None)?
-        .build()
-        .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
-}
-
-pub fn build_async_client(config: &HttpTransportConfig) -> Result<reqwest::Client, TarnError> {
-    build_async_client_with_timeout(config, None)
-}
-
-pub fn build_async_client_with_timeout(
-    config: &HttpTransportConfig,
-    timeout: Option<std::time::Duration>,
-) -> Result<reqwest::Client, TarnError> {
-    let builder = apply_transport_config(
-        reqwest::Client::builder(),
+    apply_transport_config(
+        reqwest::blocking::Client::builder(),
         config,
-        RequestTransportOptions::default(),
-        None,
-    )?;
-    let builder = if let Some(timeout) = timeout {
-        builder.timeout(timeout)
-    } else {
-        builder
-    };
-
-    builder
-        .build()
-        .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
+        connect_timeout_ms,
+    )?
+    .build()
+    .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
 }
 
-/// Async client honouring a step's redirect and connect-timeout options,
-/// for `tarn bench`. Per-request timeouts are applied on each request.
-pub fn build_async_client_for_request(
+/// Async client for [`send_async`], which follows redirects itself like
+/// [`send`]. Of a step's options only the connect timeout belongs to the
+/// client; the others are applied to each request.
+pub fn build_async_client(
     config: &HttpTransportConfig,
-    options: RequestTransportOptions,
+    connect_timeout_ms: Option<u64>,
 ) -> Result<reqwest::Client, TarnError> {
-    apply_transport_config(reqwest::Client::builder(), config, options, None)?
+    apply_transport_config(reqwest::Client::builder(), config, connect_timeout_ms)?
         .build()
         .map_err(|e| TarnError::Http(format!("Failed to build HTTP client: {}", e)))
 }
@@ -210,36 +189,6 @@ pub fn async_multipart_form(
     Ok(form)
 }
 
-/// Turn an async response into an [`HttpResponse`], reading the body.
-pub async fn parse_async_response(
-    response: reqwest::Response,
-    ttfb_ms: u64,
-) -> Result<HttpResponse, TarnError> {
-    let final_url = response.url().to_string();
-    let status = response.status().as_u16();
-    let (headers, raw_headers) = collect_headers(response.headers());
-
-    let body_start = Instant::now();
-    let body_bytes = response
-        .bytes()
-        .await
-        .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
-        .to_vec();
-    let body_read_ms = body_start.elapsed().as_millis() as u64;
-    Ok(build_response(
-        ResponseParts {
-            status,
-            url: final_url,
-            redirect_count: 0,
-            headers,
-            raw_headers,
-            body_bytes,
-        },
-        ttfb_ms,
-        body_read_ms,
-    ))
-}
-
 fn apply_proxy_to_builder<B>(builder: B, config: &HttpTransportConfig) -> Result<B, TarnError>
 where
     B: TransportConfigurable,
@@ -258,47 +207,24 @@ where
     }
 }
 
+/// Proxy, TLS and connect timeout; redirects are never followed by the
+/// client, see [`send`].
 fn apply_transport_config<B>(
     builder: B,
     config: &HttpTransportConfig,
-    options: RequestTransportOptions,
-    redirect_count: Option<Arc<AtomicU32>>,
+    connect_timeout_ms: Option<u64>,
 ) -> Result<B, TarnError>
 where
     B: TransportConfigurable,
 {
-    let builder = apply_proxy_to_builder(
-        builder.redirect(redirect_policy(options, redirect_count)),
-        config,
-    )?;
-    let builder = if let Some(connect_timeout) = options.connect_timeout_ms {
+    let builder =
+        apply_proxy_to_builder(builder.redirect(reqwest::redirect::Policy::none()), config)?;
+    let builder = if let Some(connect_timeout) = connect_timeout_ms {
         builder.connect_timeout(std::time::Duration::from_millis(connect_timeout))
     } else {
         builder
     };
     apply_tls_to_builder(builder, config)
-}
-
-fn redirect_policy(
-    options: RequestTransportOptions,
-    redirect_count: Option<Arc<AtomicU32>>,
-) -> reqwest::redirect::Policy {
-    if matches!(options.follow_redirects, Some(false)) {
-        reqwest::redirect::Policy::none()
-    } else if let Some(redirect_count) = redirect_count {
-        let max_redirs = options.max_redirs.unwrap_or(10) as usize;
-        reqwest::redirect::Policy::custom(move |attempt| {
-            let followed = attempt.previous().len() as u32;
-            redirect_count.store(followed, Ordering::Relaxed);
-            if attempt.previous().len() > max_redirs {
-                attempt.error("too many redirects")
-            } else {
-                attempt.follow()
-            }
-        })
-    } else {
-        reqwest::redirect::Policy::limited(options.max_redirs.unwrap_or(10) as usize)
-    }
 }
 
 fn apply_http_version(
@@ -570,6 +496,109 @@ pub struct CookieSession<'a> {
     pub manages_cookie_header: bool,
 }
 
+/// A request on its way through redirects: what the next hop sends.
+struct Hop<'r> {
+    /// The URL the caller asked for, named in errors.
+    requested: &'r str,
+    method: reqwest::Method,
+    url: reqwest::Url,
+    headers: HashMap<String, String>,
+    /// A redirect turned the request into a `GET` without a body.
+    body_dropped: bool,
+    redirects: u32,
+}
+
+impl<'r> Hop<'r> {
+    fn first(
+        method: &str,
+        url: &'r str,
+        headers: &HashMap<String, String>,
+    ) -> Result<Self, TarnError> {
+        Ok(Self {
+            requested: url,
+            method: parse_http_method(method)?,
+            url: reqwest::Url::parse(url)
+                .map_err(|e| TarnError::Http(format!("Invalid URL '{}': {}", url, e)))?,
+            headers: headers.clone(),
+            body_dropped: false,
+            redirects: 0,
+        })
+    }
+
+    /// Turn a redirect response into the next hop; `false` when the
+    /// response is the final one.
+    fn follow(
+        &mut self,
+        status: reqwest::StatusCode,
+        response_headers: &reqwest::header::HeaderMap,
+        options: RequestTransportOptions,
+        cookies: &mut Option<CookieSession<'_>>,
+    ) -> Result<bool, TarnError> {
+        let location = response_headers
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok());
+        let follow = options.follow_redirects != Some(false) && status.is_redirection();
+        let Some(location) = location.filter(|_| follow) else {
+            return Ok(false);
+        };
+        let next = self.url.join(location).map_err(|e| {
+            TarnError::Http(format!(
+                "Invalid redirect Location '{}' from {}: {}",
+                location, self.url, e
+            ))
+        })?;
+
+        let max_redirs = options.max_redirs.unwrap_or(DEFAULT_MAX_REDIRS);
+        if self.redirects >= max_redirs {
+            return Err(TarnError::Http(format!(
+                "Too many redirects for {} (more than {}). Check the URL or server configuration.",
+                self.requested, max_redirs
+            )));
+        }
+        self.redirects += 1;
+
+        if let Some(session) = cookies.as_mut() {
+            let (_, raw_headers) = collect_headers(response_headers);
+            session
+                .jar
+                .capture_from_response(self.url.as_str(), &raw_headers);
+        }
+
+        let drops_body = match status.as_u16() {
+            301 | 302 => self.method == reqwest::Method::POST,
+            303 => self.method != reqwest::Method::HEAD,
+            _ => false,
+        };
+        if drops_body {
+            if self.method != reqwest::Method::HEAD {
+                self.method = reqwest::Method::GET;
+            }
+            self.body_dropped = true;
+            self.headers.retain(|name, _| {
+                !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("content-length")
+            });
+        }
+
+        if next.origin() != self.url.origin() {
+            self.headers.retain(|name, _| {
+                !name.eq_ignore_ascii_case("authorization")
+                    && !name.eq_ignore_ascii_case("proxy-authorization")
+                    && !name.eq_ignore_ascii_case("cookie")
+            });
+        }
+        if let Some(session) = cookies.as_ref().filter(|s| s.manages_cookie_header) {
+            self.headers
+                .retain(|name, _| !name.eq_ignore_ascii_case("cookie"));
+            if let Some(cookie) = session.jar.cookie_header(next.as_str()) {
+                self.headers.insert("Cookie".to_string(), cookie);
+            }
+        }
+        self.url = next;
+        Ok(true)
+    }
+}
+
 /// Send a request, following redirects the way browsers do.
 ///
 /// Redirects are followed here rather than inside reqwest so that each
@@ -591,95 +620,185 @@ pub fn send(
     mut cookies: Option<CookieSession<'_>>,
 ) -> Result<HttpResponse, TarnError> {
     let request_client = client.client_for(options)?;
-    let follow = options.follow_redirects != Some(false);
-    let max_redirs = options.max_redirs.unwrap_or(DEFAULT_MAX_REDIRS);
-
-    let mut method = parse_http_method(method)?;
-    let mut current = reqwest::Url::parse(url)
-        .map_err(|e| TarnError::Http(format!("Invalid URL '{}': {}", url, e)))?;
-    let mut headers = headers.clone();
-    let mut body = body;
-    let mut redirects: u32 = 0;
+    let mut hop = Hop::first(method, url, headers)?;
     let start = Instant::now();
 
     loop {
-        let mut builder = request_client.request(method.clone(), current.clone());
+        let mut builder = request_client.request(hop.method.clone(), hop.url.clone());
         builder = apply_http_version(builder, client.config.http_version);
         if let Some(ms) = options.timeout_ms {
             builder = builder.timeout(std::time::Duration::from_millis(ms));
         }
-        builder = apply_body(builder, &headers, body)?;
+        let body = if hop.body_dropped {
+            RequestBody::Empty
+        } else {
+            body
+        };
+        builder = apply_body(builder, &hop.headers, body)?;
 
         let response = builder.send().map_err(|e| enhance_http_error(url, &e))?;
-        let status = response.status();
-        let location = response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string);
-
-        let next = match (follow && status.is_redirection(), location) {
-            (true, Some(location)) => current.join(&location).map_err(|e| {
-                TarnError::Http(format!(
-                    "Invalid redirect Location '{}' from {}: {}",
-                    location, current, e
-                ))
-            })?,
-            _ => {
-                let ttfb_ms = start.elapsed().as_millis() as u64;
-                return parse_response(response, ttfb_ms, redirects);
-            }
-        };
-
-        if redirects >= max_redirs {
-            return Err(TarnError::Http(format!(
-                "Too many redirects for {} (more than {}). Check the URL or server configuration.",
-                url, max_redirs
-            )));
+        if !hop.follow(response.status(), response.headers(), options, &mut cookies)? {
+            let ttfb_ms = start.elapsed().as_millis() as u64;
+            return parse_response(response, ttfb_ms, hop.redirects, options.decompress);
         }
-        redirects += 1;
-
-        if let Some(session) = cookies.as_mut() {
-            let (_, raw_headers) = collect_headers(response.headers());
-            session
-                .jar
-                .capture_from_response(current.as_str(), &raw_headers);
-        }
-
-        let drops_body = match status.as_u16() {
-            301 | 302 => method == reqwest::Method::POST,
-            303 => method != reqwest::Method::HEAD,
-            _ => false,
-        };
-        if drops_body {
-            if method != reqwest::Method::HEAD {
-                method = reqwest::Method::GET;
-            }
-            body = RequestBody::Empty;
-            headers.retain(|name, _| {
-                !name.eq_ignore_ascii_case("content-type")
-                    && !name.eq_ignore_ascii_case("content-length")
-            });
-        }
-
-        if next.origin() != current.origin() {
-            headers.retain(|name, _| {
-                !name.eq_ignore_ascii_case("authorization")
-                    && !name.eq_ignore_ascii_case("proxy-authorization")
-                    && !name.eq_ignore_ascii_case("cookie")
-            });
-        }
-        if let Some(session) = cookies.as_ref().filter(|s| s.manages_cookie_header) {
-            headers.retain(|name, _| !name.eq_ignore_ascii_case("cookie"));
-            if let Some(cookie) = session.jar.cookie_header(next.as_str()) {
-                headers.insert("Cookie".to_string(), cookie);
-            }
-        }
-
         // Drain the redirect body so the connection can be reused.
         let _ = response.bytes();
-        current = next;
     }
+}
+
+/// Body of a request sent with [`send_async`], owned so the request can
+/// move to another task.
+#[derive(Debug, Clone)]
+pub enum OwnedBody {
+    Empty,
+    Json(serde_json::Value),
+    /// Bytes sent as they are, under the request's own `Content-Type`.
+    Raw(Vec<u8>),
+    Form(IndexMap<String, String>),
+    Multipart {
+        body: MultipartBody,
+        files: Arc<Vec<LoadedFilePart>>,
+    },
+}
+
+/// [`send`] on the async client, for `tarn bench`.
+pub async fn send_async(
+    client: &reqwest::Client,
+    (method, url): (&str, &str),
+    headers: &HashMap<String, String>,
+    body: &OwnedBody,
+    options: RequestTransportOptions,
+    http_version: Option<HttpVersionPreference>,
+    mut cookies: Option<CookieSession<'_>>,
+) -> Result<HttpResponse, TarnError> {
+    let mut hop = Hop::first(method, url, headers)?;
+    let start = Instant::now();
+
+    loop {
+        let mut builder = client.request(hop.method.clone(), hop.url.clone());
+        builder = match http_version {
+            Some(HttpVersionPreference::Http1_1) => builder.version(reqwest::Version::HTTP_11),
+            Some(HttpVersionPreference::Http2) => builder.version(reqwest::Version::HTTP_2),
+            None => builder,
+        };
+        if let Some(ms) = options.timeout_ms {
+            builder = builder.timeout(std::time::Duration::from_millis(ms));
+        }
+        let body = if hop.body_dropped {
+            &OwnedBody::Empty
+        } else {
+            body
+        };
+        builder = apply_async_body(builder, &hop.headers, body)?;
+
+        let response = builder
+            .send()
+            .await
+            .map_err(|e| enhance_http_error(url, &e))?;
+        if hop.follow(response.status(), response.headers(), options, &mut cookies)? {
+            // Drain the redirect body so the connection can be reused.
+            let _ = response.bytes().await;
+            continue;
+        }
+
+        let ttfb_ms = start.elapsed().as_millis() as u64;
+        let final_url = response.url().to_string();
+        let status = response.status().as_u16();
+        let (headers, raw_headers) = collect_headers(response.headers());
+        let body_start = Instant::now();
+        let body_bytes = response
+            .bytes()
+            .await
+            .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
+            .to_vec();
+        let body_read_ms = body_start.elapsed().as_millis() as u64;
+        return build_response(
+            ResponseParts {
+                status,
+                url: final_url,
+                redirect_count: hop.redirects,
+                headers,
+                raw_headers,
+                body_bytes,
+            },
+            ttfb_ms,
+            body_read_ms,
+            options.decompress,
+        );
+    }
+}
+
+fn apply_async_body(
+    mut builder: reqwest::RequestBuilder,
+    headers: &HashMap<String, String>,
+    body: &OwnedBody,
+) -> Result<reqwest::RequestBuilder, TarnError> {
+    let is_multipart = matches!(body, OwnedBody::Multipart { .. });
+    for (key, value) in headers {
+        // reqwest sets the multipart Content-Type with its boundary.
+        if is_multipart && key.eq_ignore_ascii_case("content-type") {
+            continue;
+        }
+        builder = builder.header(key, value);
+    }
+    Ok(match body {
+        OwnedBody::Empty => builder,
+        OwnedBody::Json(value) => builder.json(value),
+        OwnedBody::Raw(bytes) => builder.body(bytes.clone()),
+        OwnedBody::Form(form) => builder.body(encode_form_body(form)?),
+        OwnedBody::Multipart { body, files } => {
+            builder.multipart(async_multipart_form(body, files)?)
+        }
+    })
+}
+
+/// The compressed encodings a `compressed: true` request asks for.
+pub const ACCEPTED_ENCODINGS: &str = "gzip, br";
+
+/// Ask for a compressed response, unless the request sets its own
+/// `Accept-Encoding`.
+pub fn accept_compressed(headers: &mut HashMap<String, String>) {
+    if !headers
+        .keys()
+        .any(|name| name.eq_ignore_ascii_case("accept-encoding"))
+    {
+        headers.insert("Accept-Encoding".into(), ACCEPTED_ENCODINGS.into());
+    }
+}
+
+/// Undo the `Content-Encoding` of a response body, the last encoding
+/// applied first. An encoding Tarn does not ask for is left in place.
+fn decompress(mut body: Vec<u8>, raw_headers: &[(String, String)]) -> Result<Vec<u8>, TarnError> {
+    use std::io::Read;
+
+    if body.is_empty() {
+        return Ok(body);
+    }
+    let encodings: Vec<String> = raw_headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("content-encoding"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(|encoding| encoding.trim().to_ascii_lowercase())
+        .collect();
+    for encoding in encodings.iter().rev() {
+        let mut decoded = Vec::new();
+        match encoding.as_str() {
+            "gzip" | "x-gzip" => {
+                flate2::read::MultiGzDecoder::new(body.as_slice()).read_to_end(&mut decoded)
+            }
+            "br" => brotli_decompressor::Decompressor::new(body.as_slice(), 4096)
+                .read_to_end(&mut decoded),
+            "identity" => continue,
+            _ => return Ok(body),
+        }
+        .map_err(|e| {
+            TarnError::Http(format!(
+                "Failed to decode the {encoding} response body: {e}"
+            ))
+        })?;
+        body = decoded;
+    }
+    Ok(body)
 }
 
 const DEFAULT_MAX_REDIRS: u32 = 10;
@@ -814,6 +933,7 @@ fn parse_response(
     response: reqwest::blocking::Response,
     ttfb_ms: u64,
     redirect_count: u32,
+    decode: bool,
 ) -> Result<HttpResponse, TarnError> {
     let final_url = response.url().to_string();
     let status = response.status().as_u16();
@@ -825,7 +945,7 @@ fn parse_response(
         .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
         .to_vec();
     let body_read_ms = body_start.elapsed().as_millis() as u64;
-    Ok(build_response(
+    build_response(
         ResponseParts {
             status,
             url: final_url,
@@ -836,7 +956,8 @@ fn parse_response(
         },
         ttfb_ms,
         body_read_ms,
-    ))
+        decode,
+    )
 }
 
 type HeaderMaps = (HashMap<String, String>, Vec<(String, String)>);
@@ -865,9 +986,14 @@ struct ResponseParts {
     body_bytes: Vec<u8>,
 }
 
-/// Assemble an [`HttpResponse`], decoding the body as JSON when it parses
-/// and as a string otherwise.
-fn build_response(parts: ResponseParts, ttfb_ms: u64, body_read_ms: u64) -> HttpResponse {
+/// Assemble an [`HttpResponse`], decompressing the body when `decode` is
+/// set, and reading it as JSON when it parses and as a string otherwise.
+fn build_response(
+    parts: ResponseParts,
+    ttfb_ms: u64,
+    body_read_ms: u64,
+    decode: bool,
+) -> Result<HttpResponse, TarnError> {
     let ResponseParts {
         status,
         url,
@@ -876,6 +1002,12 @@ fn build_response(parts: ResponseParts, ttfb_ms: u64, body_read_ms: u64) -> Http
         raw_headers,
         body_bytes,
     } = parts;
+    let wire_bytes = body_bytes.len() as u64;
+    let body_bytes = if decode {
+        decompress(body_bytes, &raw_headers)?
+    } else {
+        body_bytes
+    };
     let total_ms = ttfb_ms.saturating_add(body_read_ms);
     let body: serde_json::Value = if body_bytes.is_empty() {
         serde_json::Value::Null
@@ -883,13 +1015,14 @@ fn build_response(parts: ResponseParts, ttfb_ms: u64, body_read_ms: u64) -> Http
         let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
         serde_json::from_str(&body_text).unwrap_or(serde_json::Value::String(body_text))
     };
-    HttpResponse {
+    Ok(HttpResponse {
         status,
         url,
         redirect_count,
         headers,
         raw_headers,
         body_bytes,
+        wire_bytes,
         body,
         duration_ms: total_ms,
         timings: ResponseTimings {
@@ -899,7 +1032,7 @@ fn build_response(parts: ResponseParts, ttfb_ms: u64, body_read_ms: u64) -> Http
             connect_ms: None,
             tls_ms: None,
         },
-    }
+    })
 }
 
 /// Produce actionable error messages from reqwest errors.
@@ -1472,5 +1605,64 @@ mod tests {
         });
 
         assert!(result.is_ok());
+    }
+
+    fn gzip(bytes: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(bytes).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn encoded_as(value: &str) -> Vec<(String, String)> {
+        vec![("Content-Encoding".to_string(), value.to_string())]
+    }
+
+    #[test]
+    fn decompress_undoes_every_encoding_in_reverse() {
+        let once = gzip(b"hello");
+        assert_eq!(
+            decompress(once.clone(), &encoded_as("GZIP")).unwrap(),
+            b"hello"
+        );
+        let twice = gzip(&once);
+        assert_eq!(
+            decompress(twice, &encoded_as("gzip, identity, x-gzip")).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn decompress_leaves_what_is_not_compressed() {
+        assert_eq!(decompress(b"plain".to_vec(), &[]).unwrap(), b"plain");
+        let zstd = decompress(b"opaque".to_vec(), &encoded_as("zstd")).unwrap();
+        assert_eq!(zstd, b"opaque", "an encoding Tarn did not ask for");
+        // A 304 or a HEAD response names the encoding of a body it lacks.
+        assert!(decompress(Vec::new(), &encoded_as("gzip"))
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn decompress_reports_a_broken_body() {
+        let mut cut = gzip(b"hello, this is cut short");
+        cut.truncate(12);
+        for (body, encoding) in [(cut, "gzip"), (b"not brotli".to_vec(), "br")] {
+            let error = decompress(body, &encoded_as(encoding)).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("Failed to decode the {encoding}")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_compressed_keeps_the_header_of_the_request() {
+        let mut headers = HashMap::from([("accept-encoding".to_string(), "zstd".to_string())]);
+        accept_compressed(&mut headers);
+        assert_eq!(headers.len(), 1);
+        assert_eq!(headers["accept-encoding"], "zstd");
     }
 }

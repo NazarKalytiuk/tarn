@@ -249,6 +249,7 @@ mod tests {
             headers: HashMap::new(),
             raw_headers: vec![],
             body_bytes,
+            wire_bytes: 0,
             body,
             duration_ms: 50,
             timings: crate::http::ResponseTimings {
