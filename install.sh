@@ -104,8 +104,16 @@ fi
 echo "Checksum verified."
 
 if [ "$ARCHIVE_EXT" = "zip" ]; then
-  command -v unzip >/dev/null 2>&1 || fail "unzip is required on Windows"
-  unzip -q "$TMP/$ARCHIVE" -d "$TMP"
+  # Windows 10 and later ship a tar that reads zip archives. The `tar` on
+  # the PATH of Git Bash is GNU tar, which does not.
+  WINDOWS_TAR="$(cygpath -S)/tar.exe"
+  if [ -x "$WINDOWS_TAR" ]; then
+    "$WINDOWS_TAR" -xf "$(cygpath -w "$TMP/$ARCHIVE")" -C "$(cygpath -w "$TMP")"
+  elif command -v unzip >/dev/null 2>&1; then
+    unzip -q "$TMP/$ARCHIVE" -d "$TMP"
+  else
+    fail "neither the tar of Windows 10 or later nor unzip is available to unpack ${ARCHIVE}"
+  fi
 else
   tar xzf "$TMP/$ARCHIVE" -C "$TMP"
 fi
