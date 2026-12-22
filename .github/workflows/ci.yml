@@ -75,7 +75,7 @@ jobs:
         run: cargo test -p tarn --lib --bins
 
       - name: Test tarn integration suites
-        run: cargo test -p tarn --test '*'
+        run: cargo test -p tarn --test '*' --no-fail-fast
 
       - name: Test tarn-mcp
         run: cargo test -p tarn-mcp

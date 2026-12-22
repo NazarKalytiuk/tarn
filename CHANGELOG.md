@@ -12,6 +12,7 @@
 - Headers that carry tokens (`X-Access-Token`, `X-CSRF-Token`, every `*-token`), `Proxy-Authorization` and `Ocp-Apim-Subscription-Key` were printed in reports. They are redacted by default, and names in `redaction.headers` and `--redact-header` may contain `*` (#67). A file that lists `redaction.headers` itself keeps its own list.
 - `tarn bench` lost the cookies set by a redirect, always counted 0 redirects, and printed secrets in its error messages and URL.
 - `tarn validate` did not warn about steps in a test's `teardown:`, and `--watch` did not follow the files they read.
+- `install.sh` and the GitHub Action needed `unzip` on Windows, which the current GitHub runners no longer have. They unpack with the `tar` that Windows ships.
 
 ### Added
 

@@ -24,7 +24,10 @@ fn subcommands() -> Vec<String> {
 /// The README's `## CLI Reference` overview block.
 fn readme_cli_reference() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../README.md");
-    let readme = std::fs::read_to_string(&path).expect("read README.md");
+    // Git for Windows may check the file out with CRLF line endings.
+    let readme = std::fs::read_to_string(&path)
+        .expect("read README.md")
+        .replace("\r\n", "\n");
     let section = readme
         .split("\n## CLI Reference\n")
         .nth(1)
