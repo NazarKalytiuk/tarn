@@ -16,9 +16,9 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@codemirror/lang-yaml": "^6.1.1",
+    "@codemirror/lang-yaml": "^6.1.4",
     "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.44.2",
+    "@codemirror/view": "^6.44.3",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-fs": "^2.8.0",
@@ -29,10 +29,10 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@tauri-apps/cli": "^2.13.0",
+    "@tauri-apps/cli": "^2.13.1",
     "tailwindcss": "^4.3.5",
-    "typescript": "~7.0.2",
-    "vite": "^8.4.2",
+    "typescript": "~7.1.2",
+    "vite": "^8.4.4",
     "vite-plugin-solid": "^2.11.17"
   }
 }
