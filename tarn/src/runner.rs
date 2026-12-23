@@ -14,6 +14,8 @@ use crate::model::{
     Assertion, AuthConfig, CookieMode, HttpTransportConfig, PollConfig, RedactionConfig, Step,
     StepCookies, TestFile,
 };
+use crate::oauth2::TokenRequest;
+use crate::openapi::contract::{Contract, ObservedOperation};
 use crate::parser;
 use crate::report::event_stream::{EventStream, StepCoords};
 use crate::report::fixture_writer::{self, FixtureWriteConfig};
@@ -112,6 +114,8 @@ pub struct RunOptions {
     /// Stops the run early, its clean-up still run; see
     /// [`crate::interrupt`]. Never requested by default.
     pub interrupt: crate::interrupt::Interrupt,
+    /// The OAuth2 access tokens the run has obtained.
+    pub tokens: crate::oauth2::Tokens,
 }
 
 /// Default cap for verbose/debug response body embedding.
@@ -130,6 +134,7 @@ impl Default for RunOptions {
             fixtures: FixtureWriteConfig::default(),
             allow_exec: false,
             interrupt: crate::interrupt::Interrupt::default(),
+            tokens: crate::oauth2::Tokens::default(),
         }
     }
 }
@@ -684,6 +689,7 @@ pub fn run_file_with_observers(
     // Run setup steps
     let run_id = RunId::default();
     let mut setup_deferred = Vec::new();
+    let contract = Contract::load(test_file, &base_dir)?;
     let file = FileEnv {
         env,
         test_file,
@@ -693,6 +699,7 @@ pub fn run_file_with_observers(
         cookies_enabled,
         base_dir: &base_dir,
         run_id: &run_id,
+        contract: contract.as_ref(),
     };
     let setup_results = run_steps(
         &test_file.setup,
@@ -1043,6 +1050,7 @@ pub fn run_lifecycle_steps(
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
+    let contract = Contract::load(test_file, &base_dir)?;
     let file = FileEnv {
         env,
         test_file,
@@ -1052,6 +1060,7 @@ pub fn run_lifecycle_steps(
         cookies_enabled,
         base_dir: &base_dir,
         run_id: &state.run_id,
+        contract: contract.as_ref(),
     };
     let step_state = StepState {
         captures: &mut state.captures,
@@ -1122,6 +1131,8 @@ struct FileEnv<'a> {
     base_dir: &'a Path,
     /// What `{{ $run_id }}` is in this run of the file.
     run_id: &'a RunId,
+    /// The file's OpenAPI document.
+    contract: Option<&'a Contract>,
 }
 
 impl FileEnv<'_> {
@@ -2379,6 +2390,7 @@ fn error_failure_category(error: &TarnError) -> Option<FailureCategory> {
         | TarnError::Interpolation(_)
         | TarnError::Validation(_) => Some(FailureCategory::ParseError),
         TarnError::Io(_) => Some(FailureCategory::ConnectionError),
+        TarnError::Auth(_) => Some(FailureCategory::AuthFailed),
         TarnError::Script(_) => None,
     }
 }
@@ -2633,7 +2645,7 @@ pub(crate) struct RequestScope<'a> {
     pub(crate) compressed: bool,
     /// The row `{{ data.* }}` reads from; `None` for the first row of the
     /// step's data file, if it has one.
-    pub(crate) row: Option<&'a bench::data::Row>,
+    pub(crate) row: Option<&'a crate::data_file::Row>,
 }
 
 pub(crate) struct PreparedRequest {
@@ -2642,6 +2654,9 @@ pub(crate) struct PreparedRequest {
     /// Credentials the request carries outside the `Authorization`
     /// header (an API key), to be masked in every report.
     pub(crate) secrets: Vec<String>,
+    /// The access token the request still needs in its `Authorization`
+    /// header, see [`PreparedRequest::authorize`].
+    pub(crate) oauth2: Option<TokenRequest>,
     pub(crate) headers: HashMap<String, String>,
     /// The body as reports show it: the JSON body, the form fields, or the
     /// text of a verbatim `body`. `None` for a verbatim `body_file`.
@@ -2670,6 +2685,31 @@ pub(crate) struct PreparedRequest {
     /// The step (or its defaults/auth) set a `Cookie` header itself. The
     /// jar then never replaces it, not even across redirects.
     pub(crate) user_cookie_header: bool,
+}
+
+impl PreparedRequest {
+    /// Get the access token of `auth: { oauth2: ... }`, if the request
+    /// needs one, and put it into the headers of the request and of its
+    /// report, where it is masked.
+    fn authorize(
+        &mut self,
+        request_info: &mut RequestInfo,
+        file: &FileEnv<'_>,
+        redacted_values: &mut BTreeSet<String>,
+    ) -> Result<(), TarnError> {
+        let Some(token_request) = self.oauth2.take() else {
+            return Ok(());
+        };
+        let token = file
+            .opts
+            .tokens
+            .access_token(&token_request, file.client, self.transport)?;
+        insert_redacted_value(&token, redacted_values);
+        for headers in [&mut self.headers, &mut request_info.headers] {
+            headers.insert("Authorization".into(), format!("Bearer {token}"));
+        }
+        Ok(())
+    }
 }
 
 /// A request body sent as it is, under the request's own non-JSON
@@ -2800,6 +2840,14 @@ fn render_dry_run_request(
         crate::report::redaction::redact_headers(&request_info.headers, redaction, secrets)
     {
         let _ = writeln!(out, "    {}: {}", name, value);
+    }
+    if let Some(token_request) = &request.oauth2 {
+        let token_url = crate::report::redaction::sanitize_string(
+            token_request.token_url(),
+            &redaction.replacement,
+            secrets,
+        );
+        let _ = writeln!(out, "    Authorization: Bearer <token from {token_url}>");
     }
     if let Some(file) = &request_info.body_file {
         let _ = writeln!(
@@ -2944,10 +2992,15 @@ fn effective_auth<'a>(step: &'a Step, test_file: &'a TestFile) -> Option<&'a Aut
     })
 }
 
+fn has_header(headers: &HashMap<String, String>, name: &str) -> bool {
+    headers.keys().any(|key| key.eq_ignore_ascii_case(name))
+}
+
 /// Add the credentials of `auth` to a request whose own templates are
 /// resolved, unless it already carries them: an `Authorization` header
 /// for bearer and basic, the named header or query parameter for an API
-/// key. Returns the API key it added (and its form in the URL), which
+/// key. (The token of `oauth2` comes later, see
+/// [`PreparedRequest::authorize`].) Returns the API key it added (and its form in the URL), which
 /// reports must mask.
 fn apply_auth(
     headers: &mut HashMap<String, String>,
@@ -2958,10 +3011,6 @@ fn apply_auth(
     let Some(auth) = auth else {
         return Vec::new();
     };
-    let has_header = |headers: &HashMap<String, String>, name: &str| {
-        headers.keys().any(|key| key.eq_ignore_ascii_case(name))
-    };
-
     if let Some(api_key) = auth.api_key.as_ref() {
         let value = interpolation::interpolate(&api_key.value, ctx);
         if let Some(name) = api_key.header.as_deref() {
@@ -3039,6 +3088,7 @@ pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedR
     let ResolvedRequest {
         url,
         secrets,
+        oauth2,
         headers,
         body,
         verbatim,
@@ -3066,6 +3116,7 @@ pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedR
     PreparedRequest {
         url,
         secrets,
+        oauth2,
         headers,
         body,
         verbatim,
@@ -3084,6 +3135,7 @@ pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedR
 struct ResolvedRequest {
     url: String,
     secrets: Vec<String>,
+    oauth2: Option<TokenRequest>,
     headers: HashMap<String, String>,
     body: Option<serde_json::Value>,
     verbatim: Option<VerbatimBody>,
@@ -3218,12 +3270,13 @@ fn resolve_request(
     let mut headers = interpolation::interpolate_headers(&merged_headers, ctx);
     // Credentials and cookies go in after the request's own templates are
     // resolved, so their values are never read as templates.
-    let secrets = apply_auth(
-        &mut headers,
-        &mut query,
-        effective_auth(step, test_file),
-        ctx,
-    );
+    let auth = effective_auth(step, test_file);
+    let mut secrets = apply_auth(&mut headers, &mut query, auth, ctx);
+    let oauth2 = auth
+        .and_then(|auth| auth.oauth2.as_ref())
+        .filter(|_| !has_header(&headers, "authorization"))
+        .map(|config| TokenRequest::new(config, |text| interpolation::interpolate(text, ctx)));
+    secrets.extend(oauth2.iter().flat_map(|o| o.secrets().iter().cloned()));
     let url = http::append_query(&interpolation::interpolate(&request_spec.url, ctx), &query);
 
     // Inject cookies from jar (if not already set by the user)
@@ -3239,6 +3292,7 @@ fn resolve_request(
         url,
         headers,
         secrets,
+        oauth2,
         body,
         verbatim,
         form,
@@ -3463,14 +3517,19 @@ fn run_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Result<Step
     // step-level `response_shape_mismatch` field. The inner function
     // is the historical body of this fn — this wrapper exists so
     // every return path is post-processed in exactly one place.
-    let result = run_step_inner(step, file, state)?;
+    let mut observed = None;
+    let mut result = run_step_inner(step, file, state, &mut observed)?;
+    result.openapi = observed;
     Ok(lift_shape_diagnosis(result))
 }
 
+/// `observed` is set to the operation the last answered request
+/// belongs to.
 fn run_step_inner(
     step: &Step,
     file: FileEnv<'_>,
     state: StepState<'_>,
+    observed: &mut Option<ObservedOperation>,
 ) -> Result<StepResult, TarnError> {
     let FileEnv {
         test_file,
@@ -3566,6 +3625,7 @@ fn run_step_inner(
                 redacted_values,
                 cookie_jars,
             },
+            observed,
         );
     }
 
@@ -3580,7 +3640,7 @@ fn run_step_inner(
     for secret in &request.secrets {
         insert_redacted_value(secret, redacted_values);
     }
-    let request_info = build_request_info(step, &request, base_dir);
+    let mut request_info = build_request_info(step, &request, base_dir);
 
     // A `body_file` that could not be read or parsed fails this step (with
     // full request context) rather than aborting the run — same posture as
@@ -3601,6 +3661,9 @@ fn run_step_inner(
     // debugging missing captures.
     if let Some(result) = unresolved_template_step(step, &request, &request_info, &request.ctx) {
         return Ok(result);
+    }
+    if let Err(error) = request.authorize(&mut request_info, &file, redacted_values) {
+        return Ok(runtime_failure_step(step, 0, request_info, error));
     }
 
     // Verbose: print request details
@@ -3666,12 +3729,14 @@ fn run_step_inner(
             }
         }
 
-        let assertion_results = if let Some(ref assertion) = step.assertions {
-            let interpolated = schema_files.apply(interpolate_assertion(assertion, &request.ctx));
-            stamp_assertion_locations(step, assert::run_assertions(&interpolated, &response))
-        } else {
-            vec![]
-        };
+        let assertion_results = check_response(
+            step,
+            &schema_files,
+            &request.ctx,
+            file.contract,
+            &response,
+            observed,
+        );
 
         let passed = assertion_results.iter().all(|a| a.passed);
 
@@ -3838,12 +3903,37 @@ fn run_step_inner(
     })
 }
 
+/// The step's assertions on `response`, the OpenAPI check included.
+fn check_response(
+    step: &Step,
+    schema_files: &SchemaFiles,
+    ctx: &Context,
+    contract: Option<&Contract>,
+    response: &http::HttpResponse,
+    observed: &mut Option<ObservedOperation>,
+) -> Vec<AssertionResult> {
+    let mut results = match &step.assertions {
+        Some(assertion) => {
+            let interpolated = schema_files.apply(interpolate_assertion(assertion, ctx));
+            assert::run_assertions(&interpolated, response)
+        }
+        None => vec![],
+    };
+    if let Some(contract) = contract {
+        let (operation, result) = contract.observe(step.assertions.as_ref(), response);
+        *observed = Some(operation);
+        results.extend(result);
+    }
+    stamp_assertion_locations(step, results)
+}
+
 /// Execute a step with polling: re-execute until `poll.until` assertions pass.
 fn run_step_poll(
     step: &Step,
     poll: &PollConfig,
     file: FileEnv<'_>,
     state: StepState<'_>,
+    observed: &mut Option<ObservedOperation>,
 ) -> Result<StepResult, TarnError> {
     let FileEnv {
         redaction,
@@ -3902,7 +3992,7 @@ fn run_step_poll(
         for secret in &request.secrets {
             insert_redacted_value(secret, redacted_values);
         }
-        let request_info = build_request_info(step, &request, base_dir);
+        let mut request_info = build_request_info(step, &request, base_dir);
 
         // A broken `body_file` or `schema_file` fails the step instead
         // of aborting the poll.
@@ -3920,6 +4010,9 @@ fn run_step_poll(
         if let Some(result) = unresolved_template_step(step, &request, &request_info, &request.ctx)
         {
             return Ok(result);
+        }
+        if let Err(error) = request.authorize(&mut request_info, &file, redacted_values) {
+            return Ok(runtime_failure_step(step, 0, request_info, error));
         }
 
         if opts.verbose {
@@ -3965,7 +4058,11 @@ fn run_step_poll(
         // Check poll.until condition
         let until_interpolated =
             schema_files.apply(interpolate_assertion(&poll.until, &request.ctx));
-        let until_results = assert::run_assertions(&until_interpolated, &response);
+        let mut until_results = assert::run_assertions(&until_interpolated, &response);
+        if let Some(contract) = file.contract {
+            *observed = Some(contract.observe(None, &response).0);
+            until_results.extend(contract.check_until(&poll.until, &response));
+        }
         let until_passed = until_results.iter().all(|a| a.passed);
 
         // Snapshot this attempt in case it turns out to be the final one.
@@ -3992,13 +4089,14 @@ fn run_step_poll(
 
         if until_passed {
             // Condition met — run the step's own assertions
-            let assertion_results = if let Some(ref assertion) = step.assertions {
-                let interpolated =
-                    schema_files.apply(interpolate_assertion(assertion, &request.ctx));
-                stamp_assertion_locations(step, assert::run_assertions(&interpolated, &response))
-            } else {
-                vec![]
-            };
+            let assertion_results = check_response(
+                step,
+                &schema_files,
+                &request.ctx,
+                file.contract,
+                &response,
+                observed,
+            );
 
             let passed = assertion_results.iter().all(|a| a.passed);
 
@@ -4375,9 +4473,19 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
         result.body = Some(interpolated);
     }
 
-    // Interpolate duration spec
-    if let Some(ref duration) = assertion.duration {
-        result.duration = Some(interpolation::interpolate(duration, ctx));
+    let text = |spec: &Option<String>| {
+        spec.as_ref()
+            .map(|spec| interpolation::interpolate(spec, ctx))
+    };
+    result.duration = text(&assertion.duration);
+    result.ttfb = text(&assertion.ttfb);
+    if let Some(ref certificate) = assertion.certificate {
+        result.certificate = Some(crate::model::CertificateAssertion {
+            expires_in: text(&certificate.expires_in),
+            subject: text(&certificate.subject),
+            issuer: text(&certificate.issuer),
+            dns_name: text(&certificate.dns_name),
+        });
     }
 
     if let Some(ref redirect) = assertion.redirect {
@@ -4395,7 +4503,7 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
 
 /// [`interpolate_assertion`], with every `{{ ... }}` reference it could
 /// not resolve: in header values, body assertion values (at any depth),
-/// the duration spec and the redirect URL.
+/// the duration, TTFB and certificate specs and the redirect URL.
 pub(crate) fn interpolate_assertion_checked(
     assertion: &Assertion,
     ctx: &Context,
@@ -4594,6 +4702,7 @@ where
     let mut test_deferred = Vec::new();
     let mut aborted = false;
     let mut report = StepByStepReport::default();
+    let contract = Contract::load(test_file, &base_dir)?;
     let file = FileEnv {
         env,
         test_file,
@@ -4603,6 +4712,7 @@ where
         cookies_enabled,
         base_dir: &base_dir,
         run_id: &run_id,
+        contract: contract.as_ref(),
     };
 
     // Phase 1: setup
@@ -5601,6 +5711,8 @@ steps:
     fn record_redacted_capture_candidates_harvests_named_capture_values() {
         let response = http::HttpResponse {
             status: 200,
+            method: "GET".into(),
+            certificate: None,
             url: "http://example.com/final".to_string(),
             redirect_count: 0,
             headers: HashMap::new(),
@@ -5609,13 +5721,7 @@ steps:
             wire_bytes: 0,
             body: serde_json::json!({"token": "captured-secret"}),
             duration_ms: 0,
-            timings: http::ResponseTimings {
-                total_ms: 0,
-                ttfb_ms: 0,
-                body_read_ms: 0,
-                connect_ms: None,
-                tls_ms: None,
-            },
+            timings: http::ResponseTimings::default(),
         };
         let capture_map = IndexMap::from([(
             "session".to_string(),

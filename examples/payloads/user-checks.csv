@@ -1,0 +1,4 @@
+case,email,status
+valid,ada@example.com,201
+no at sign,ada.example.com,422
+empty,,422

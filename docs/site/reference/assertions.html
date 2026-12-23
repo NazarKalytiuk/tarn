@@ -327,6 +327,40 @@
               </table>
             </div>
 
+            <h2 id="ttfb-assertions">Time to first byte</h2>
+            <p><code class="ic">ttfb: "&lt; 200ms"</code>, written like <code class="ic">duration</code>: the time until the response headers arrived. Followed redirects count towards it; reading the body does not.</p>
+
+            <h2 id="certificate-assertions">Certificate assertions</h2>
+            <p>On the TLS certificate of the server that sent the final response. They fail over plain HTTP. An expired or untrusted certificate fails the connection itself unless the run is <code class="ic">--insecure</code>.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Field</th><th>Example</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>expires_in</code></td><td><code>certificate.expires_in: "&gt;= 30d"</code></td><td>Time left until it expires, in days (<code>d</code>) or hours (<code>h</code>)</td></tr>
+                  <tr><td><code>subject</code></td><td><code>certificate.subject: 'contains "CN=example.com"'</code></td><td>Subject: exact, <code>contains</code> or <code>matches</code></td></tr>
+                  <tr><td><code>issuer</code></td><td><code>certificate.issuer: 'contains "O=DigiCert Inc"'</code></td><td>Issuer, written like <code>subject</code></td></tr>
+                  <tr><td><code>dns_name</code></td><td><code>certificate.dns_name: api.example.com</code></td><td>A host name or IP address it must be valid for</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h2 id="openapi-assertions">OpenAPI assertions</h2>
+            <p>Against the document <code class="ic">openapi:</code> names at the top of the file or in <code class="ic">tarn.config.yaml</code>: documented status, required headers, content type, and the schema of a JSON body.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Example</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>openapi: true</code></td><td>Find the operation by method and URL; a request the document does not have fails</td></tr>
+                  <tr><td><code>openapi: getUser</code></td><td>Check against this <code>operationId</code>, whatever the URL</td></tr>
+                  <tr><td><code>openapi: false</code></td><td>Leave the step out of <code>defaults: { openapi: true }</code></td></tr>
+                </tbody>
+              </table>
+            </div>
+
             <h2 id="redirect-assertions">Redirect assertions</h2>
             <div class="table-wrap">
               <table class="table">
@@ -405,6 +439,9 @@
               <a class="sidebar-link" href="#status-assertions"><strong>Status assertions</strong><span>Status code matching</span></a>
               <a class="sidebar-link" href="#header-assertions"><strong>Header assertions</strong><span>Header value matching</span></a>
               <a class="sidebar-link" href="#duration-assertions"><strong>Duration assertions</strong><span>Step timing checks</span></a>
+              <a class="sidebar-link" href="#ttfb-assertions"><strong>Time to first byte</strong><span>Response header timing</span></a>
+              <a class="sidebar-link" href="#certificate-assertions"><strong>Certificate assertions</strong><span>TLS expiry and names</span></a>
+              <a class="sidebar-link" href="#openapi-assertions"><strong>OpenAPI assertions</strong><span>Contract checks</span></a>
               <a class="sidebar-link" href="#redirect-assertions"><strong>Redirect assertions</strong><span>Final URL and count</span></a>
               <a class="sidebar-link" href="#plain-text"><strong>Plain text</strong><span>Non-JSON response assertions</span></a>
               <a class="sidebar-link" href="#multiple-operators"><strong>Multiple operators</strong><span>AND composition</span></a>

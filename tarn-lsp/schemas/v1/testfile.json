@@ -27,6 +27,12 @@
       "items": { "type": "string" },
       "default": []
     },
+    "openapi": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The API's OpenAPI 3 document, JSON or YAML, relative to this file (`openapi:` in tarn.config.yaml, relative to the project root, serves files without one). `assert: { openapi: true }` checks a response against it, `defaults: { openapi: true }` every response, and `tarn coverage` reports which operations a run reached.",
+      "examples": ["../openapi.yaml"]
+    },
     "openapi_operation_ids": {
       "type": "array",
       "description": "Optional list of OpenAPI operation ids this test file exercises. Consumed by `tarn impact` to map changed operations to tests. Adopting the field is additive and never required.",
@@ -162,6 +168,11 @@
           "description": "Ask for compressed responses (`Accept-Encoding: gzip, br`) and decode them before assertions and captures. Off by default.",
           "default": false
         },
+        "openapi": {
+          "type": "boolean",
+          "description": "Check every response against the `openapi:` document. A request that belongs to none of its operations is left alone; a step opts out with `assert: { openapi: false }`.",
+          "default": false
+        },
         "bench": {
           "$ref": "#/$defs/DefaultBenchSettings",
           "description": "Load and limits `tarn bench` uses for every step of this file. A step's own `bench:` and the command line win."
@@ -178,18 +189,26 @@
         "concurrency": { "type": "integer", "minimum": 1, "description": "Requests in flight at a time (default 10)" },
         "rate": { "type": "string", "description": "Start requests on a fixed schedule: per second (20/s) or minute (90/m). Not with `ramp_up`.", "examples": ["20/s", "90/m"] },
         "ramp_up": { "type": "string", "description": "Start the workers evenly over this time. Not with `rate`.", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["5s"] },
+        "stages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/BenchStage" }, "description": "Fixed rates one after another, each with its own results and limits. Not with `requests`, `duration`, `rate` or `ramp_up`.", "examples": [[{ "rate": "50/s", "for": "1m" }, { "rate": "200/s", "for": "1m" }]] },
         "warmup": { "type": ["integer", "string"], "minimum": 0, "description": "Requests (20) or time (5s) before the measurement", "examples": [20, "5s"] },
+        "repeat": { "type": "integer", "minimum": 1, "description": "Measure this many times (default 1). Percentiles and throughput are then the medians of the runs." },
+        "bail": { "type": "boolean", "description": "Stop as soon as a latency or error-rate limit is broken. Checked every second, from 100 requests on." },
         "p50": { "type": "string", "description": "Limit of the median latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 200ms"] },
         "p90": { "type": "string", "description": "Limit of the 90th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 500ms"] },
         "p95": { "type": "string", "description": "Limit of the 95th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 800ms"] },
         "p99": { "type": "string", "description": "Limit of the 99th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 1.5s"] },
         "error_rate": { "type": "string", "description": "Limit of the share of failed requests. Without it any failed request fails the benchmark.", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*%?\\s*$", "examples": ["< 1%"] },
         "rps": { "type": "string", "description": "Limit of the throughput in requests per second", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*$", "examples": ["> 50"] },
+        "server_timing": { "type": "object", "description": "Limits of the metrics in the `Server-Timing` response header, by name. `outside` is the time to the first byte without the server's `total`.", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/LatencyLimits" }, "examples": [{ "db": { "p95": "< 500ms" } }] },
         "data": { "$ref": "#/$defs/BenchData" }
       },
       "allOf": [
         { "not": { "required": ["requests", "duration"] } },
-        { "not": { "required": ["rate", "ramp_up"] } }
+        { "not": { "required": ["rate", "ramp_up"] } },
+        { "not": { "required": ["stages", "requests"] } },
+        { "not": { "required": ["stages", "duration"] } },
+        { "not": { "required": ["stages", "rate"] } },
+        { "not": { "required": ["stages", "ramp_up"] } }
       ],
       "additionalProperties": false
     },
@@ -202,20 +221,50 @@
         "concurrency": { "type": "integer", "minimum": 1, "description": "Requests in flight at a time (default 10)" },
         "rate": { "type": "string", "description": "Start requests on a fixed schedule: per second (20/s) or minute (90/m). Not with `ramp_up`.", "examples": ["20/s", "90/m"] },
         "ramp_up": { "type": "string", "description": "Start the workers evenly over this time. Not with `rate`.", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["5s"] },
+        "stages": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/BenchStage" }, "description": "Fixed rates one after another, each with its own results and limits. Not with `requests`, `duration`, `rate` or `ramp_up`.", "examples": [[{ "rate": "50/s", "for": "1m" }, { "rate": "200/s", "for": "1m" }]] },
         "warmup": { "type": ["integer", "string"], "minimum": 0, "description": "Requests (20) or time (5s) before the measurement", "examples": [20, "5s"] },
+        "repeat": { "type": "integer", "minimum": 1, "description": "Measure this many times (default 1). Percentiles and throughput are then the medians of the runs." },
+        "bail": { "type": "boolean", "description": "Stop as soon as a latency or error-rate limit is broken. Checked every second, from 100 requests on." },
         "p50": { "type": "string", "description": "Limit of the median latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 200ms"] },
         "p90": { "type": "string", "description": "Limit of the 90th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 500ms"] },
         "p95": { "type": "string", "description": "Limit of the 95th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 800ms"] },
         "p99": { "type": "string", "description": "Limit of the 99th percentile of the latency", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["< 1.5s"] },
         "error_rate": { "type": "string", "description": "Limit of the share of failed requests. Without it any failed request fails the benchmark.", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*%?\\s*$", "examples": ["< 1%"] },
         "rps": { "type": "string", "description": "Limit of the throughput in requests per second", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*$", "examples": ["> 50"] },
+        "server_timing": { "type": "object", "description": "Limits of the metrics in the `Server-Timing` response header, by name. `outside` is the time to the first byte without the server's `total`.", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/LatencyLimits" }, "examples": [{ "db": { "p95": "< 500ms" } }] },
         "data": { "$ref": "#/$defs/BenchData" },
         "mix": { "type": "object", "description": "Weight of each named test in a `tarn bench --mix` run", "minProperties": 1, "additionalProperties": { "type": "integer", "minimum": 1 }, "examples": [{ "search": 70, "details": 30 }] }
       },
       "allOf": [
         { "not": { "required": ["requests", "duration"] } },
-        { "not": { "required": ["rate", "ramp_up"] } }
+        { "not": { "required": ["rate", "ramp_up"] } },
+        { "not": { "required": ["stages", "requests"] } },
+        { "not": { "required": ["stages", "duration"] } },
+        { "not": { "required": ["stages", "rate"] } },
+        { "not": { "required": ["stages", "ramp_up"] } }
       ],
+      "additionalProperties": false
+    },
+    "BenchStage": {
+      "type": "object",
+      "description": "A fixed rate that is kept for some time",
+      "required": ["rate", "for"],
+      "properties": {
+        "rate": { "type": "string", "description": "Requests started per second (50/s) or minute (90/m)", "examples": ["50/s"] },
+        "for": { "type": "string", "description": "How long the stage lasts", "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$", "examples": ["1m"] }
+      },
+      "additionalProperties": false
+    },
+    "LatencyLimits": {
+      "type": "object",
+      "description": "Limits of the percentiles of one time, such as `\"< 500ms\"`",
+      "minProperties": 1,
+      "properties": {
+        "p50": { "type": "string", "description": "Limit of the median", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$" },
+        "p90": { "type": "string", "description": "Limit of the 90th percentile", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$" },
+        "p95": { "type": "string", "description": "Limit of the 95th percentile", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$" },
+        "p99": { "type": "string", "description": "Limit of the 99th percentile", "pattern": "^\\s*[<>]=?\\s*\\d+(\\.\\d+)?\\s*(ms|s|m)?\\s*$" }
+      },
       "additionalProperties": false
     },
     "BenchData": {
@@ -298,14 +347,31 @@
           "examples": [true, "flaky upstream, see #42"]
         },
         "cases": {
-          "type": "array",
-          "description": "Run the test once per entry, each a mapping of parameters. `{{ params.NAME }}` anywhere in the test is replaced with the entry's value before the file is loaded (with its type when the template is the whole string). Each case is a test of its own named `TEST [k=v, ...]`; `--select FILE::TEST` selects them all. Use `cases` or `matrix`, not both.",
-          "minItems": 1,
-          "items": {
-            "type": "object",
-            "minProperties": 1,
-            "propertyNames": { "pattern": "^[A-Za-z0-9_]+$" }
-          }
+          "description": "Run the test once per entry, each a mapping of parameters: a list written here, or `{ file: PATH }` with a CSV or JSON file. `{{ params.NAME }}` anywhere in the test is replaced with the entry's value before the file is loaded (with its type when the template is the whole string), and transforms apply: `{{ params.code | to_int }}`. Each case is a test of its own named `TEST [k=v, ...]`; `--select FILE::TEST` selects them all. Use `cases` or `matrix`, not both.",
+          "oneOf": [
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "minProperties": 1,
+                "propertyNames": { "pattern": "^[A-Za-z0-9_]+$" }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["file"],
+              "properties": {
+                "file": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "CSV with a header line (every value is text) or a JSON array of objects (values keep their types), relative to this file.",
+                  "examples": ["data/users.csv"]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
         },
         "matrix": {
           "type": "object",
@@ -750,13 +816,52 @@
         },
         "api_key": {
           "$ref": "#/$defs/ApiKeyAuthConfig"
+        },
+        "oauth2": {
+          "$ref": "#/$defs/OAuth2AuthConfig"
         }
       },
       "oneOf": [
         { "required": ["bearer"] },
         { "required": ["basic"] },
-        { "required": ["api_key"] }
+        { "required": ["api_key"] },
+        { "required": ["oauth2"] }
       ],
+      "additionalProperties": false
+    },
+    "OAuth2AuthConfig": {
+      "type": "object",
+      "description": "Get an access token from `token_url` and send it as `Authorization: Bearer`. One token serves every step with the same credentials, across files, until shortly before it expires. The token and the secrets are masked in reports. A step that sets `Authorization` itself keeps its own.",
+      "required": ["token_url", "client_id"],
+      "properties": {
+        "token_url": { "type": "string", "minLength": 1, "description": "The token endpoint" },
+        "client_id": { "type": "string" },
+        "client_secret": { "type": "string", "description": "Leave out for a public client" },
+        "grant_type": {
+          "type": "string",
+          "description": "`client_credentials`, `password` (needs username and password), `refresh_token` (needs refresh_token), or the URN of an extension grant, whose fields go in `params`",
+          "anyOf": [
+            { "enum": ["client_credentials", "password", "refresh_token"] },
+            { "pattern": ":" }
+          ],
+          "default": "client_credentials"
+        },
+        "scope": { "type": "string", "description": "Scopes, separated by spaces" },
+        "audience": { "type": "string" },
+        "username": { "type": "string" },
+        "password": { "type": "string" },
+        "refresh_token": { "type": "string" },
+        "params": {
+          "type": "object",
+          "description": "More form fields for the token request",
+          "additionalProperties": { "type": "string" }
+        },
+        "client_auth": {
+          "enum": ["basic", "body"],
+          "description": "Where client_id and client_secret go: the Authorization header or the form",
+          "default": "basic"
+        }
+      },
       "additionalProperties": false
     },
     "ApiKeyAuthConfig": {
@@ -769,6 +874,34 @@
         "value": { "type": "string", "description": "The key" }
       },
       "oneOf": [{ "required": ["header"] }, { "required": ["query"] }],
+      "additionalProperties": false
+    },
+    "CertificateAssertion": {
+      "type": "object",
+      "description": "Assertions on the TLS certificate of the server that sent the final response",
+      "minProperties": 1,
+      "properties": {
+        "expires_in": {
+          "type": "string",
+          "description": "Time left until the certificate expires, in days (`d`) or hours (`h`)",
+          "examples": [">= 30d", "> 12h"]
+        },
+        "subject": {
+          "type": "string",
+          "description": "Subject: exact, 'contains \"text\"' or 'matches \"regex\"'",
+          "examples": ["contains \"CN=api.example.com\""]
+        },
+        "issuer": {
+          "type": "string",
+          "description": "Issuer, written like `subject`",
+          "examples": ["contains \"Let's Encrypt\""]
+        },
+        "dns_name": {
+          "type": "string",
+          "description": "Host name or IP address the certificate must be valid for (wildcards count)",
+          "examples": ["api.example.com"]
+        }
+      },
       "additionalProperties": false
     },
     "BasicAuthConfig": {
@@ -863,6 +996,11 @@
               "pattern": "^[1-5][xX][xX]$"
             },
             {
+              "type": "string",
+              "pattern": "^\\{\\{\\s*params\\..+\\}\\}$",
+              "description": "The status of a parameterized test's case, `{{ params.status | to_int }}`"
+            },
+            {
               "type": "object",
               "description": "Complex status assertion",
               "properties": {
@@ -886,8 +1024,25 @@
           "pattern": "^[<>]=?\\s*\\d+(ms|s)?$",
           "examples": ["< 500ms", "<= 1s", "> 100ms", ">= 200ms"]
         },
+        "ttfb": {
+          "type": "string",
+          "description": "Time to first byte assertion: from sending the request until the response headers arrived, redirects included",
+          "pattern": "^[<>]=?\\s*\\d+(ms|s)?$",
+          "examples": ["< 200ms"]
+        },
         "redirect": {
           "$ref": "#/$defs/RedirectAssertion"
+        },
+        "certificate": {
+          "$ref": "#/$defs/CertificateAssertion"
+        },
+        "openapi": {
+          "description": "Check the status, required headers, content type and JSON body of the response against the `openapi:` document. `true` finds the operation by method and URL; an operationId names it, for a URL that does not show it; `false` leaves the step out of `defaults: { openapi: true }`.",
+          "oneOf": [
+            { "type": "boolean" },
+            { "type": "string", "minLength": 1 }
+          ],
+          "examples": [true, "getUser"]
         },
         "headers": {
           "type": "object",

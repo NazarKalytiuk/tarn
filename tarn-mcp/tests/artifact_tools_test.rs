@@ -425,6 +425,43 @@ fn tarn_report_reads_concise_envelope_from_disk() {
 }
 
 #[test]
+fn tarn_coverage_reads_a_finished_run() {
+    let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let server = FlakyServer::always_200();
+    let tmp = tempfile::TempDir::new().unwrap();
+    scaffold_project(tmp.path(), &server.base_url());
+    let cwd = tmp.path().to_string_lossy().to_string();
+    let run = || tarn_mcp::tools::tarn_run(&json!({ "cwd": cwd, "path": "tests" })).unwrap();
+    let coverage = || tarn_mcp::tools::call("tarn_coverage", &json!({ "cwd": cwd }));
+
+    run();
+    let error = coverage().unwrap_err();
+    assert_eq!(error.code, tarn_mcp::tools::ERR_COVERAGE_FAILED);
+    assert!(
+        error.message.contains("used no OpenAPI document"),
+        "{}",
+        error.message
+    );
+
+    std::fs::write(
+        tmp.path().join("openapi.yaml"),
+        "openapi: 3.0.0\npaths:\n  /{any}: { get: { responses: { 200: {} } } }\n  /a/b/c: { put: {} }\n",
+    )
+    .unwrap();
+    let config = tmp.path().join("tarn.config.yaml");
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    std::fs::write(&config, format!("{text}\nopenapi: openapi.yaml\n")).unwrap();
+    run();
+    let report = coverage().unwrap();
+    assert_eq!(
+        report["operations"],
+        json!({ "covered": 1, "total": 2, "percent": 50.0 })
+    );
+    assert_eq!(report["documents"][0]["spec"], "openapi.yaml");
+    assert_eq!(report["documents"][0]["details"][0]["covered"], false);
+}
+
+#[test]
 fn tarn_inspect_returns_run_level_view_by_default() {
     let _g = CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let server = FlakyServer::always_200();

@@ -41,6 +41,7 @@ use lsp_types::{Position, Range, TextEdit, Uri};
 use tarn::format;
 
 use crate::server::{is_tarn_file_uri, DocumentStore};
+use crate::uri::to_path_lossy;
 
 /// Build the list of text edits that transform `source` into
 /// `new_source`. Returns an empty `Vec` when the two buffers are
@@ -95,7 +96,7 @@ pub fn text_document_formatting(store: &DocumentStore, uri: &Uri) -> Vec<TextEdi
     let Some(source) = store.get(uri) else {
         return Vec::new();
     };
-    match format::format_document(source) {
+    match format::format_document(source, &to_path_lossy(uri)) {
         Ok(new_source) => format_edits(source, &new_source),
         Err(err) => {
             eprintln!(

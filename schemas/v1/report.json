@@ -71,7 +71,8 @@
         "skipped_by_policy",
         "skipped_by_mark",
         "skipped_due_to_interrupt",
-        "command_failed"
+        "command_failed",
+        "auth_failed"
       ]
     },
     "errorCode": {
@@ -92,6 +93,7 @@
         "parse_error",
         "skipped_dependency",
         "command_failed",
+        "auth_failed",
         "interrupted"
       ]
     },
@@ -244,6 +246,18 @@
         },
         "response_status": { "type": "integer", "minimum": 100, "maximum": 599 },
         "response_summary": { "type": "string" },
+        "openapi": {
+          "type": "object",
+          "description": "The operation of the test file's OpenAPI document the answered request belongs to.",
+          "required": ["spec", "operation", "documented"],
+          "properties": {
+            "spec": { "type": "string", "description": "Absolute path of the document" },
+            "operation": { "type": "string", "description": "`GET /users/{id}`, or the request itself, `GET /users/7`, when it is not documented" },
+            "operation_id": { "type": "string" },
+            "documented": { "type": "boolean" }
+          },
+          "additionalProperties": false
+        },
         "captures_set": {
           "type": "array",
           "items": { "type": "string" }

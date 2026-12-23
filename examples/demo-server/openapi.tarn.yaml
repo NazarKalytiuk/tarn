@@ -1,0 +1,52 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Responses match the OpenAPI document
+description: "Every response is checked against openapi.yaml. After the run, `tarn coverage` lists the operations no test reached."
+tags: [openapi, oauth2]
+
+openapi: openapi.yaml
+
+defaults:
+  openapi: true
+  # One token for every step, fetched when the first one needs it.
+  auth:
+    oauth2:
+      token_url: "{{ env.base_url }}/oauth/token"
+      client_id: "{{ env.oauth_client_id }}"
+      client_secret: "{{ env.oauth_client_secret }}"
+
+steps:
+  - name: Create a user
+    request:
+      method: POST
+      url: "{{ env.base_url }}/users"
+      body:
+        name: "{{ $name }}"
+        email: "{{ $email }}"
+        role: editor
+    capture:
+      user_id: "$.id"
+    assert:
+      status: 201
+
+  - name: Read it back
+    request:
+      method: GET
+      url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+    assert:
+      status: 200
+      ttfb: "< 2s"
+
+  - name: Name the operation where the URL does not show it
+    request:
+      method: DELETE
+      url: "{{ env.base_url }}/users/{{ capture.user_id }}"
+    assert:
+      openapi: deleteUser
+
+  - name: Leave a step out
+    request:
+      method: GET
+      url: "{{ env.base_url }}/health"
+    assert:
+      status: 200
+      openapi: false

@@ -14,6 +14,7 @@ use crate::assert::types::{
     TestResult,
 };
 use crate::model::{Location, RedactionConfig};
+use crate::openapi::contract::ObservedOperation;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -198,8 +199,19 @@ fn parse_step(value: &Value) -> Result<StepResult, ParseError> {
         response_summary,
         captures_set,
         location,
+        openapi: obj.get("openapi").and_then(parse_openapi),
         response_shape_mismatch: None,
         ..Default::default()
+    })
+}
+
+fn parse_openapi(value: &Value) -> Option<ObservedOperation> {
+    let obj = value.as_object()?;
+    Some(ObservedOperation {
+        spec: string_field(obj, "spec")?,
+        operation: string_field(obj, "operation")?,
+        operation_id: string_field(obj, "operation_id"),
+        documented: obj.get("documented")?.as_bool()?,
     })
 }
 

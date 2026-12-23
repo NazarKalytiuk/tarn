@@ -80,6 +80,8 @@ pub const ERR_SCAFFOLD_INVALID_INPUT: i32 = -32066;
 pub const ERR_SCAFFOLD_FAILED: i32 = -32067;
 pub const ERR_PACK_CONTEXT_INVALID_INPUT: i32 = -32068;
 /// JSON-RPC "method not found", for a tool name no tool has.
+/// The run used no OpenAPI document, or one that cannot be read.
+pub const ERR_COVERAGE_FAILED: i32 = -32069;
 pub const ERR_UNKNOWN_TOOL: i32 = -32601;
 
 /// Resolved working directory for an MCP tool call, plus a flag telling
@@ -718,6 +720,7 @@ pub fn call(name: &str, arguments: &Value) -> Result<Value, ToolError> {
         "tarn_get_run_artifacts" => tarn_get_run_artifacts(arguments),
         "tarn_rerun_failed" => tarn_rerun_failed(arguments),
         "tarn_report" => tarn_report(arguments),
+        "tarn_coverage" => tarn_coverage(arguments),
         "tarn_inspect" => tarn_inspect(arguments),
         "tarn_impact" => tarn_impact(arguments),
         "tarn_scaffold" => tarn_scaffold(arguments),
@@ -1276,6 +1279,18 @@ pub fn tarn_report(params: &Value) -> Result<Value, ToolError> {
         "report": concise,
         "artifacts": artifact_paths(&run_dir),
     }))
+}
+
+/// `tarn coverage --format json` for a persisted run.
+pub fn tarn_coverage(params: &Value) -> Result<Value, ToolError> {
+    let workspace_root = resolve_workspace_root(params)?;
+    let run_id = resolve_run_id_param(&workspace_root, params)?;
+    let coverage = tarn::openapi::coverage::Coverage::of_archived_run(&workspace_root, &run_id)
+        .map_err(|e| {
+            ToolError::new(ERR_COVERAGE_FAILED, e.to_string())
+                .with_data(json!({ "run_id": run_id }))
+        })?;
+    Ok(json!(coverage))
 }
 
 /// Drive `tarn inspect`'s library entry points against a prior run.

@@ -122,7 +122,8 @@
               <li><code class="ic">setup</code> &mdash; Steps run before all tests</li>
               <li><code class="ic">teardown</code> &mdash; Steps run after all tests, even when they fail; they see the setup's captures</li>
               <li><code class="ic">after_each</code> &mdash; Steps run after every test; they see the setup's captures and that test's. To delete one record a step creates, put a <code class="ic">defer:</code> on that step: its steps run when the test ends, the last registered first</li>
-              <li><code class="ic">tests</code> &mdash; Named test groups with their own steps, and an optional <code class="ic">teardown</code> that runs after them however they end and sees their captures (the place to delete what the test created). A test marked <code class="ic">skip: true</code> (or <code class="ic">skip: "reason"</code>) does not run; <code class="ic">only: true</code> runs just the marked tests of the file, and <code class="ic">tarn run --forbid-only</code> refuses it in CI. A test with <code class="ic">cases:</code> (a list of parameter sets) or <code class="ic">matrix:</code> (every combination of some lists) runs once per set, with <code class="ic">{{ params.NAME }}</code> replaced by its values</li>
+              <li><code class="ic">tests</code> &mdash; Named test groups with their own steps, and an optional <code class="ic">teardown</code> that runs after them however they end and sees their captures (the place to delete what the test created). A test marked <code class="ic">skip: true</code> (or <code class="ic">skip: "reason"</code>) does not run; <code class="ic">only: true</code> runs just the marked tests of the file, and <code class="ic">tarn run --forbid-only</code> refuses it in CI. A test with <code class="ic">cases:</code> (a list of parameter sets, or <code class="ic">{ file: users.csv }</code> for the rows of a CSV or JSON file) or <code class="ic">matrix:</code> (every combination of some lists) runs once per set, with <code class="ic">{{ params.NAME }}</code> replaced by its values. CSV values are text: <code class="ic">{{ params.status | to_int }}</code> makes a number</li>
+              <li><code class="ic">openapi</code> &mdash; The API's OpenAPI 3 document, relative to the file. <code class="ic">defaults: { openapi: true }</code> checks every response against it (see <a href="#openapi">OpenAPI contract</a>)</li>
               <li><code class="ic">steps</code> &mdash; Flat (unnamed) steps (use this OR <code class="ic">tests</code>)</li>
             </ul>
 
@@ -541,6 +542,37 @@
   <span class="key">duration</span>: <span class="str">"&lt;= 1s"</span>
   <span class="key">duration</span>: <span class="str">"&gt; 200ms"</span></pre>
             </div>
+
+            <p><strong>Time to first byte and TLS certificate:</strong></p>
+            <div class="code-block">
+              <div class="code-block__header">
+                <span class="code-block__dot code-block__dot--red"></span>
+                <span class="code-block__dot code-block__dot--yellow"></span>
+                <span class="code-block__dot code-block__dot--green"></span>
+              </div>
+              <pre><span class="key">assert</span>:
+  <span class="key">ttfb</span>: <span class="str">"&lt; 200ms"</span>
+  <span class="key">certificate</span>:
+    <span class="key">expires_in</span>: <span class="str">"&gt;= 30d"</span>
+    <span class="key">dns_name</span>: <span class="str">"api.example.com"</span></pre>
+            </div>
+
+            <p><strong id="openapi">OpenAPI contract:</strong> the status must be documented, required headers present, the content type documented, and a JSON body must match its schema.</p>
+            <div class="code-block">
+              <div class="code-block__header">
+                <span class="code-block__dot code-block__dot--red"></span>
+                <span class="code-block__dot code-block__dot--yellow"></span>
+                <span class="code-block__dot code-block__dot--green"></span>
+              </div>
+              <pre><span class="key">openapi</span>: <span class="str">../openapi.yaml</span>
+<span class="key">defaults</span>:
+  <span class="key">openapi</span>: <span class="value">true</span>
+<span class="key">steps</span>:
+  - <span class="key">name</span>: Named operation
+    <span class="key">request</span>: { <span class="key">method</span>: GET, <span class="key">url</span>: <span class="str">"{{ env.gateway_url }}/u/7"</span> }
+    <span class="key">assert</span>: { <span class="key">openapi</span>: getUser }</pre>
+            </div>
+            <p>After a run, <a href="./cli-reference.html#tarn-coverage"><code class="ic">tarn coverage</code></a> lists the operations no test reached.</p>
 
             <p><strong>Plain text / HTML response:</strong></p>
             <div class="code-block">

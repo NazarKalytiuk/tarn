@@ -28,7 +28,7 @@ pub struct Context {
     pub optional_unset: HashSet<String>,
     /// The row `{{ data.COLUMN }}` reads from; empty for a step without
     /// `bench.data`.
-    pub data: serde_json::Map<String, serde_json::Value>,
+    pub data: crate::data_file::Row,
     /// What `{{ $run_id }}` is in this run of the file.
     pub run_id: RunId,
     /// While [`Context::collect_unresolved`] runs: the expressions that
@@ -391,7 +391,7 @@ fn quoted_text(expr: &str) -> Option<&str> {
 
 /// The stages of `SOURCE | transform | ...`, trimmed; a `|` inside
 /// quotes or parentheses does not split.
-fn split_pipeline(expr: &str) -> Vec<String> {
+pub(crate) fn split_pipeline(expr: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let mut current = String::new();
     let mut quote = None;

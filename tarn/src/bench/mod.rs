@@ -4,7 +4,10 @@
 //! - [`data`]: rows for `{{ data.COLUMN }}`
 //! - [`engine`]: sends the load
 //! - [`stats`]: gathers the numbers
+//! - [`server_timing`]: what the server says about its time
 //! - [`report`]: results and how they are shown
+//! - [`html`]: the results as a page
+//! - [`raw`]: a line per request
 //! - [`baseline`]: comparison with an earlier run
 //!
 //! This module picks what is benchmarked and runs the file's `setup:` and
@@ -13,7 +16,10 @@
 pub mod baseline;
 pub mod data;
 pub mod engine;
+pub mod html;
+pub mod raw;
 pub mod report;
+mod server_timing;
 pub mod settings;
 pub mod stats;
 
@@ -26,8 +32,9 @@ use crate::path_util::to_forward_slash;
 use crate::project::{absolute_path, PreparedFile, Project};
 use crate::runner::{self, LifecyclePhase, LifecycleState, RunOptions, Selection};
 use crate::selector;
-use engine::{Flow, Observer, Outcome, RawExport, RunError, Scope};
+use engine::{Ending, Flow, Observer, Outcome, RunError, Scope};
 use indexmap::IndexMap;
+use raw::RawExport;
 use report::{BenchError, BenchReport, BenchResult, ScenarioResult, SkippedStep, Subject};
 use settings::{Metric, Plan};
 use std::path::{Path, PathBuf};
@@ -274,6 +281,7 @@ fn bench_step(
     let flow = Flow {
         test,
         steps: vec![step],
+        limits: vec![plan.thresholds.clone()],
         scenario: false,
         cleanup: Vec::new(),
         weight: 1,
@@ -289,7 +297,7 @@ fn bench_step(
         method: step.request().method.clone(),
         url,
     };
-    let mut result = BenchResult::new(subject, plan, outcome.total, outcome.interrupted);
+    let mut result = BenchResult::new(subject, plan, outcome.total, &outcome.ending);
     result.warmup = outcome.warmup;
     result.rate = outcome.rate;
     result.teardown_errors = cleanup_errors;
@@ -501,6 +509,7 @@ pub fn run_mix(
             flows.push(Flow {
                 test,
                 steps: steps.iter().collect(),
+                limits: Vec::new(),
                 scenario: true,
                 cleanup: runner::test_cleanup(test_file, teardown),
                 weight: share,
@@ -520,11 +529,15 @@ pub fn run_mix(
                     own.thresholds.retain(|t| t.metric != Metric::Throughput);
                     own.concurrency = plan.concurrency;
                     own.ramp_up = plan.ramp_up;
+                    own.stages.clone_from(&plan.stages);
                     Ok(own)
                 })
                 .collect::<Result<Vec<_>, TarnError>>()
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<Vec<Plan>>, _>>()?;
+    for (flow, plans) in flows.iter_mut().zip(&step_plans) {
+        flow.limits = plans.iter().map(|plan| plan.thresholds.clone()).collect();
+    }
     let (outcome, teardown_errors) =
         file.with_setup(|scope| Ok(engine::run(scope, &flows, &plan, observer(options))?))?;
 
@@ -533,8 +546,13 @@ pub fn run_mix(
     plan.thresholds.retain(|t| t.metric == Metric::Throughput);
     let mut report = mix_report(file, &flows, &names, &plan, &step_plans, outcome);
     if let Some(total) = &mut report.total {
-        total.passed =
-            total.passed_gates && (errors_limited || report.steps.iter().all(|s| s.passed));
+        for (index, stage) in total.stages.iter_mut().enumerate() {
+            let mut steps = report.steps.iter().filter_map(|s| s.stages.get(index));
+            stage.passed = steps.all(|stage| stage.passed);
+        }
+        total.passed = total.passed_gates
+            && total.stopped.is_none()
+            && (errors_limited || report.steps.iter().all(|s| s.passed));
     }
     report.teardown_errors = teardown_errors;
     report.judge();
@@ -550,8 +568,13 @@ fn mix_report(
     outcome: Outcome,
 ) -> BenchReport {
     let mut report = BenchReport {
-        interrupted: outcome.interrupted,
+        interrupted: outcome.ending.interrupted,
         ..BenchReport::default()
+    };
+    // Why the run was stopped is said once, with the total.
+    let steps_ending = Ending {
+        stopped: None,
+        ..outcome.ending.clone()
     };
     for (((flow, (name, weight)), plans), results) in
         flows.iter().zip(names).zip(step_plans).zip(outcome.flows)
@@ -560,10 +583,10 @@ fn mix_report(
             file: file.label.clone(),
             name: name.to_string(),
             weight: *weight,
-            runs: results.completed.len() + results.failed,
-            completed: results.completed.len(),
+            runs: results.completed + results.failed,
+            completed: results.completed,
             failed: results.failed,
-            latency: results.completed.summary(),
+            latency: results.latency,
             cleanup_errors: results.cleanup_errors,
         });
         for ((step, plan), result) in flow.steps.iter().zip(plans).zip(results.steps) {
@@ -578,7 +601,7 @@ fn mix_report(
                 subject,
                 plan,
                 result.summary,
-                outcome.interrupted,
+                &steps_ending,
             ));
         }
     }
@@ -587,7 +610,7 @@ fn mix_report(
         step_name: TOTAL.into(),
         ..Subject::default()
     };
-    let mut total = BenchResult::new(subject, plan, outcome.total, outcome.interrupted);
+    let mut total = BenchResult::new(subject, plan, outcome.total, &outcome.ending);
     total.warmup = outcome.warmup;
     total.rate = outcome.rate;
     report.total = Some(total);

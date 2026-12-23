@@ -18,6 +18,7 @@ export const failureCategory = z.enum([
   "skipped_by_mark",
   "skipped_due_to_interrupt",
   "command_failed",
+  "auth_failed",
 ]);
 
 /**
@@ -51,6 +52,7 @@ export const errorCode = z.enum([
   "parse_error",
   "skipped_dependency",
   "command_failed",
+  "auth_failed",
   "interrupted",
 ]);
 

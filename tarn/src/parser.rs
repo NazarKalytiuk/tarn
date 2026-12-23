@@ -1,6 +1,7 @@
 use crate::assert::body::ASSERTION_OPERATORS;
 use crate::error::TarnError;
 use crate::model::{CaptureSpec, Location, Step, TestFile};
+use crate::openapi::{contract::document_path, Spec};
 use crate::parser_locations::{self, FileLocations, StepLocations};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ const TOP_LEVEL_FIELDS: &[(&str, &str)] = &[
     ("name", "name"),
     ("description", "description"),
     ("tags", "tags"),
+    ("openapi", "openapi"),
     ("openapi_operation_ids", "openapi_operation_ids"),
     ("env", "env"),
     ("redaction", "redaction"),
@@ -48,6 +50,7 @@ const DEFAULT_FIELDS: &[(&str, &str)] = &[
     ("retry_backoff", "retry_backoff"),
     ("delay", "delay"),
     ("compressed", "compressed"),
+    ("openapi", "openapi"),
     ("bench", "bench"),
 ];
 /// A `bench:` block. Mirrors `model::BenchSettings`.
@@ -57,15 +60,27 @@ const BENCH_FIELDS: &[(&str, &str)] = &[
     ("concurrency", "concurrency"),
     ("rate", "rate"),
     ("ramp_up", "ramp_up"),
+    ("stages", "stages"),
     ("warmup", "warmup"),
+    ("repeat", "repeat"),
+    ("bail", "bail"),
     ("p50", "p50"),
     ("p90", "p90"),
     ("p95", "p95"),
     ("p99", "p99"),
     ("error_rate", "error_rate"),
     ("rps", "rps"),
+    ("server_timing", "server_timing"),
     ("data", "data"),
     ("mix", "mix"),
+];
+const BENCH_STAGE_FIELDS: &[(&str, &str)] = &[("rate", "rate"), ("for", "for")];
+/// Limits of one `Server-Timing` metric. Mirrors `model::LatencyLimits`.
+const LATENCY_LIMIT_FIELDS: &[(&str, &str)] = &[
+    ("p50", "p50"),
+    ("p90", "p90"),
+    ("p95", "p95"),
+    ("p99", "p99"),
 ];
 const BENCH_DATA_FIELDS: &[(&str, &str)] = &[("file", "file"), ("order", "order")];
 const TEST_GROUP_FIELDS: &[(&str, &str)] = &[
@@ -138,10 +153,25 @@ const AUTH_FIELDS: &[(&str, &str)] = &[
     ("bearer", "bearer"),
     ("basic", "basic"),
     ("api_key", "api_key"),
+    ("oauth2", "oauth2"),
 ];
 const BASIC_AUTH_FIELDS: &[(&str, &str)] = &[("username", "username"), ("password", "password")];
 const API_KEY_AUTH_FIELDS: &[(&str, &str)] =
     &[("header", "header"), ("query", "query"), ("value", "value")];
+/// Mirrors `model::OAuth2Config`.
+const OAUTH2_AUTH_FIELDS: &[(&str, &str)] = &[
+    ("token_url", "token_url"),
+    ("grant_type", "grant_type"),
+    ("client_id", "client_id"),
+    ("client_secret", "client_secret"),
+    ("client_auth", "client_auth"),
+    ("username", "username"),
+    ("password", "password"),
+    ("refresh_token", "refresh_token"),
+    ("scope", "scope"),
+    ("audience", "audience"),
+    ("params", "params"),
+];
 const MULTIPART_FIELDS: &[(&str, &str)] = &[("fields", "fields"), ("files", "files")];
 const FORM_FIELD_FIELDS: &[(&str, &str)] = &[("name", "name"), ("value", "value")];
 const FILE_FIELD_FIELDS: &[(&str, &str)] = &[
@@ -159,11 +189,20 @@ const POLL_FIELDS: &[(&str, &str)] = &[
 const ASSERT_FIELDS: &[(&str, &str)] = &[
     ("status", "status"),
     ("duration", "duration"),
+    ("ttfb", "ttfb"),
     ("redirect", "redirect"),
+    ("certificate", "certificate"),
+    ("openapi", "openapi"),
     ("headers", "headers"),
     ("body", "body"),
 ];
 const REDIRECT_ASSERT_FIELDS: &[(&str, &str)] = &[("url", "url"), ("count", "count")];
+const CERTIFICATE_ASSERT_FIELDS: &[(&str, &str)] = &[
+    ("expires_in", "expires_in"),
+    ("subject", "subject"),
+    ("issuer", "issuer"),
+    ("dns_name", "dns_name"),
+];
 const STATUS_ASSERT_FIELDS: &[(&str, &str)] = &[
     ("in", "in"),
     ("gte", "gte"),
@@ -280,11 +319,10 @@ pub fn static_problems(content: &str, path: &Path) -> Vec<Problem> {
             .into_iter()
             .map(|r| template_problem(content, &source, &r.expr, &r.at, r.message)),
     );
-    if let Ok(expanded) = cases::expand(&mut value) {
+    if let Ok(expanded) = cases::expand(&mut value, base_dir_of(path)) {
         source.alias_cases(&expanded);
         if let Ok(test_file) = serde_yaml::from_value::<TestFile>(value) {
-            let base_dir = path.parent().unwrap_or(Path::new("."));
-            let mut issues = static_checks::pattern_issues(&test_file, base_dir);
+            let mut issues = static_checks::pattern_issues(&test_file, base_dir_of(path));
             // A pattern written once in a parameterized test is reported once.
             let mut seen = HashSet::new();
             issues.retain(|issue| seen.insert((source.locate(&issue.at), issue.message.clone())));
@@ -403,11 +441,39 @@ fn expand_includes(
     resolve_includes(value, path, &mut visited)
 }
 
-/// Collect transitive include dependencies for a Tarn file without expanding it.
-pub fn include_dependencies(path: &Path) -> Result<Vec<PathBuf>, TarnError> {
+/// The directory of the test file at `path`, which the paths in the file
+/// are relative to.
+fn base_dir_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new("."))
+}
+
+/// The files read to load a Tarn file: its transitive `include:` files
+/// the files of its `cases:` and its OpenAPI document. The file itself
+/// need not load, so a watch still sees the edit of a data file that
+/// fixes it.
+pub fn load_dependencies(path: &Path) -> Result<Vec<PathBuf>, TarnError> {
     let canonical = std::fs::canonicalize(path)
         .map_err(|e| TarnError::Parse(format!("Failed to read {}: {}", path.display(), e)))?;
-    let mut dependencies = BTreeSet::new();
+    let base_dir = base_dir_of(&canonical);
+    let root: serde_yaml::Value = std::fs::read_to_string(&canonical)
+        .ok()
+        .and_then(|content| serde_yaml::from_str(&content).ok())
+        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = cases::files(&root)
+        .into_iter()
+        .map(|file| base_dir.join(file))
+        .collect();
+    let named = root.get("openapi").and_then(serde_yaml::Value::as_str);
+    if let Some(document) = document_path(named, base_dir) {
+        if let Ok(spec) = Spec::load(&document) {
+            files.extend(spec.files().map(Path::to_path_buf));
+        }
+        files.push(document);
+    }
+    let mut dependencies: BTreeSet<PathBuf> = files
+        .into_iter()
+        .map(|file| std::fs::canonicalize(&file).unwrap_or(file))
+        .collect();
     let mut visiting = HashSet::from([canonical.clone()]);
     collect_include_dependencies(&canonical, &mut dependencies, &mut visiting)?;
     Ok(dependencies.into_iter().collect())
@@ -444,7 +510,7 @@ pub fn load_str(content: &str, path: &Path) -> Result<TestFile, LoadFailure> {
     }
 
     let mut source = source;
-    let expanded = cases::expand(&mut raw_value)
+    let expanded = cases::expand(&mut raw_value, base_dir_of(path))
         .map_err(|issues| LoadFailure::Problems(source.problems(issues)))?;
     source.alias_cases(&expanded);
 
@@ -596,7 +662,7 @@ fn validate_formattable_test_file(
 ) -> Result<(), TarnError> {
     let mut validation_value = raw_value.clone();
     expand_includes(&mut validation_value, content, path)?;
-    if let Err(issues) = cases::expand(&mut validation_value) {
+    if let Err(issues) = cases::expand(&mut validation_value, base_dir_of(path)) {
         if let Some(issue) = issues.into_iter().next() {
             return Err(issue.into_error(path));
         }
@@ -672,6 +738,10 @@ fn normalize_test_group_value(value: &mut serde_yaml::Value) {
         normalize_known_mapping_in_place(map, TEST_GROUP_FIELDS, |key, value| {
             if TEST_STEP_KEYS.contains(&key) {
                 normalize_steps_value(value);
+            } else if key == "cases" {
+                if let serde_yaml::Value::Mapping(map) = value {
+                    normalize_known_mapping_in_place(map, cases::CASES_FILE_FIELDS, |_, _| {});
+                }
             }
         });
     }
@@ -758,6 +828,7 @@ fn normalize_auth_value(value: &mut serde_yaml::Value) {
             let fields = match key {
                 "basic" => BASIC_AUTH_FIELDS,
                 "api_key" => API_KEY_AUTH_FIELDS,
+                "oauth2" => OAUTH2_AUTH_FIELDS,
                 _ => return,
             };
             if let serde_yaml::Value::Mapping(map) = value {
@@ -824,6 +895,11 @@ fn normalize_assertion_value(value: &mut serde_yaml::Value) {
     };
     normalize_known_mapping_in_place(map, ASSERT_FIELDS, |key, value| match key {
         "redirect" => normalize_redirect_assertion_value(value),
+        "certificate" => {
+            if let serde_yaml::Value::Mapping(map) = value {
+                normalize_known_mapping_in_place(map, CERTIFICATE_ASSERT_FIELDS, |_, _| {});
+            }
+        }
         "body" => normalize_body_assertions_value(value),
         _ => {}
     });
@@ -1474,6 +1550,19 @@ fn check_bench(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
     if let Some(data) = mapping_value(bench, "data") {
         issues.known_mapping(data, BENCH_DATA_FIELDS, &format!("{context}.data"));
     }
+    if let Some(serde_yaml::Value::Sequence(stages)) = mapping_value(bench, "stages") {
+        for (index, stage) in stages.iter().enumerate() {
+            let at = format!("{context}.stages[{index}]");
+            issues.known_mapping(stage, BENCH_STAGE_FIELDS, &at);
+        }
+    }
+    if let Some(serde_yaml::Value::Mapping(metrics)) = mapping_value(bench, "server_timing") {
+        for (name, limits) in metrics {
+            let name = name.as_str().unwrap_or_default();
+            let at = format!("{context}.server_timing.{name}");
+            issues.known_mapping(limits, LATENCY_LIMIT_FIELDS, &at);
+        }
+    }
 }
 
 fn check_command(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
@@ -1597,15 +1686,56 @@ fn check_auth(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
             }
         }
     }
-    let source_count = ["bearer", "basic", "api_key"]
+    if let Some(oauth2) = mapping_value(auth, "oauth2") {
+        check_oauth2(oauth2, &format!("{context}.oauth2"), issues);
+    }
+    let source_count = ["bearer", "basic", "api_key", "oauth2"]
         .into_iter()
         .filter(|helper| mapping_value(auth, helper).is_some())
         .count();
     if source_count != 1 {
         issues.push(
             context,
-            format!("{context} must specify exactly one auth helper: bearer, basic or api_key"),
+            format!(
+                "{context} must specify exactly one auth helper: bearer, basic, api_key or oauth2"
+            ),
         );
+    }
+}
+
+/// Each grant has the credentials it needs. (That `token_url` and
+/// `client_id` are there is a matter of types.)
+fn check_oauth2(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
+    let Some(oauth2) = issues.known_mapping(value, OAUTH2_AUTH_FIELDS, context) else {
+        return;
+    };
+    let grant = mapping_value(oauth2, "grant_type").and_then(|grant| grant.as_str());
+    let needs: &[&str] = match grant.unwrap_or("client_credentials") {
+        // The client may prove who it is with a certificate instead of a
+        // secret, so nothing more is needed.
+        "client_credentials" => &[],
+        "password" => &["username", "password"],
+        "refresh_token" => &["refresh_token"],
+        // An extension grant is named by a URI and has fields of its own.
+        uri if uri.contains(':') => &[],
+        other => {
+            issues.push(
+                format!("{context}.grant_type"),
+                format!("{context}.grant_type '{other}' is not client_credentials, password, refresh_token or the URI of an extension grant"),
+            );
+            return;
+        }
+    };
+    for field in needs {
+        if mapping_value(oauth2, field).is_none() {
+            issues.push(
+                context,
+                format!(
+                    "{context} needs `{field}` for the {} grant",
+                    grant.unwrap_or("client_credentials")
+                ),
+            );
+        }
     }
 }
 
@@ -1680,6 +1810,18 @@ fn check_assertion(value: &serde_yaml::Value, context: &str, issues: &mut Issues
             REDIRECT_ASSERT_FIELDS,
             &format!("{context}.redirect"),
         );
+    }
+    if let Some(certificate) = mapping_value(assertion, "certificate") {
+        let at = format!("{context}.certificate");
+        if let Some(certificate) = issues.known_mapping(certificate, CERTIFICATE_ASSERT_FIELDS, &at)
+        {
+            if certificate.is_empty() {
+                issues.push(
+                    &at,
+                    format!("{at} checks nothing; set expires_in, subject, issuer or dns_name"),
+                );
+            }
+        }
     }
     if let Some(body) = mapping_value(assertion, "body") {
         check_body_assertions(body, &format!("{context}.body"), issues);
@@ -2683,11 +2825,11 @@ tests:
         for (auth, message) in [
             (
                 "{ bearer: t, api_key: { header: X, value: k } }",
-                "root.steps[0].request.auth must specify exactly one auth helper: bearer, basic or api_key",
+                "root.steps[0].request.auth must specify exactly one auth helper: bearer, basic, api_key or oauth2",
             ),
             (
                 "{}",
-                "root.steps[0].request.auth must specify exactly one auth helper: bearer, basic or api_key",
+                "root.steps[0].request.auth must specify exactly one auth helper: bearer, basic, api_key or oauth2",
             ),
             (
                 "{ api_key: { header: X, query: q, value: k } }",
@@ -2702,6 +2844,120 @@ tests:
             let err = check(auth).unwrap_err().to_string();
             assert!(err.contains(message), "{auth}: {err}");
         }
+    }
+
+    #[test]
+    fn oauth2_needs_what_its_grant_needs() {
+        let step = |oauth2: &str| {
+            format!(
+                "name: f\nsteps:\n  - name: s\n    request:\n      method: GET\n      url: http://x\n      auth: {{ oauth2: {oauth2} }}\n"
+            )
+        };
+        for accepted in [
+            "{ token_url: t, client_id: c, client_secret: s }",
+            "{ token_url: t, client_id: c }",
+            "{ token_url: t, client_id: c, grant_type: password, username: u, password: p, client_auth: body }",
+            "{ token_url: t, client_id: c, grant_type: refresh_token, refresh_token: r }",
+            "{ token_url: t, client_id: c, grant_type: \"urn:ietf:params:oauth:grant-type:jwt-bearer\", params: { assertion: a } }",
+        ] {
+            parse_yaml(&step(accepted)).unwrap_or_else(|e| panic!("{accepted}: {e}"));
+        }
+        for (rejected, expected) in [
+            (
+                "{ token_url: t, client_id: c, grant_type: password, username: u }",
+                "needs `password` for the password grant",
+            ),
+            (
+                "{ token_url: t, client_id: c, grant_type: refresh_token }",
+                "needs `refresh_token` for the refresh_token grant",
+            ),
+            (
+                "{ token_url: t, client_id: c, grant_type: implicit }",
+                "grant_type 'implicit' is not client_credentials",
+            ),
+            ("{ client_id: c }", "missing field `token_url`"),
+            ("{ token_url: t }", "missing field `client_id`"),
+            (
+                "{ token_url: t, client_id: c, client_auth: header }",
+                "unknown variant `header`",
+            ),
+            (
+                "{ token_url: t, client_id: c, scopes: a }",
+                "Unknown field 'scopes'",
+            ),
+        ] {
+            let error = parse_yaml(&step(rejected)).unwrap_err().to_string();
+            assert!(error.contains(expected), "{rejected}: {error}");
+        }
+    }
+
+    #[test]
+    fn a_certificate_assertion_must_check_something() {
+        let step = |certificate: &str| {
+            format!("name: f\nsteps:\n  - name: s\n    request: {{ method: GET, url: https://x }}\n    assert: {{ ttfb: \"< 1s\", certificate: {certificate} }}\n")
+        };
+        let file = parse_yaml(&step("{ expires_in: \">= 30d\", dns_name: x }")).unwrap();
+        let assertion = file.steps[0].assertions.as_ref().unwrap();
+        assert_eq!(assertion.ttfb.as_deref(), Some("< 1s"));
+        let certificate = assertion.certificate.as_ref().unwrap();
+        assert_eq!(certificate.expires_in.as_deref(), Some(">= 30d"));
+        assert_eq!(certificate.dns_name.as_deref(), Some("x"));
+        for (rejected, expected) in [
+            ("{}", "certificate checks nothing"),
+            ("{ expires: 1d }", "Unknown field 'expires'"),
+            ("30d", "to be a YAML mapping/object"),
+        ] {
+            let error = parse_yaml(&step(rejected)).unwrap_err().to_string();
+            assert!(error.contains(expected), "{rejected}: {error}");
+        }
+    }
+
+    #[test]
+    fn format_orders_the_keys_of_auth_certificate_and_cases() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("c.csv"), "id\n1\n").unwrap();
+        let path = dir.path().join("t.tarn.yaml");
+        let formatted = format_str(
+            r#"
+name: f
+tests:
+  t:
+    steps:
+      - name: s
+        request:
+          url: https://x/{{ params.id }}
+          method: GET
+          auth:
+            oauth2: { scope: a, client_id: c, token_url: t }
+        assert:
+          certificate: { subject: a, expires_in: ">= 1d" }
+          ttfb: "< 1s"
+    cases: { file: c.csv }
+"#,
+            &path,
+        )
+        .unwrap();
+        let positions: Vec<usize> = [
+            "steps:",
+            "method:",
+            "token_url:",
+            "client_id:",
+            "scope:",
+            "ttfb:",
+            "certificate:",
+            "expires_in:",
+            "subject:",
+            "cases:",
+            "file: c.csv",
+        ]
+        .iter()
+        .map(|key| {
+            formatted
+                .find(key)
+                .unwrap_or_else(|| panic!("no {key} in {formatted}"))
+        })
+        .collect();
+        assert!(positions.is_sorted(), "{formatted}");
     }
 
     #[test]
@@ -4072,7 +4328,7 @@ tests:
         let names: Vec<&str> = group.teardown.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Delete user", "Confirm"]);
         assert_eq!(group.steps.len(), 1);
-        assert!(include_dependencies(&main_path)
+        assert!(load_dependencies(&main_path)
             .unwrap()
             .iter()
             .any(|p| p.ends_with("delete.tarn.yaml")));
@@ -4500,7 +4756,7 @@ tests:
         let deferred = &file.tests["lifecycle"].steps[0].defer;
         let names: Vec<&str> = deferred.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Delete user", "Confirm"]);
-        assert!(include_dependencies(&path)
+        assert!(load_dependencies(&path)
             .unwrap()
             .iter()
             .any(|p| p.ends_with("delete.tarn.yaml")));
@@ -4580,6 +4836,8 @@ tests:
             step("compressed: true"),
             step("bench: { requests: 5, concurrency: 2, ramp_up: 5s, warmup: 10, error_rate: '< 1%' }"),
             step("bench: { duration: 5m, rate: 20/s, warmup: 5s, p50: '<200', p99: '<= 1.5s', rps: '> 50' }"),
+            step("bench: { stages: [{ rate: 50/s, for: 1m }, { rate: 90/m, for: 500ms }], repeat: 3, bail: true, p95: '< 0.5ms' }"),
+            step("bench: { server_timing: { db: { p95: '< 500ms' }, app: { p50: '< 1s', p99: '< 2s' } } }"),
             "name: x\ndefaults: { compressed: true, bench: { p90: '< 1s', mix: { t: 1 } } }\nafter_each: [{ name: a, request: { method: GET, url: http://x } }]\ntests: { t: { steps: [{ name: s, request: { method: GET, url: http://x } }] } }".to_string(),
         ] {
             assert_eq!(both(&good), (true, true), "{good}");
@@ -4593,6 +4851,16 @@ tests:
             "bench: { mix: { t: 1 } }",
             "bench: { data: { order: random } }",
             "bench: { data: { file: x.csv, order: up } }",
+            "bench: { stages: [] }",
+            "bench: { stages: [{ rate: 50/s }] }",
+            "bench: { stages: [{ rate: 50/s, for: soon }] }",
+            "bench: { stages: [{ rate: 50/s, for: 1s }], requests: 5 }",
+            "bench: { stages: [{ rate: 50/s, for: 1s }], rate: 5/s }",
+            "bench: { repeat: 0 }",
+            "bench: { bail: 5 }",
+            "bench: { server_timing: { db: {} } }",
+            "bench: { server_timing: { db: { p95: 500ms } } }",
+            "bench: { server_timing: { db: { max: '< 5ms' } } }",
             "bench: { nope: 1 }",
             "compressed: 5",
             "defer: 5",

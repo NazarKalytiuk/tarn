@@ -25,6 +25,10 @@ pub enum TarnError {
 
     #[error("Script error: {0}")]
     Script(String),
+
+    /// The credentials for a request could not be obtained.
+    #[error("Auth error: {0}")]
+    Auth(String),
 }
 
 impl TarnError {
@@ -41,6 +45,7 @@ impl TarnError {
             TarnError::Interpolation(_) => 2,
             TarnError::Capture(_) => 3,
             TarnError::Script(_) => 3,
+            TarnError::Auth(_) => 3,
         }
     }
 }
@@ -91,6 +96,12 @@ mod tests {
     #[test]
     fn capture_error_exit_code_is_3() {
         let err = TarnError::Capture("jsonpath failed".into());
+        assert_eq!(err.exit_code(), 3);
+    }
+
+    #[test]
+    fn auth_error_exit_code_is_3() {
+        let err = TarnError::Auth("invalid_client".into());
         assert_eq!(err.exit_code(), 3);
     }
 

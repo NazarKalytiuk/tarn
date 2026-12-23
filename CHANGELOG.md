@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.17.0 — OpenAPI contracts and coverage, OAuth2, test data from files, benchmark stages
+
+Responses can be checked against the API's OpenAPI document, and `tarn coverage` shows which operations the tests do not reach. OAuth2 is a built-in auth helper, `cases:` reads CSV and JSON files, and two assertions are new: time to first byte and the TLS certificate. `tarn bench` measures in microseconds, shows how much load a service takes, and writes an HTML report.
+
+### Added
+
+- `openapi: PATH` at the top of a test file or in `tarn.config.yaml` names the API's OpenAPI 3.0, 3.1 or 3.2 document (JSON or YAML, in one file or several). `assert: { openapi: true }` checks the response against it: the status is documented, required headers are there, the content type is one of the documented ones, and a JSON body matches its schema. `defaults: { openapi: true }` checks every response, `openapi: OPERATION_ID` names the operation when the URL does not show it, and `openapi: false` leaves a step out. Works in `poll: { until: ... }` and `tarn bench` too; `tarn validate` reports a missing document and unknown operation ids.
+- `tarn coverage`: which operations and documented responses a run reached, and which requests and statuses the document does not have. `--run ID`, `--format json`, and `--fail-under PERCENT` for CI. The MCP server has it as `tarn_coverage`, and steps in the JSON report carry the operation as `openapi`.
+- `auth: { oauth2: ... }` on a request, in `defaults:` or in `tarn.config.yaml`: Tarn gets the token (client credentials, password, refresh token or an extension grant), shares it between steps and files, renews it before it expires, and masks it in reports. A token endpoint that refuses fails the step with the new `failure_category: auth_failed`.
+- `cases: { file: users.csv }`: the cases of a parameterized test from a CSV or JSON file. Transforms work on parameters: `{{ params.status | to_int }}`.
+- `assert: { ttfb: "< 200ms" }`: time to first byte.
+- `assert: { certificate: { expires_in: ">= 30d" } }`: the server's TLS certificate; also `subject`, `issuer` and `dns_name`.
+- `tarn validate` checks the form of `duration:`, `ttfb:` and `certificate:` assertions before a run does.
+- `tarn bench --stages 50/s:1m,200/s:1m` (`bench.stages`): fixed rates one after another. Each stage has its own numbers and has to keep the latency and error-rate limits by itself; the report says up to which rate they hold.
+- `tarn bench --repeat 5` (`bench.repeat`): measures several times. Percentiles and throughput are the medians of the runs, for limits and `--baseline` too.
+- `tarn bench --bail` (`bench.bail`): stops as soon as a latency or error-rate limit is broken.
+- `tarn bench --format html` and `--export html=PATH`: one page with charts over time and by stage, limits, the comparison and all tables.
+- `tarn bench` reports the metrics of the `Server-Timing` response header, compares them with the baseline and takes limits for them (`bench.server_timing`). `outside` is the time to the first byte that is not in the server's `total` (#71).
+- `--export raw=PATH` has the row of the data file each request used (`data_row`, after `step`) and a column per `Server-Timing` metric (#70).
+
+### Changed
+
+- **`tarn bench` measures in microseconds.** The `*_ms` values in JSON and CSV may have a fraction now (`"p95_ms": 0.169`; before, everything under a millisecond was 0). A program that reads them as integers has to read decimal numbers. Baselines saved by 0.16 still work. Limits take fractions as well.
+- `--regression-floor` is 1ms by default, not 10ms, which hid a service getting five times slower at a few milliseconds. On a noisy machine use `--repeat`, or set the floor back.
+- `tarn bench` gives a run up when every request fails (after 100 requests, or 10 seconds) instead of sending the whole load to a server that is down. `stopped` in the JSON says so.
+- `--watch` also follows the data files of `cases:` and the OpenAPI document.
+- A failed `redirect:` assertion points at its own line, `url:` or `count:`, instead of at `redirect:`.
+
+### Fixed
+
+- `tarn fmt` and formatting in the editor failed on a file with a relative `include:` unless they ran in that file's directory.
+- Text in a response or a test name could end the script of the HTML report (`tarn run --format html`) and run as part of the page. It is now escaped.
+
 ## 0.16.0 — Benchmarks for whole suites, clean-up next to the step that needs it
 
 `tarn bench` grows from one step to every step of a suite, scenarios and weighted mixes, with limits kept in the test file, a baseline to compare with, and a fixed request rate. Clean-up gets `defer:` and `after_each:`.

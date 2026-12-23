@@ -85,7 +85,6 @@ function renderHtml(context: BenchRunContext): string {
     result.latency.median_ms,
     result.latency.p95_ms,
     result.latency.p99_ms,
-    1, // avoid divide-by-zero when everything is sub-millisecond
   );
   const statusRows = Object.entries(result.status_codes ?? {})
     .sort(([a], [b]) => Number(a) - Number(b))
@@ -312,6 +311,7 @@ export function formatNumber(value: number): string {
   if (!Number.isFinite(value)) return "–";
   if (value >= 100) return Math.round(value).toString();
   if (value >= 10) return value.toFixed(1);
+  if (value > 0 && value < 1) return value.toFixed(3);
   return value.toFixed(2);
 }
 

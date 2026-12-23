@@ -48,10 +48,11 @@ When something breaks, `--format json` returns the same run as machine-readable 
 ## Why Tarn?
 
 - **Structured failures, not log scraping** &mdash; every failure carries a stable category, error code, and remediation hints. Agents branch on taxonomy, not regex.
-- **MCP-native** &mdash; `tarn-mcp` exposes 15 structured tools (run, validate, inspect a failure, rerun the failing tests, fix plans, scaffolding and more) for Claude Code, Codex, opencode, Cursor, and Windsurf (and pi via the skill + CLI). See [AI agent integrations](#ai-agent-integrations).
+- **MCP-native** &mdash; `tarn-mcp` exposes 16 structured tools (run, validate, inspect a failure, rerun the failing tests, fix plans, scaffolding and more) for Claude Code, Codex, opencode, Cursor, and Windsurf (and pi via the skill + CLI). See [AI agent integrations](#ai-agent-integrations).
+- **Held to the API's contract** &mdash; responses are checked against your OpenAPI document, and `tarn coverage` lists the operations no test reaches.
 - **YAML the model already knows** &mdash; no DSL to teach, no test framework to bootstrap. An LLM writes a `.tarn.yaml` and ships.
 - **One static binary** &mdash; `curl | sh` install, no runtime, drops into any CI image.
-- **Batteries included** &mdash; REST + GraphQL, captures, cookies, multipart, includes, polling, Lua, parallel execution, 7 output formats.
+- **Batteries included** &mdash; REST + GraphQL, captures, cookies, OAuth2, multipart, includes, CSV/JSON test data, polling, Lua, parallel execution, 7 output formats.
 
 ## Install
 
@@ -181,7 +182,7 @@ The reference sections below mirror what's on the docs site &mdash; useful when 
 
 ## AI agent integrations
 
-Tarn drives any agent that speaks MCP or has a shell. `tarn-mcp` exposes 15 tools, from `tarn_validate` and `tarn_run` to the failures-first `tarn_last_root_causes` / `tarn_inspect` / `tarn_rerun_failed`; the [`tarn-api-testing` skill](#claude-code-skill) teaches the loop. This table is the canonical supported-agents list &mdash; per-agent setup kits live under [`editors/`](./editors).
+Tarn drives any agent that speaks MCP or has a shell. `tarn-mcp` exposes 16 tools, from `tarn_validate` and `tarn_run` to the failures-first `tarn_last_root_causes` / `tarn_inspect` / `tarn_rerun_failed`; the [`tarn-api-testing` skill](#claude-code-skill) teaches the loop. This table is the canonical supported-agents list &mdash; per-agent setup kits live under [`editors/`](./editors).
 
 | Agent | How Tarn plugs in | Setup |
 |-------|-------------------|-------|
@@ -199,8 +200,10 @@ A reproducible write → run → read-failure → fix loop for any of these live
 - [Test File Format](#test-file-format)
 - [Request Body](#request-body)
 - [Assertions](#assertions)
+- [OpenAPI contract](#openapi-contract)
 - [Variables](#variables)
 - [Cookies](#cookies)
+- [Auth](#auth)
 - [Form URL-Encoding](#form-url-encoding)
 - [Multipart / File Upload](#multipart--file-upload)
 - [Includes](#includes)
@@ -478,6 +481,25 @@ tests:
           status: 200
 ```
 
+The cases can also come from a file, relative to the test file: a CSV file with a header line, or a JSON array of objects.
+
+```yaml
+tests:
+  create_user:
+    cases:
+      file: data/users.csv       # email,status
+    steps:
+      - name: POST /users
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          body: { name: Ann, email: "{{ params.email }}" }
+        assert:
+          status: "{{ params.status | to_int }}"
+```
+
+- Every value of a CSV file is text; `to_int`, `to_float`, `to_bool` and the other [capture transforms](#captures-chaining) convert it. JSON values keep their types.
+- All columns are part of the test's name, so keep secrets out of the file.
 - Each case is a test of its own, named `TEST [k=v, ...]` (`pages [page=2, per_page=10]`): it has its own captures, cookies and `teardown`, and is reported on its own. Reports give the written name in `case_of`.
 - `--select FILE::TEST` runs every case; `--select "FILE::TEST [k=v, ...]"` runs one. `tarn list` shows the cases.
 - Parameters are replaced when the file is loaded, as the `with:` of an `include:` is. A template that is the whole value keeps the value's type, so `status: "{{ params.code }}"` gets a number; inside a longer string the value is written as text (a list or mapping as JSON, `null` as nothing).
@@ -726,6 +748,15 @@ assert:
   duration: "<= 1s"
 ```
 
+### Time to first byte
+
+```yaml
+assert:
+  ttfb: "< 200ms"
+```
+
+The time until the response headers arrived, written like `duration`. Redirects that were followed count towards it; reading the body does not.
+
 ### Redirects
 
 ```yaml
@@ -736,6 +767,91 @@ assert:
 ```
 
 `redirect.url` checks the final response URL after following redirects. `redirect.count` checks how many redirects were actually followed.
+
+### TLS certificate
+
+```yaml
+assert:
+  certificate:
+    expires_in: ">= 30d"                 # d (days) or h (hours)
+    subject: 'contains "CN=example.com"'
+    issuer: 'matches "DigiCert|Amazon"'
+    dns_name: api.example.com
+```
+
+Checks the certificate of the server that sent the final response; name at least one field. `subject` and `issuer` take the text, `contains "..."` or `matches "..."`, as headers do. `dns_name` must be one of the names the certificate is valid for, wildcards included. Over plain HTTP the assertion fails.
+
+A certificate that is already expired or not trusted fails the connection before any assertion runs (`connection_error`), unless the run uses `insecure`.
+
+## OpenAPI contract
+
+Name the API's OpenAPI document, and Tarn checks responses against it:
+
+```yaml
+name: Users
+openapi: ../openapi.yaml       # relative to this file
+defaults:
+  openapi: true                # check every response
+
+steps:
+  - name: Get a user
+    request:
+      method: GET
+      url: "{{ env.base_url }}/users/7"
+
+  - name: The gateway rewrites the path, so name the operation
+    request:
+      method: GET
+      url: "{{ env.gateway_url }}/u/7"
+    assert:
+      openapi: getUser
+
+  - name: Not checked
+    request:
+      method: GET
+      url: "{{ env.base_url }}/users/7/raw"
+    assert:
+      openapi: false
+```
+
+A checked response must have a documented status (`200`, `4XX` or `default`), the headers marked `required`, one of the documented content types, and, for JSON, a body that matches its schema, `format`s included. Requests are not checked. A failure reads like this:
+
+```
+GET /users/{id}: the body of the 200 response does not match its schema: /email: 7 is not of type "string"
+```
+
+- **The document** is OpenAPI 3.0, 3.1 or 3.2, JSON or YAML. `$ref`s to other files are followed; those to a URL are not. Swagger 2.0 has to be converted first. `openapi:` in [`tarn.config.yaml`](#configuration), relative to the project root, serves every test file that names none.
+- **The operation** is found by method and path, with or without the base path of `servers:`. After a redirect, the final request counts.
+- **`assert: { openapi: true }`** on a step also requires that the document has the request. Under `defaults:` a request it does not have is left alone, and `tarn coverage` lists it.
+- `poll: { until: { openapi: true } }` waits for a response that matches, and `tarn bench` counts one that does not as failed.
+- `tarn validate` reports a missing or broken document and unknown operation ids.
+
+### Coverage
+
+`tarn coverage` reads the last run and shows what the tests did not reach:
+
+```
+$ tarn coverage
+OpenAPI coverage of run 20261222-232513-350349-7c69bd
+
+openapi.yaml
+  Operations  3/5 (60%)
+  Responses   3/14 (21.4%)
+
+  Operations not reached:
+    GET /users (listUsers)
+    PATCH /users/{id} (updateUser)
+
+  Responses not seen:
+    POST /users: 401, 422
+    GET /users/{id}: 401, 404
+    DELETE /users/{id}: 401, 404
+
+  Requests not documented:
+    GET /health
+```
+
+It counts one run, so run the whole suite first. An operation is reached when a request to it got a response, whether or not the step passed or was checked. `--run ID` reads another run, `--format json` lists every operation, and `--fail-under 80` exits with 1 when less than 80% of the operations were reached.
 
 ## Variables
 
@@ -968,40 +1084,6 @@ cookies: "per-test"
 
 The `--cookie-jar-per-test` CLI flag forces per-test isolation regardless of the file's declared mode (except when the file sets `cookies: "off"`, which always wins).
 
-## Auth
-
-Tarn supports first-class `bearer`, `basic` and `api_key` auth helpers, while keeping explicit headers as the escape hatch:
-
-```yaml
-request:
-  auth:
-    bearer: "{{ env.token }}"
-```
-
-Basic auth:
-
-```yaml
-request:
-  auth:
-    basic:
-      username: "{{ env.username }}"
-      password: "{{ env.password }}"
-```
-
-API key, in a header or a query parameter (name exactly one):
-
-```yaml
-request:
-  auth:
-    api_key:
-      header: X-API-Key            # or: query: api_key
-      value: "{{ env.api_key }}"
-```
-
-The key is masked in every report, in the header or in the URL, whatever the redaction settings.
-
-You can also set `defaults.auth` (in the file or in `tarn.config.yaml`) once. A step that sets the credentials itself keeps them: an `Authorization` header for `bearer` / `basic`, the API key's header or `query:` parameter for `api_key`.
-
 ### Step-Level Cookie Control
 
 Use `cookies: false` on a step to bypass the cookie jar entirely. No cookies are sent and no `Set-Cookie` headers are captured:
@@ -1094,6 +1176,58 @@ defaults:
   headers:
     Origin: "{{ env.base_url }}"
 ```
+
+## Auth
+
+Tarn supports first-class `bearer`, `basic`, `api_key` and `oauth2` auth helpers, while keeping explicit headers as the escape hatch:
+
+```yaml
+request:
+  auth:
+    bearer: "{{ env.token }}"
+```
+
+Basic auth:
+
+```yaml
+request:
+  auth:
+    basic:
+      username: "{{ env.username }}"
+      password: "{{ env.password }}"
+```
+
+API key, in a header or a query parameter (name exactly one):
+
+```yaml
+request:
+  auth:
+    api_key:
+      header: X-API-Key            # or: query: api_key
+      value: "{{ env.api_key }}"
+```
+
+The key is masked in every report, in the header or in the URL, whatever the redaction settings.
+
+OAuth2, where Tarn gets the token itself:
+
+```yaml
+defaults:
+  auth:
+    oauth2:
+      token_url: "https://auth.example.com/oauth/token"
+      client_id: "{{ env.client_id }}"
+      client_secret: "{{ env.client_secret }}"
+      scope: "users:read users:write"
+```
+
+- `grant_type` is `client_credentials` unless you set `password` (with `username` and `password`), `refresh_token` (with `refresh_token`) or the URN of an extension grant. `audience` and any other form fields under `params:` are sent along.
+- The client goes in an `Authorization: Basic` header, or in the form with `client_auth: body`.
+- One token serves all steps and files of a run that use the same credentials. Tarn renews it shortly before it expires. Its request is not part of the step's `duration`.
+- The token and the secrets are masked in every report. `--dry-run` asks for no token.
+- When the endpoint refuses, the step fails with `failure_category: auth_failed` and the endpoint's error; when it cannot be reached, with `connection_error`.
+
+You can also set `defaults.auth` (in the file or in `tarn.config.yaml`) once. A step that sets the credentials itself keeps them: an `Authorization` header for `bearer` / `basic` / `oauth2`, the API key's header or `query:` parameter for `api_key`.
 
 ## Form URL-Encoding
 
@@ -1372,6 +1506,7 @@ tarn impact [--diff] [--files F] [--endpoints E] [--openapi-ops OPS]   Which tes
 
 # A finished run, from .tarn/runs/ (RUN: an id, or last / prev; the latest by default)
 tarn runs [--limit N]               List archived runs, newest first
+tarn coverage [--run RUN] [--fail-under PERCENT]   OpenAPI operations and responses the run reached
 tarn failures [--run RUN]           Failures grouped by root cause, cascades collapsed
 tarn inspect [RUN] [FILE[::TEST[::STEP]]]   One run, file, test or step in full
 tarn report [--run RUN]             One-screen verdict
@@ -1411,7 +1546,7 @@ Every command takes `-C <DIR>` to run as if started in `DIR` (`tarn -C services/
 | `--no-progress` | Disable streaming progress output; print the final report in one batch |
 | `--ndjson` | Stream machine-readable NDJSON events to stdout (for editor integrations, MCP, structured CI) |
 | `--dry-run` | Print each interpolated request (method, URL, headers, body; secrets redacted) without sending anything. `delay:` and polling are skipped, `{{ capture.* }}` stays as a placeholder (captures need real responses), and a missing env key still fails the step. |
-| `-w, --watch` | Re-run on file changes: a changed test file, or a file it reads (`include:`, `body_file:`, multipart uploads, bench data), reruns that file; a new test file runs; `tarn.env*.yaml` or `tarn.config.yaml` reruns everything |
+| `-w, --watch` | Re-run on file changes: a changed test file, or a file it reads (`include:`, `body_file:`, multipart uploads, bench data, the file of `cases:`, the OpenAPI document), reruns that file; a new test file runs; `tarn.env*.yaml` or `tarn.config.yaml` reruns everything |
 | `--parallel` | Run test files in parallel (see [Parallel Execution](#parallel-execution)) |
 | `-j, --jobs <N>` | Number of parallel workers (default: CPU count); implies `--parallel` |
 | `--no-parallel-warning` | Suppress the `--parallel` isolation warning (use in CI after the suite is audited) |
@@ -1606,7 +1741,7 @@ In parallel mode (`--parallel`), each file's event stream is emitted atomically 
 | Code | Meaning |
 |------|---------|
 | `0` | All tests passed |
-| `1` | One or more tests failed (assertions, captures, unmet `poll:` conditions, `script:` and `command:` failures) |
+| `1` | One or more tests failed (assertions, captures, unmet `poll:` conditions, `script:` and `command:` failures, a refused OAuth2 token), or `tarn coverage --fail-under` was not met |
 | `2` | Configuration/parse error |
 | `3` | A request got no response (connection refused, DNS, TLS, request timeout, too many redirects) |
 | `130` | The run was interrupted (SIGINT / SIGTERM, Ctrl-C) |
@@ -1632,9 +1767,10 @@ tarn run \
 Structured JSON with versioned schema. Key design:
 - `schema_version: 1` for forward compatibility
 - Full request/response included **only for failed steps**
-- `failure_category` on failures: `assertion_failed`, `response_shape_mismatch`, `connection_error`, `timeout`, `parse_error`, `capture_error`, `unresolved_template`, `skipped_due_to_failed_capture`, `skipped_due_to_fail_fast`, `skipped_due_to_interrupt`, `command_failed`
+- `failure_category` on failures: `assertion_failed`, `response_shape_mismatch`, `connection_error`, `timeout`, `parse_error`, `capture_error`, `unresolved_template`, `skipped_due_to_failed_capture`, `skipped_due_to_fail_fast`, `skipped_due_to_interrupt`, `command_failed`, `auth_failed`
 - Stable `error_code` and `remediation_hints` are included on failed steps for automation-friendly diagnostics
 - `response_status` and `response_summary` on all executed steps (passed and failed) &mdash; AI agents can see what a passed step returned
+- `openapi` on steps of a file with an OpenAPI document: the operation the request belongs to, and whether it is documented
 - `captures_set` on steps listing which capture variables were set; `captures` map on test groups showing all resolved values
 - `--json-mode compact` keeps the same top-level schema but drops passed assertion details and truncates response bodies to ~200 chars
 - Sensitive headers are redacted by default: `authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `ocp-apim-subscription-key` and every `*-token`. Top-level `redaction:` replaces the list for a file; `--redact-header` adds to it. `*` in a name stands for any characters
@@ -1711,6 +1847,7 @@ tarn bench tests/users.tarn.yaml --test crud --step "List users"   # pick it by 
 tarn bench tests/ --all --duration 30s                             # every step, one after another
 tarn bench tests/shop.tarn.yaml --scenario checkout -c 20          # a whole test per virtual user
 tarn bench tests/health.tarn.yaml --rate 50/s --duration 5m        # a fixed request rate
+tarn bench tests/health.tarn.yaml --stages 50/s:1m,200/s:1m        # how much it can take
 tarn bench tests/health.tarn.yaml --fail-above-p95-ms 80 --fail-above-error-rate 1
 ```
 
@@ -1718,18 +1855,18 @@ tarn bench tests/health.tarn.yaml --fail-above-p95-ms 80 --fail-above-error-rate
  TARN BENCH GET http://localhost:3000/users — 200 requests, 5 concurrent
 
   Requests:      200 total, 200 ok, 0 failed (0.0%)
-  Warm-up:       10 requests in 3ms, 0 failed (not measured)
-  Duration:      50ms
-  Throughput:    3958.7 req/s
+  Warm-up:       10 requests in 1ms, 0 failed (not measured)
+  Duration:      6ms
+  Throughput:    29579.4 req/s
 
   Latency:
-    min        0ms
-    p50        1ms
-    p90        1ms
-    p95        1ms
-    p99        1ms
-    max        1ms
-    stdev      0.48ms
+    min        0.086ms
+    p50        0.121ms
+    p90        0.152ms
+    p95        0.169ms
+    p99        0.184ms
+    max        0.214ms
+    stdev      0.022ms
 ```
 
 How a bench run works:
@@ -1750,9 +1887,33 @@ How a bench run works:
 | `-c`, `--concurrency` | `concurrency` | Requests in flight at a time (default 10) |
 | `--ramp-up 5s` | `ramp_up` | Start the workers evenly over this time. Throughput is then measured after the ramp, when the run is longer than it |
 | `--rate 20/s` | `rate` | Start requests on a fixed schedule (`/s` or `/m`), whatever the responses do |
+| `--stages 50/s:1m,200/s:1m` | `stages` | Fixed rates one after another, instead of the four above (`-n`, `--duration`, `--ramp-up`, `--rate`) |
 | `--warmup 20`, `--warmup 5s` | `warmup` | Requests sent first over the same connections and left out of every number. If all of them fail, the benchmark stops there |
+| `--repeat 5` | `repeat` | Measure this many times, after one setup and one warm-up |
 
 With `--rate`, latency counts from the moment a request was due, so a slow server shows as growing latency and not as a lower rate. `-c` limits the requests in flight; the report gives the achieved rate, how many requests started late and how many never did (`dropped`).
+
+With `--repeat`, percentiles and throughput are the medians of the runs, so one noisy run does not decide about a limit or a regression. Counts, errors, the smallest and the largest latency are of all runs; `runs` in the JSON has the key numbers of each.
+
+### How much the service can take
+
+`--stages` raises the rate step by step. Every stage has its own numbers and has to keep the latency and error-rate limits by itself:
+
+```bash
+tarn bench tests/items.tarn.yaml --stages 30/s:4s,80/s:4s,130/s:4s,200/s:4s -c 40 --fail-above-p95-ms 200
+```
+
+```
+    Stage      Requests   Failed  Started/s       p50       p95       p99     Late  Dropped  Gates
+    30/s            120        0       30.0    34.3ms    49.8ms    59.5ms        0        0  PASS
+    80/s            320        0       80.0    32.2ms    50.3ms    59.4ms        0        0  PASS
+    130/s           520        0      129.9     179ms     312ms     349ms        0        0  FAIL
+    200/s           479        0      119.7    1181ms    1875ms    1943ms      475      321  FAIL
+    Passed up to 80/s
+    Late or dropped: all 40 workers were busy (--concurrency)
+```
+
+A request counts in the stage in which it was due, and what a stage did not get to start is dropped when the next one begins. Give enough workers with `-c`: at 200 requests a second of 100 ms each, 20 are in flight all the time. In a `bench:` block: `stages: [{ rate: 50/s, for: 1m }, { rate: 200/s, for: 1m }]`.
 
 Ctrl-C ends the measurement: requests in flight finish, the teardown runs, the report covers what was measured, and the exit code is 130.
 
@@ -1775,13 +1936,38 @@ steps:
       data: { file: ./data/terms.csv, order: random }
 ```
 
-Limits are `p50`, `p90`, `p95`, `p99` (`"< 800ms"`), `error_rate` (`"< 1%"`) and `rps` (`"> 50"`); `<=` and `>=` work too. On the command line: `--fail-above-p95-ms`, `--fail-above-p99-ms`, `--fail-above-error-rate`, `--fail-under-rps`.
+Limits are `p50`, `p90`, `p95`, `p99` (`"< 800ms"`), `error_rate` (`"< 1%"`) and `rps` (`"> 50"`); `<=` and `>=` work too, and so do fractions (`"< 0.5ms"`). On the command line: `--fail-above-p95-ms`, `--fail-above-p99-ms`, `--fail-above-error-rate`, `--fail-under-rps`.
 
 `data` gives every request a row of a CSV file (with a header row) or a JSON array of objects, as `{{ data.COLUMN }}`. Rows are taken in order and start again after the last, or `order: random` (repeatable with `TARN_FAKER_SEED`). An empty file or a column some row lacks is an error before any request. `tarn run` uses the first row.
 
 ### When it fails
 
 `tarn bench` exits with 1 when a limit is not met, or when any request failed and no error-rate limit is set. With one, that limit decides. A latency limit fails when no request succeeded: there is nothing to measure. Failed requests are timed apart from successful ones (`failed_latency`), timeouts included. Configuration errors exit with 2.
+
+A run in which every request fails ends after 100 requests, or after 10 seconds with one per worker: there is nothing to measure on a server that is down. An error-rate limit that allows it (`"<= 100%"`) keeps it going. `--bail` (`bail: true`) also stops as soon as a latency, `Server-Timing` or error-rate limit is broken. The limits are checked every second, in each stage from 100 requests of the step on. The JSON then has the reason in `stopped`, and the exit code is 1.
+
+### Where the server spends the time
+
+When responses have the standard [`Server-Timing`](https://www.w3.org/TR/server-timing/) header, `tarn bench` reports every metric in it like its own timings:
+
+```
+Server-Timing: db;dur=24.6, total;dur=80.4
+```
+
+```
+  Server timing:
+    db         p50=24.6ms p95=42.0ms p99=51.1ms
+    outside    p50=0.390ms p95=0.749ms p99=1.38ms
+    total      p50=80.4ms p95=103ms p99=118ms
+```
+
+`outside` is the time to the first byte that is not in the server's `total`: network, gateway, and waiting before the handler. The metrics are in the JSON as `server_timings`, are compared by `--baseline`, and can have limits:
+
+```yaml
+bench:
+  server_timing:
+    db: { p95: "< 500ms" }
+```
 
 ### Many steps, scenarios and mixes
 
@@ -1798,11 +1984,17 @@ tarn bench tests/ --all --export json=before.json
 tarn bench tests/ --all --baseline before.json --fail-on-regression 20%
 ```
 
-Steps are matched by file, test and name. The change of p50, p95, p99, throughput and error rate is printed, and steps on one side only are listed. With `--fail-on-regression` the exit code is 1 when a metric is worse by more than that. Latency changes up to `--regression-floor` (default 10ms) never count, nor does an error rate up to one percentage point higher. Without the flag, changes are only shown.
+Steps are matched by file, test and name. The change of p50, p95, p99, throughput and error rate is printed, and steps on one side only are listed. With `--fail-on-regression` the exit code is 1 when a metric is worse by more than that. Latency changes up to `--regression-floor` (default 1ms) never count, nor does an error rate up to one percentage point higher. Without the flag, changes are only shown.
+
+Two runs of the same service differ too. `--repeat 5` on both sides compares the medians of five runs, which makes a low limit usable; on a noisy machine, such as a shared CI runner, raise the floor as well.
 
 ### Output
 
-`--format human` (default), `json` or `csv`; `--export json=PATH,csv=PATH,human=PATH` writes files as well, and `--export raw=PATH` one CSV line per request. The JSON holds p50, p90, p95, p99, p99.9 (from 1000 requests on), response sizes as received and decoded, the gates, and a time series (`intervals`, one second each; `--interval` changes it). With more than one step it is `{ "steps": [...], "scenarios": [...], "total": ..., "passed": ... }`. On a terminal, progress is shown while it runs (`--no-progress` turns it off).
+`--format human` (default), `json`, `csv` or `html`; `--export json=PATH,csv=PATH,html=PATH,human=PATH` writes files as well. The HTML report is one page without outside resources: latency and throughput over time, latency by stage, limits, the comparison with the baseline, and all tables.
+
+`--export raw=PATH` writes one CSV line per request, with the position of its `bench.data` row in the file (`data_row`, from 1) and a column for each `Server-Timing` metric (`st_db`).
+
+Latencies are in milliseconds with microseconds behind the point (`"p95_ms": 0.169`). The JSON holds p50, p90, p95, p99, p99.9 (from 1000 requests on), response sizes as received and decoded, the gates, and a time series (`intervals`, one second each; `--interval` changes it). With more than one step it is `{ "steps": [...], "scenarios": [...], "total": ..., "passed": ... }`. On a terminal, progress is shown while it runs (`--no-progress` turns it off).
 
 ## MCP Server
 
@@ -1835,6 +2027,7 @@ Other clients (Cursor, Windsurf, …) take the same server: register `tarn-mcp` 
 | `tarn_last_root_causes` | The root-cause failure groups of a run |
 | `tarn_last_failures` | A run's grouped failures (`failures.json`) |
 | `tarn_report` | A run's totals, exit code and grouped failures |
+| `tarn_coverage` | Which operations of the OpenAPI document a run reached, and which it did not |
 | `tarn_inspect` | One run, file, test or step of an archived run, with request, response and assertions |
 | `tarn_get_run_artifacts` | A run's artifact paths and whether each exists |
 | `tarn_pack_context` | A remediation bundle: failing entries with YAML snippets, request/response excerpts and rerun hints, within a size budget |
@@ -2023,13 +2216,13 @@ Tarn does not aim for full Hurl parity. The main intentionally unclosed gaps are
 
 - XPath / HTML assertions and captures
 - full Hurl-style filter DSL
-- exotic auth and libcurl-specific transport features
+- exotic auth (Digest, NTLM, Negotiate, AWS SigV4) and libcurl-specific transport features
 - spec-driven test generation beyond skeletons: `tarn scaffold --from-openapi` writes one skeleton per operation, with TODOs for the assertions, not a complete suite
 
 ## GitHub Action
 
 ```yaml
-- uses: NazarKalytiuk/tarn@v0.16.0
+- uses: NazarKalytiuk/tarn@v0.17.0
   with:
     path: tests/
     format: junit
@@ -2060,6 +2253,7 @@ timeout: 10000
 retries: 0
 parallel: false
 parallel_opt_in: false  # set to `true` once tests have been audited for cross-file state sharing; silences the --parallel warning
+openapi: "openapi.yaml" # the API's OpenAPI document, relative to this file
 runs_retention: 20      # runs kept under .tarn/runs/ (0 keeps all)
 defaults:
   connect_timeout: 1000
@@ -2077,6 +2271,7 @@ Behavior:
 - `test_dir` sets the default discovery directory for `tarn run`, `tarn validate`, and `tarn list`
 - `env_file` changes the root env file name; Tarn also checks `.{name}` and `.local` variants
 - `defaults` acts as project-wide request policy for headers/auth/timeouts/retries/redirects/delay/compression, and `defaults.bench` for [`tarn bench`](#performance-testing)
+- `openapi` names the document for test files that name none, and `defaults: { openapi: true }` checks every response against it (see [OpenAPI contract](#openapi-contract))
 - `redaction` provides a project-wide default report sanitization policy
 - `environments` makes named `--env` profiles first-class and powers `tarn env`
 - `parallel: true` makes parallel file execution the default for `tarn run`
@@ -2270,15 +2465,18 @@ Pipeline: **parse YAML &rarr; resolve env &rarr; interpolate &rarr; execute HTTP
 | `http.rs` | HTTP client (reqwest) |
 | `capture.rs` | JSONPath + header extraction |
 | `cookie.rs` | Automatic cookie jar |
+| `oauth2.rs` | OAuth2 tokens, shared between steps and files |
+| `openapi/` | OpenAPI document: matching requests, checking responses, coverage |
+| `data_file.rs` | Rows of CSV and JSON files for `cases:` and `bench.data` |
 | `config.rs` | `tarn.config.yaml` parsing |
 | `builtin.rs` | Built-in functions (`$uuid`, `$uuid_v7`, `$email`, `$name`, `$timestamp`, etc.) |
 | `faker.rs` | Seedable RNG source for built-ins (`TARN_FAKER_SEED` / `faker.seed`) |
 | `update.rs` | Self-update mechanism |
-| `assert/` | Status, body, headers, duration |
+| `assert/` | Status, body, headers, duration, time to first byte, redirects, certificate |
 | `report/` | Human, JSON, JUnit, TAP, HTML |
 | `scripting.rs` | Lua scripting engine (mlua) |
 | `watch.rs` | File watcher (notify) |
-| `bench/` | Performance testing (async): settings, load engine, statistics, reports, baseline |
+| `bench/` | Performance testing (async): settings, load engine, statistics, `Server-Timing`, reports (HTML too), baseline |
 
 ## License
 

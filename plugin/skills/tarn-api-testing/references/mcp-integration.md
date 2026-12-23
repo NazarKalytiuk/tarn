@@ -1,6 +1,6 @@
 # Tarn MCP Integration Reference
 
-Tarn ships with `tarn-mcp`, an MCP (Model Context Protocol) server over stdio that lets AI agents run, validate and inspect API tests directly. It has 15 tools; `tools/list` returns each one's full input schema.
+Tarn ships with `tarn-mcp`, an MCP (Model Context Protocol) server over stdio that lets AI agents run, validate and inspect API tests directly. It has 16 tools; `tools/list` returns each one's full input schema.
 
 ## Setup
 
@@ -127,6 +127,7 @@ With `report_mode: "agent"`, `report` is the compact, root-cause-first report: `
 - **`tarn_last_root_causes`** (`run_id`): only the root-cause failure groups. The fastest first read when planning a fix.
 - **`tarn_last_failures`** (`run_id`): the run's `failures.json`, grouped failures with cascades collapsed.
 - **`tarn_report`** (`run_id`): a small envelope with totals, exit code and grouped failures, from `summary.json` + `failures.json`.
+- **`tarn_coverage`** (`run_id`): which operations and documented responses of the OpenAPI document the run reached (`operations`, `responses`, `documents[].details[]`), and the requests and statuses the document does not have. Needs `openapi:` in `tarn.config.yaml` or a test file.
 - **`tarn_inspect`** (`run_id`, `target`, `filter_category`): one run, file (`FILE`), test (`FILE::TEST`) or step (`FILE::TEST::STEP`) from the archived report, with request, response and assertions for a step; `filter_category` narrows the run view to one failure category.
 - **`tarn_get_run_artifacts`** (`run_id`): the run's artifact paths and whether each exists.
 - **`tarn_pack_context`** (`run_id`, `failed`, `files`, `tests`, `format`: `json` or `markdown`, `max_chars`): a remediation bundle of the failing entries with their YAML snippets, request/response excerpts, capture lineage and rerun hints, trimmed to a character budget.

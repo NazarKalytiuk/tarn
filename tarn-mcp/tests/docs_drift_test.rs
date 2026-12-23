@@ -25,9 +25,9 @@ fn repo_file(relative: &str) -> String {
 }
 
 #[test]
-fn the_server_advertises_fifteen_tools() {
-    // The docs say "15 tools"; change them together with this number.
-    assert_eq!(advertised_tools().len(), 15);
+fn the_server_advertises_sixteen_tools() {
+    // The docs say "16 tools"; change them together with this number.
+    assert_eq!(advertised_tools().len(), 16);
 }
 
 #[test]

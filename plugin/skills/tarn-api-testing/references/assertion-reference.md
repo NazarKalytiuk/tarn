@@ -22,6 +22,34 @@ assert:
   duration: ">= 200ms"         # at least 200ms
 ```
 
+`ttfb: "< 200ms"` is written the same way and checks the time to first byte: until the response headers arrived, followed redirects included.
+
+## Certificate Assertions
+
+```yaml
+assert:
+  certificate:                              # at least one field
+    expires_in: ">= 30d"                    # d (days) or h (hours)
+    subject: 'contains "CN=example.com"'    # exact, contains or matches, as headers
+    issuer: 'contains "O=DigiCert Inc"'
+    dns_name: api.example.com               # a name the certificate is valid for
+```
+
+Fails over plain HTTP. An expired or untrusted certificate fails the connection itself unless the run is `--insecure`.
+
+## OpenAPI Assertions
+
+```yaml
+openapi: ../openapi.yaml       # top of the file, or in tarn.config.yaml
+# ...
+    assert:
+      openapi: true            # find the operation by method and URL
+      # openapi: getUser       # or name it
+      # openapi: false         # leave the step out of `defaults: { openapi: true }`
+```
+
+The status must be documented, `required` headers present, the content type documented, and a JSON body must match its schema.
+
 ## Header Assertions
 
 Header names are case-insensitive.

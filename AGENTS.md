@@ -10,6 +10,7 @@ tarn run tests/users.tarn.yaml    # run specific file
 tarn run --format json            # structured JSON output (for parsing)
 tarn validate                     # check syntax without running
 tarn list                         # list all tests
+tarn coverage                     # OpenAPI operations the last run did not reach
 ```
 
 ## Writing a Test
@@ -66,6 +67,35 @@ steps:
 | `gt`/`gte`/`lt`/`lte` | `{ gt: 0 }` | Numeric comparison |
 
 Multiple operators combine with AND: `{ type: string, contains: "@", not_empty: true }`
+
+Besides `status`, `headers` and `body`, `assert:` takes `duration: "< 500ms"`, `ttfb: "< 200ms"` (time to first byte), `redirect: { url, count }`, `certificate: { expires_in: ">= 30d", subject, issuer, dns_name }` and `openapi: true`.
+
+## OpenAPI, OAuth2 and Test Data
+
+```yaml
+name: Users
+openapi: ../openapi.yaml           # or once in tarn.config.yaml
+defaults:
+  openapi: true                    # check every response against the document
+  auth:
+    oauth2:                        # Tarn gets, shares and renews the token
+      token_url: "{{ env.auth_url }}/oauth/token"
+      client_id: "{{ env.client_id }}"
+      client_secret: "{{ env.client_secret }}"
+tests:
+  create_user:
+    cases: { file: data/users.csv }   # one test per row; JSON arrays work too
+    steps:
+      - name: POST /users
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          body: { email: "{{ params.email }}" }
+        assert:
+          status: "{{ params.status | to_int }}"
+```
+
+`assert: { openapi: operationId }` names the operation when the URL does not show it; `openapi: false` leaves a step out. After a run, `tarn coverage --format json` (MCP: `tarn_coverage`) lists the operations and responses that still have no test.
 
 ## Built-in Functions
 
@@ -145,10 +175,10 @@ Other clients: see `plugin/skills/tarn-api-testing/references/mcp-integration.md
 
 ### MCP Tools
 
-`tarn-mcp` has 15 tools; `tools/list` gives each one's input schema, and `references/mcp-integration.md` documents them.
+`tarn-mcp` has 16 tools; `tools/list` gives each one's input schema, and `references/mcp-integration.md` documents them.
 
 - Run: **`tarn_run`**, **`tarn_run_agent`** (agent report fixed), **`tarn_rerun_failed`** (only the failing tests of a run).
-- Read a run without re-running it: **`tarn_last_root_causes`**, **`tarn_last_failures`**, **`tarn_report`**, **`tarn_inspect`** (`FILE[::TEST[::STEP]]`), **`tarn_get_run_artifacts`**, **`tarn_pack_context`**, **`tarn_fix_plan`**.
+- Read a run without re-running it: **`tarn_last_root_causes`**, **`tarn_last_failures`**, **`tarn_report`**, **`tarn_coverage`** (OpenAPI operations reached and not), **`tarn_inspect`** (`FILE[::TEST[::STEP]]`), **`tarn_get_run_artifacts`**, **`tarn_pack_context`**, **`tarn_fix_plan`**.
 - Author: **`tarn_validate`**, **`tarn_lint`**, **`tarn_list`**, **`tarn_scaffold`**, **`tarn_impact`**.
 
 `tarn_run` archives the run under `.tarn/runs/<run_id>/` and returns `{run_id, exit_code, workspace_root, report_mode, report, artifacts}`. With the default `report_mode: "agent"`, `report` is compact and root-cause-first: `status` (`passed` / `failed`), counts, and `root_causes[]`, each with `category`, `file` / `test` / `step`, `message`, the steps it cascaded into, and `next_actions[]`. The full report is at `artifacts.report`; `report_mode: "full"` returns it inline, but it is large.
@@ -172,6 +202,7 @@ Steps skipped as `skipped_due_to_failed_capture` resolve with their root cause; 
 - `connection_error` / `timeout`: no usable response (DNS, connect, TLS, timeout).
 - `parse_error`: invalid YAML, config or JSONPath.
 - `command_failed`: a shell `command:` step exited non-zero or its capture missed.
+- `auth_failed`: the OAuth2 token endpoint refused; check `client_id`, `client_secret` and `grant_type`.
 - Skips: `skipped_due_to_failed_capture`, `skipped_due_to_fail_fast`, `skipped_by_condition`, `skipped_by_policy` (a `command:` step without `--allow-exec`), `skipped_by_mark`, `skipped_due_to_interrupt`.
 
 ### Non-JSON Responses

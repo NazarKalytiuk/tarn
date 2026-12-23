@@ -289,17 +289,20 @@
                   <tr><td><code>-c, --concurrency &lt;N&gt;</code></td><td>Requests in flight at a time (default 10)</td></tr>
                   <tr><td><code>--ramp-up &lt;DURATION&gt;</code></td><td>Start the workers evenly over this time, e.g. <code>5s</code>, <code>500ms</code></td></tr>
                   <tr><td><code>--rate &lt;RATE&gt;</code></td><td>Start requests on a fixed schedule: <code>20/s</code>, <code>90/m</code></td></tr>
+                  <tr><td><code>--stages &lt;RATE:TIME,...&gt;</code></td><td>Fixed rates one after another, e.g. <code>50/s:1m,200/s:1m</code>, instead of <code>-n</code>, <code>--duration</code>, <code>--ramp-up</code> and <code>--rate</code>. Each stage gets its own numbers and has to keep the limits by itself</td></tr>
                   <tr><td><code>--warmup &lt;N|DURATION&gt;</code></td><td>Requests or time before the measurement, left out of the results</td></tr>
+                  <tr><td><code>--repeat &lt;N&gt;</code></td><td>Measure this many times; percentiles and throughput are the medians of the runs</td></tr>
                   <tr><td><code>--fail-under-rps &lt;N&gt;</code></td><td>Fail if throughput below N req/s</td></tr>
                   <tr><td><code>--fail-above-error-rate &lt;PCT&gt;</code></td><td>Fail if the share of failed requests is above PCT percent; without it any failed request fails the run</td></tr>
-                  <tr><td><code>--fail-above-p95-ms &lt;N&gt;</code></td><td>Fail if p95 latency above N ms</td></tr>
+                  <tr><td><code>--fail-above-p95-ms &lt;N&gt;</code></td><td>Fail if p95 latency above N ms (<code>250</code>, <code>0.5</code>)</td></tr>
                   <tr><td><code>--fail-above-p99-ms &lt;N&gt;</code></td><td>Fail if p99 latency above N ms</td></tr>
+                  <tr><td><code>--bail</code></td><td>Stop as soon as a latency or error-rate limit is broken. A run in which every request fails ends early without it</td></tr>
                   <tr><td><code>--baseline &lt;PATH&gt;</code></td><td>Compare with the results of an earlier <code>--export json=PATH</code></td></tr>
                   <tr><td><code>--fail-on-regression &lt;PERCENT&gt;</code></td><td>Fail if a metric is worse than the baseline by more than this</td></tr>
-                  <tr><td><code>--regression-floor &lt;DURATION&gt;</code></td><td>Latency changes up to this are never a regression (default <code>10ms</code>)</td></tr>
-                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>human</code> (default), <code>json</code> or <code>csv</code></td></tr>
-                  <tr><td><code>--export &lt;KIND=PATH&gt;</code></td><td>Also write <code>json</code>, <code>csv</code> or <code>human</code> output to a file, or <code>raw</code>: one CSV line per request (repeatable)</td></tr>
-                  <tr><td><code>--interval &lt;DURATION&gt;</code></td><td>Length of the intervals of the JSON time series (default <code>1s</code>)</td></tr>
+                  <tr><td><code>--regression-floor &lt;DURATION&gt;</code></td><td>Latency changes up to this are never a regression (default <code>1ms</code>)</td></tr>
+                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td><code>human</code> (default), <code>json</code>, <code>csv</code> or <code>html</code> (one page with charts)</td></tr>
+                  <tr><td><code>--export &lt;KIND=PATH&gt;</code></td><td>Also write <code>json</code>, <code>csv</code>, <code>html</code> or <code>human</code> output to a file, or <code>raw</code>: one CSV line per request (repeatable)</td></tr>
+                  <tr><td><code>--interval &lt;DURATION&gt;</code></td><td>Length of the intervals of the time series in JSON and HTML (default <code>1s</code>)</td></tr>
                   <tr><td><code>--no-progress</code></td><td>Do not show the state of the run on the terminal</td></tr>
                   <tr><td><code>--var</code>, <code>--env</code></td><td>Same as <code>tarn run</code></td></tr>
                   <tr><td><code>--proxy</code>, <code>--cacert</code>, <code>--insecure</code>, <code>--http2</code>, <code>--compressed</code>, …</td><td>Same transport flags as <code>tarn run</code></td></tr>
@@ -307,6 +310,7 @@
               </table>
             </div>
             <p>Exit code 1 when a limit is not met, or when a request failed and no error-rate limit is set; 130 after Ctrl-C, with a report of what was measured.</p>
+            <p>Metrics of the <code>Server-Timing</code> response header are reported with the same percentiles, compared by <code>--baseline</code>, and written to the raw export as <code>st_NAME</code>; <code>outside</code> is the time to the first byte that is not in the server's <code>total</code>.</p>
             <p><strong>Examples:</strong></p>
             <div class="code-block">
               <div class="code-block__header">
@@ -317,7 +321,8 @@
               <pre><span class="prompt">$</span> tarn bench tests/endpoint.tarn.yaml <span class="flag">-n</span> <span class="value">1000</span> <span class="flag">-c</span> <span class="value">20</span>
 <span class="prompt">$</span> tarn bench tests/ <span class="flag">--all</span> <span class="flag">--duration</span> <span class="value">30s</span> <span class="flag">--export</span> <span class="value">json=before.json</span>
 <span class="prompt">$</span> tarn bench tests/ <span class="flag">--all</span> <span class="flag">--baseline</span> <span class="value">before.json</span> <span class="flag">--fail-on-regression</span> <span class="value">20%</span>
-<span class="prompt">$</span> tarn bench tests/shop.tarn.yaml <span class="flag">--scenario</span> <span class="value">checkout</span> <span class="flag">--rate</span> <span class="value">5/s</span> <span class="flag">--duration</span> <span class="value">1m</span></pre>
+<span class="prompt">$</span> tarn bench tests/shop.tarn.yaml <span class="flag">--scenario</span> <span class="value">checkout</span> <span class="flag">--rate</span> <span class="value">5/s</span> <span class="flag">--duration</span> <span class="value">1m</span>
+<span class="prompt">$</span> tarn bench tests/endpoint.tarn.yaml <span class="flag">--stages</span> <span class="value">50/s:1m,200/s:1m</span> <span class="flag">-c</span> <span class="value">50</span> <span class="flag">--fail-above-p95-ms</span> <span class="value">300</span> <span class="flag">--export</span> <span class="value">html=bench.html</span></pre>
             </div>
 
             <h2 id="tarn-failures">tarn failures</h2>
@@ -434,6 +439,22 @@
                 </tbody>
               </table>
             </div>
+
+            <h2 id="tarn-coverage">tarn coverage</h2>
+            <p><strong>Purpose:</strong> Show which operations and documented responses of the OpenAPI document a finished run reached, and which requests and statuses the document does not have. Sends no requests. The document is the one <code class="ic">openapi:</code> names in <code class="ic">tarn.config.yaml</code> or in the test files.</p>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Flag</th><th>Description</th></tr>
+                </thead>
+                <tbody>
+                  <tr><td><code>--run &lt;ID&gt;</code></td><td>Run id, <code>last</code> (default) or <code>prev</code></td></tr>
+                  <tr><td><code>--fail-under &lt;PERCENT&gt;</code></td><td>Exit 1 when fewer than this percentage of the operations was reached</td></tr>
+                  <tr><td><code>--format &lt;FORMAT&gt;</code></td><td>human (default) or json, with every operation</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>Exit codes: 0; 1 below <code class="ic">--fail-under</code>; 2 without a run or a document to read.</p>
 
             <h2 id="tarn-pack-context">tarn pack-context</h2>
             <p><strong>Purpose:</strong> Pack a minimum remediation bundle for AI agents.</p>
@@ -553,6 +574,7 @@
               <a class="sidebar-link" href="#tarn-diff"><strong>tarn diff</strong><span>Compare runs</span></a>
               <a class="sidebar-link" href="#tarn-report"><strong>tarn report</strong><span>Re-render report</span></a>
               <a class="sidebar-link" href="#tarn-runs"><strong>tarn runs</strong><span>List archived runs</span></a>
+              <a class="sidebar-link" href="#tarn-coverage"><strong>tarn coverage</strong><span>OpenAPI coverage</span></a>
               <a class="sidebar-link" href="#tarn-pack-context"><strong>tarn pack-context</strong><span>Remediation bundle</span></a>
               <a class="sidebar-link" href="#tarn-impact"><strong>tarn impact</strong><span>Map code changes</span></a>
               <a class="sidebar-link" href="#tarn-scaffold"><strong>tarn scaffold</strong><span>Scaffold from specs</span></a>

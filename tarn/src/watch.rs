@@ -132,13 +132,12 @@ impl WatchState {
     }
 }
 
-/// Files a test file reads besides itself: its `include:` files, and
-/// the `body_file:`, multipart and `bench.data` files of its steps
-/// (resolved from the file's directory, as the runner does). Paths built
-/// from templates
-/// are left out.
+/// Files a test file reads besides itself: its `include:` and `cases:`
+/// files, and the `body_file:`, multipart and `bench.data` files of its
+/// steps (resolved from the file's directory, as the runner does). Paths
+/// built from templates are left out.
 fn file_dependencies(file: &Path) -> HashSet<PathBuf> {
-    let mut dependencies: HashSet<PathBuf> = crate::parser::include_dependencies(file)
+    let mut dependencies: HashSet<PathBuf> = crate::parser::load_dependencies(file)
         .map(|deps| deps.into_iter().collect())
         .unwrap_or_default();
     let Ok(test_file) = crate::parser::parse_file(file) else {

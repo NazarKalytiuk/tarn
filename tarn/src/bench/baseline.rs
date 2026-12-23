@@ -2,12 +2,12 @@
 //! `--export json=PATH`.
 
 use super::report::{step_label, verdict, BenchResult};
-use super::stats::round2;
+use super::stats::{round2, LatencyStats};
 use crate::error::TarnError;
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 /// An error rate has to grow by more than this many percentage points to
@@ -33,14 +33,20 @@ struct BaselineStep {
     error_rate: f64,
     throughput_rps: f64,
     latency: BaselineLatency,
+    #[serde(default)]
+    server_timings: BTreeMap<String, BaselineLatency>,
     rate: Option<BaselineRate>,
+    #[serde(default)]
+    stages: Vec<BaselineRate>,
+    #[serde(default)]
+    runs: Vec<serde::de::IgnoredAny>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct BaselineLatency {
-    median_ms: u64,
-    p95_ms: u64,
-    p99_ms: u64,
+    median_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -82,7 +88,7 @@ pub struct StepComparison {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MetricChange {
-    pub name: &'static str,
+    pub name: String,
     pub before: f64,
     pub after: f64,
     /// `None` when there is no change in percent from 0.
@@ -195,6 +201,11 @@ fn full_label(file: &str, test: Option<&str>, step: &str) -> String {
 }
 
 impl BaselineStep {
+    fn rate_targets(&self) -> Vec<f64> {
+        let rates = self.rate.iter().chain(&self.stages);
+        rates.map(|rate| rate.target_rps).collect()
+    }
+
     fn matches(&self, result: &BenchResult) -> bool {
         let same_place = match &self.file {
             Some(file) => *file == result.file && self.test == result.test,
@@ -207,26 +218,11 @@ impl BaselineStep {
         let mut metrics = Vec::new();
         // Without a successful request there is no latency to compare.
         if self.successful > 0 && after.successful > 0 {
-            for (name, before, after) in [
-                (
-                    "latency_p50_ms",
-                    self.latency.median_ms,
-                    after.latency.median_ms,
-                ),
-                ("latency_p95_ms", self.latency.p95_ms, after.latency.p95_ms),
-                ("latency_p99_ms", self.latency.p99_ms, after.latency.p99_ms),
-            ] {
-                let (before, after) = (before as f64, after as f64);
-                metrics.push(change(
-                    name,
-                    before,
-                    after,
-                    |limit| after - before > tolerance.floor_ms && grew(before, after) > limit,
-                    tolerance,
-                ));
-            }
+            metrics.extend(self.latency.compare("latency", &after.latency, tolerance));
         }
-        let fixed_rate = self.rate.is_some() || after.rate.is_some();
+        let fixed_rate = [&self.rate_targets(), &targets(after)]
+            .iter()
+            .any(|targets| !targets.is_empty());
         // The time each worker spends per request, to which the floor for
         // latencies applies too: 1000 or 2000 requests per second are a
         // fraction of a millisecond apart.
@@ -257,6 +253,14 @@ impl BaselineStep {
             tolerance,
         ));
 
+        // Metrics that only one of the runs has cannot be compared.
+        for (name, before) in &self.server_timings {
+            if let Some(after) = after.server_timings.get(name) {
+                let name = format!("server_timing_{name}");
+                metrics.extend(before.compare(&name, &after.stats, tolerance));
+            }
+        }
+
         let mut notes = Vec::new();
         if self.concurrency != after.concurrency {
             notes.push(format!(
@@ -264,15 +268,23 @@ impl BaselineStep {
                 self.concurrency, after.concurrency
             ));
         }
-        let before_rate = self.rate.as_ref().map(|r| r.target_rps);
-        let after_rate = after.rate.as_ref().map(|r| r.target_rps);
-        if before_rate != after_rate {
-            let show = |rate: Option<f64>| rate.map_or("none".into(), |r| format!("{r}/s"));
+        let (before_rates, after_rates) = (self.rate_targets(), targets(after));
+        if before_rates != after_rates {
+            let show = |rates: &[f64]| match rates {
+                [] => "none".to_string(),
+                rates => {
+                    let rates: Vec<_> = rates.iter().map(|rate| format!("{rate}/s")).collect();
+                    rates.join(", ")
+                }
+            };
             notes.push(format!(
                 "fixed rate was {}, now {}",
-                show(before_rate),
-                show(after_rate)
+                show(&before_rates),
+                show(&after_rates)
             ));
+        }
+        if self.runs.is_empty() && !after.runs.is_empty() {
+            notes.push("the baseline is a single run; save one with --repeat too".into());
         }
         StepComparison {
             file: after.file.clone(),
@@ -281,6 +293,40 @@ impl BaselineStep {
             metrics,
             notes,
         }
+    }
+}
+
+/// The fixed rates of a run: its own, or one per stage.
+fn targets(result: &BenchResult) -> Vec<f64> {
+    let stages = result.stages.iter().map(|stage| &stage.rate);
+    let rates = result.rate.iter().chain(stages);
+    rates.map(|rate| rate.target_rps).collect()
+}
+
+impl BaselineLatency {
+    fn compare(
+        &self,
+        name: &str,
+        after: &LatencyStats,
+        tolerance: Tolerance,
+    ) -> impl Iterator<Item = MetricChange> {
+        [
+            ("p50", self.median_ms, after.median_ms),
+            ("p95", self.p95_ms, after.p95_ms),
+            ("p99", self.p99_ms, after.p99_ms),
+        ]
+        .map(|(percentile, before, after)| {
+            let is_worse =
+                |limit| after - before > tolerance.floor_ms && grew(before, after) > limit;
+            let name = format!("{name}_{percentile}_ms");
+            MetricChange {
+                // To the microsecond, as the latencies are measured.
+                before,
+                after,
+                ..change(&name, before, after, is_worse, tolerance)
+            }
+        })
+        .into_iter()
     }
 }
 
@@ -298,7 +344,7 @@ fn grew(before: f64, after: f64) -> f64 {
 }
 
 fn change(
-    name: &'static str,
+    name: &str,
     before: f64,
     after: f64,
     is_worse: impl Fn(f64) -> bool,
@@ -306,7 +352,7 @@ fn change(
 ) -> MetricChange {
     let grown = grew(before, after);
     MetricChange {
-        name,
+        name: name.to_string(),
         before: round2(before),
         after: round2(after),
         change_percent: grown.is_finite().then(|| round2(grown)),
@@ -322,6 +368,8 @@ impl Comparison {
                 "    {}\n",
                 step_label(step.test.as_deref(), &step.step_name)
             ));
+            let names = step.metrics.iter().map(|metric| metric.name.len());
+            let width = names.max().unwrap_or(0);
             for metric in &step.metrics {
                 let change = match metric.change_percent {
                     Some(percent) => format!("{percent:+.1}%"),
@@ -332,7 +380,7 @@ impl Comparison {
                     _ => String::new(),
                 };
                 out.push_str(&format!(
-                    "      {:<15} {:>10} → {:<10} {:>8}{}\n",
+                    "      {:<width$} {:>10} → {:<10} {:>8}{}\n",
                     metric.name, metric.before, metric.after, change, verdict
                 ));
             }
@@ -388,13 +436,13 @@ mod tests {
     }
 
     /// The metrics that got too much worse from `before` to `after`.
-    fn regressions(before: BenchResult, after: BenchResult) -> Vec<&'static str> {
+    fn regressions(before: BenchResult, after: BenchResult) -> Vec<String> {
         let comparison = baseline(before).compare(&[after], LIMIT_20, true);
         let regressed: Vec<_> = comparison.steps[0]
             .metrics
             .iter()
             .filter(|m| m.regressed)
-            .map(|m| m.name)
+            .map(|m| m.name.clone())
             .collect();
         assert_eq!(comparison.passed, regressed.is_empty());
         regressed
@@ -435,7 +483,7 @@ mod tests {
         );
         // At a fixed rate the throughput is what was asked for.
         let mut slow = result(&load, &[10; 20], 0);
-        slow.rate = Some(crate::bench::engine::RateResult {
+        slow.rate = Some(crate::bench::stats::RateResult {
             target_rps: 20.0,
             achieved_rps: 20.0,
             late: 0,
@@ -465,7 +513,11 @@ mod tests {
         let load = plan("{}");
         let before = baseline(result(&load, &[100; 10], 0));
         let comparison = before.compare(&[result(&load, &[], 10)], LIMIT_20, true);
-        let names: Vec<_> = comparison.steps[0].metrics.iter().map(|m| m.name).collect();
+        let names: Vec<_> = comparison.steps[0]
+            .metrics
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
         assert_eq!(names, ["throughput_rps", "error_rate"]);
         assert!(!comparison.passed, "the error rate went to 100%");
         assert!(comparison.render().contains("n/a"));
@@ -506,7 +558,7 @@ mod tests {
             "latency": {"median_ms": 10, "p95_ms": 10, "p99_ms": 10}}"#;
         let load = plan("rate: 20/s");
         let mut after = result(&load, &[10], 0);
-        after.rate = Some(crate::bench::engine::RateResult {
+        after.rate = Some(crate::bench::stats::RateResult {
             target_rps: 20.0,
             achieved_rps: 20.0,
             late: 0,
@@ -539,5 +591,99 @@ mod tests {
         for bad in ["", "-1%", "fast", "inf"] {
             assert!(parse_limit(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn changes_below_a_millisecond_are_seen() {
+        let load = plan("{}");
+        let with_p95 = |ms: f64| {
+            let mut result = result(&load, &[1; 10], 0);
+            result.latency.p95_ms = ms;
+            result
+        };
+        let before = baseline(with_p95(0.105));
+        let of = |floor_ms| {
+            let tolerance = Tolerance {
+                floor_ms,
+                ..LIMIT_20
+            };
+            before.compare(&[with_p95(0.152)], tolerance, true)
+        };
+        assert!(of(1.0).passed);
+        let strict = of(0.01);
+        assert!(!strict.passed);
+        let p95 = &strict.steps[0].metrics[1];
+        assert_eq!((p95.before, p95.after), (0.105, 0.152));
+        assert_eq!(p95.change_percent, Some(44.76));
+    }
+
+    #[test]
+    fn metrics_of_the_server_that_both_runs_have_are_compared() {
+        use crate::bench::stats::ServerTiming;
+        let load = plan("{}");
+        let with = |metrics: &[(&str, f64)]| {
+            let mut result = result(&load, &[100; 10], 0);
+            for (name, ms) in metrics {
+                let timing = ServerTiming {
+                    responses: 10,
+                    stats: LatencyStats {
+                        median_ms: *ms,
+                        ..LatencyStats::default()
+                    },
+                };
+                result.server_timings.insert(name.to_string(), timing);
+            }
+            result
+        };
+        let before = with(&[("db", 20.0), ("old", 1.0)]);
+        let after = with(&[("db", 90.0), ("new", 500.0)]);
+        assert_eq!(regressions(before, after), ["server_timing_db_p50_ms"]);
+    }
+
+    #[test]
+    fn runs_that_were_loaded_differently_are_noted() {
+        use crate::bench::report::StageResult;
+        use crate::bench::stats::{RateResult, RunStats};
+        let load = plan("{}");
+        let stage = |target_rps| StageResult {
+            rate: RateResult {
+                target_rps,
+                achieved_rps: target_rps,
+                late: 0,
+                dropped: 0,
+            },
+            duration_ms: 1000,
+            total_requests: 1,
+            failed: 0,
+            error_rate: 0.0,
+            throughput_rps: 1.0,
+            latency: LatencyStats::default(),
+            gates: Vec::new(),
+            passed: true,
+        };
+        let mut before = result(&load, &[10; 50], 0);
+        before.stages = vec![stage(5.0), stage(50.0)];
+        let mut after = result(&load, &[10; 2], 0);
+        after.runs = vec![RunStats {
+            total_requests: 1,
+            failed: 0,
+            throughput_rps: 1.0,
+            p50_ms: None,
+            p95_ms: None,
+            p99_ms: None,
+        }];
+        let comparison = baseline(before.clone()).compare(&[after.clone()], LIMIT_20, true);
+        let notes = &comparison.steps[0].notes;
+        assert_eq!(notes[0], "fixed rate was 5/s, 50/s, now none");
+        assert!(notes[1].contains("single run"), "{notes:?}");
+        assert!(
+            comparison.passed,
+            "the throughput was asked for, not reached"
+        );
+
+        before.runs.clone_from(&after.runs);
+        after.stages.clone_from(&before.stages);
+        let comparison = baseline(before).compare(&[after], LIMIT_20, true);
+        assert!(comparison.steps[0].notes.is_empty());
     }
 }

@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: TLS certificate
+description: Fail before a certificate expires, not after
+
+steps:
+  - name: The certificate is good for another week
+    request:
+      method: GET
+      url: "{{ env.jsonplaceholder_url }}/posts/1"
+    assert:
+      status: 200
+      certificate:
+        expires_in: ">= 7d"
+        dns_name: jsonplaceholder.typicode.com

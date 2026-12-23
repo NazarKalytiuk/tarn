@@ -6,24 +6,33 @@
 //! and a seeded generator gives the same values in every run; sending,
 //! assertions, captures and scripts run on the worker threads.
 
-use super::data::{DataSet, Row, Rows};
-use super::settings::{Amount, Plan};
-use super::stats::{Histogram, Recorder, Sample, Summary};
+use super::data::{DataSet, Rows};
+use super::raw::RawExport;
+use super::report::format_ms as format_latency;
+use super::server_timing;
+use super::settings::{Amount, Metric, Plan, Threshold};
+use super::stats::{
+    per_second, percent, round2, Histogram, LatencyStats, RateResult, Recorder, Sample, Span,
+    Summary,
+};
 use crate::assert;
+use crate::assert::types::AssertionResult;
 use crate::capture;
 use crate::cookie::CookieJar;
+use crate::data_file::Row;
 use crate::duration::format_ms;
 use crate::error::TarnError;
-use crate::http::{self, HttpResponse, LoadedFilePart, OwnedBody};
+use crate::http::{self, HttpClient, HttpResponse, LoadedFilePart, OwnedBody};
 use crate::interpolation::Context;
 use crate::model::{Assertion, RedactionConfig, Step, TestFile};
+use crate::oauth2::TokenRequest;
+use crate::openapi::contract::Contract;
 use crate::report::redaction::sanitize_string;
 use crate::runner::{self, LifecycleState, RequestScope, RunOptions, SchemaFiles};
 use futures_util::future::join_all;
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +42,16 @@ const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 30_000;
 
 /// How often a waiting worker looks whether the run is to stop.
 const STOP_CHECK: Duration = Duration::from_millis(50);
+
+/// Requests that must all fail before a run is given up, and the time
+/// after which fewer are enough: one per worker.
+const GIVE_UP_AFTER: u64 = 100;
+const GIVE_UP_TIME: Duration = Duration::from_secs(10);
+
+/// With `bail`, how often the limits are checked during the run, and how
+/// many requests of a step make its numbers worth checking.
+const LIMIT_CHECK: Duration = Duration::from_secs(1);
+const MIN_REQUESTS_TO_CHECK: u64 = 100;
 
 /// How many different clean-up failures of a scenario are reported.
 const MAX_CLEANUP_ERRORS: usize = 10;
@@ -72,73 +91,13 @@ pub struct Observer<'a> {
     pub raw: Option<&'a RawExport>,
 }
 
-/// One CSV line per measured request, written as it finishes.
-pub struct RawExport {
-    writer: RefCell<csv::Writer<Box<dyn Write>>>,
-    error: RefCell<Option<String>>,
-}
-
-impl RawExport {
-    pub fn new(out: Box<dyn Write>) -> Self {
-        let export = Self {
-            writer: RefCell::new(csv::Writer::from_writer(out)),
-            error: RefCell::new(None),
-        };
-        export.write([
-            "elapsed_ms",
-            "file",
-            "test",
-            "step",
-            "status",
-            "success",
-            "latency_ms",
-            "ttfb_ms",
-            "body_read_ms",
-            "wire_bytes",
-            "decoded_bytes",
-            "error",
-        ]);
-        export
-    }
-
-    fn write<T: AsRef<[u8]>>(&self, record: impl IntoIterator<Item = T>) {
-        if let Err(e) = self.writer.borrow_mut().write_record(record) {
-            self.error.borrow_mut().get_or_insert(e.to_string());
-        }
-    }
-
-    fn sample(&self, at: Duration, file: &str, test: &str, step: &str, sample: &Sample) {
-        self.write([
-            at.as_millis().to_string(),
-            file.to_string(),
-            test.to_string(),
-            step.to_string(),
-            sample.status.to_string(),
-            sample.error.is_none().to_string(),
-            sample.latency_ms.to_string(),
-            sample.ttfb_ms.to_string(),
-            sample.body_read_ms.to_string(),
-            sample.wire_bytes.to_string(),
-            sample.decoded_bytes.to_string(),
-            sample.error.clone().unwrap_or_default(),
-        ]);
-    }
-
-    /// Flush, and report the first line that could not be written.
-    pub fn finish(self) -> Result<(), String> {
-        let flushed = self.writer.into_inner().flush().map_err(|e| e.to_string());
-        match self.error.into_inner() {
-            Some(error) => Err(error),
-            None => flushed,
-        }
-    }
-}
-
 /// Steps one virtual user runs in order.
 pub struct Flow<'a> {
     /// The named test the steps belong to.
     pub test: Option<&'a str>,
     pub steps: Vec<&'a Step>,
+    /// The limits of each step, for `bail`.
+    pub limits: Vec<Vec<Threshold>>,
     /// Whether the steps are run like a test is: with captures, scripts,
     /// `if:`, `delay:` and clean-up. Without it each run is one request,
     /// and what the step defers.
@@ -173,8 +132,9 @@ struct ReadyFlow<'a> {
 #[derive(Debug)]
 pub struct FlowOutcome {
     pub steps: Vec<StepOutcome>,
-    /// Latencies of the runs in which every step passed.
-    pub completed: Histogram,
+    /// Runs in which every step passed, and the time of their requests.
+    pub completed: u64,
+    pub latency: LatencyStats,
     pub failed: u64,
     pub cleanup_errors: Vec<String>,
 }
@@ -192,24 +152,22 @@ pub struct WarmupResult {
     pub duration_ms: u64,
 }
 
-/// How well a fixed rate was kept.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct RateResult {
-    pub target_rps: f64,
-    pub achieved_rps: f64,
-    /// Started behind schedule, because no worker was free.
-    pub late: u64,
-    /// Scheduled but never started.
-    pub dropped: u64,
-}
-
 #[derive(Debug)]
 pub struct Outcome {
     pub flows: Vec<FlowOutcome>,
     pub total: Summary,
     pub warmup: Option<WarmupResult>,
     pub rate: Option<RateResult>,
+    pub ending: Ending,
+}
+
+/// How a run ended when not by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ending {
+    /// Stopped from outside (Ctrl-C).
     pub interrupted: bool,
+    /// Why Tarn gave the run up.
+    pub stopped: Option<String>,
 }
 
 /// Why nothing was measured.
@@ -252,8 +210,10 @@ pub fn run(
     let builder = Builder {
         scope,
         clients: RefCell::default(),
+        token_client: HttpClient::new(&scope.run_opts.http)?,
         shared_rows: shared_rows(scope)?,
     };
+    let contract = Contract::load(scope.test_file, scope.base_dir)?;
     let ready = flows
         .iter()
         .map(|flow| builder.ready_flow(flow))
@@ -262,8 +222,10 @@ pub fn run(
         .map_err(|e| TarnError::Http(format!("Failed to create async runtime: {}", e)))?;
     let engine = Engine {
         scope,
+        contract,
         redaction: Arc::new(scope.test_file.redaction.clone().unwrap_or_default()),
         flows: &ready,
+        token_client: builder.token_client,
         shared_rows: builder.shared_rows,
         plan,
         observer,
@@ -289,6 +251,8 @@ struct Builder<'a> {
     scope: Scope<'a>,
     /// One client per connect timeout, so steps share connections.
     clients: RefCell<HashMap<Option<u64>, reqwest::Client>>,
+    /// Asks for OAuth2 tokens.
+    token_client: HttpClient,
     shared_rows: Option<RefCell<Rows>>,
 }
 
@@ -356,6 +320,12 @@ impl Builder<'_> {
         }
         if !unresolved.is_empty() {
             return Err(unresolved_error(step, unresolved));
+        }
+        // Credentials that need a capture of an earlier step get their
+        // token during the run.
+        if let Some(token_request) = probe.oauth2.filter(|_| probe.unresolved.is_empty()) {
+            let tokens = &scope.run_opts.tokens;
+            tokens.access_token(&token_request, &self.token_client, probe.transport)?;
         }
 
         let connect_timeout = probe.transport.connect_timeout_ms;
@@ -454,8 +424,8 @@ struct RunState {
     cookie_jars: HashMap<String, CookieJar>,
     /// Whether the last step set its captures.
     captured: bool,
-    /// The run's row of `defaults.bench.data`.
-    row: Option<Row>,
+    /// The run's row of `defaults.bench.data` and its position.
+    row: Option<(u64, Row)>,
 }
 
 /// A request handed to a worker thread, with all it needs.
@@ -468,6 +438,7 @@ struct Call {
     transport: http::RequestTransportOptions,
     http_version: Option<crate::model::HttpVersionPreference>,
     assertion: Option<Assertion>,
+    contract: Option<Contract>,
     jar: Option<CookieJar>,
     manages_cookie_header: bool,
     /// When the request was due, if that is what latency counts from.
@@ -498,9 +469,9 @@ struct Captured {
 impl Call {
     async fn send(mut self) -> Reply {
         let started = Instant::now();
-        let waited_ms = self
+        let waited = self
             .due
-            .map_or(0, |due| started.duration_since(due).as_millis() as u64);
+            .map_or(Duration::ZERO, |due| started.duration_since(due));
         let session = self.jar.as_mut().map(|jar| http::CookieSession {
             jar,
             manages_cookie_header: self.manages_cookie_header,
@@ -523,21 +494,29 @@ impl Call {
         };
         match response {
             Err(error) => {
-                reply.sample.service_ms = started.elapsed().as_millis() as u64;
+                reply.sample.service = started.elapsed();
                 reply.sample.error = Some(error.to_string());
             }
             Ok(response) => {
                 if let Some(jar) = self.jar.as_mut() {
                     jar.capture_from_response(&response.url, &response.raw_headers);
                 }
+                let openapi = self
+                    .contract
+                    .as_ref()
+                    .and_then(|c| c.observe(self.step.assertions.as_ref(), &response).1);
                 reply.sample = Sample {
                     status: response.status,
-                    error: response_failure(self.assertion.as_ref(), &response),
-                    service_ms: response.timings.total_ms,
-                    ttfb_ms: response.timings.ttfb_ms,
-                    body_read_ms: response.timings.body_read_ms,
+                    error: response_failure(self.assertion.as_ref(), openapi, &response),
+                    service: response.timings.total(),
+                    ttfb: response.timings.ttfb,
+                    body_read: response.timings.body_read,
                     wire_bytes: response.wire_bytes,
                     decoded_bytes: response.body_bytes.len() as u64,
+                    server_timings: server_timing::metrics(
+                        &response.raw_headers,
+                        response.timings.ttfb,
+                    ),
                     ..Sample::default()
                 };
                 if let (None, Some(chain)) = (&reply.sample.error, self.chain.take()) {
@@ -545,7 +524,7 @@ impl Call {
                 }
             }
         }
-        reply.sample.latency_ms = waited_ms + reply.sample.service_ms;
+        reply.sample.latency = waited + reply.sample.service;
         reply.jar = self.jar;
         reply
     }
@@ -597,12 +576,16 @@ impl Chain {
 /// Why a benchmark response counts as a failure, or `None` when it passes.
 /// Uses the step's assertions exactly as `tarn run` does; without a
 /// `status` assertion, 4xx and 5xx responses fail.
-fn response_failure(assertion: Option<&Assertion>, response: &HttpResponse) -> Option<String> {
-    if let Some(assertion) = assertion {
-        let results = assert::run_assertions(assertion, response);
-        if let Some(failed) = results.iter().find(|r| !r.passed) {
-            return Some(failed.message.clone());
-        }
+/// `openapi` is the result of the step's OpenAPI check, if it has one.
+fn response_failure(
+    assertion: Option<&Assertion>,
+    openapi: Option<AssertionResult>,
+    response: &HttpResponse,
+) -> Option<String> {
+    let results = assertion.map(|a| assert::run_assertions(a, response));
+    let mut results = results.into_iter().flatten().chain(openapi);
+    if let Some(failed) = results.find(|r| !r.passed) {
+        return Some(failed.message);
     }
     let has_status_assertion = assertion.is_some_and(|a| a.status.is_some());
     if !has_status_assertion && response.status >= 400 {
@@ -616,6 +599,8 @@ fn response_failure(assertion: Option<&Assertion>, response: &HttpResponse) -> O
 
 struct Engine<'a> {
     scope: Scope<'a>,
+    contract: Option<Contract>,
+    token_client: HttpClient,
     redaction: Arc<RedactionConfig>,
     flows: &'a [ReadyFlow<'a>],
     shared_rows: Option<RefCell<Rows>>,
@@ -623,25 +608,45 @@ struct Engine<'a> {
     observer: Observer<'a>,
 }
 
-/// One stretch of load: the warm-up or the measurement.
+/// One stretch of load: the warm-up or a run of the measurement.
 struct Phase {
     start: Instant,
+    /// Time of the runs before this one, which the raw export counts on
+    /// from.
+    offset: Duration,
+    /// Whether the limits apply; not to a warm-up.
+    measured: bool,
     /// Runs still to be claimed; `None` when time is the limit.
     remaining: Cell<Option<u64>>,
     /// Workers that have not begun; each has a run set aside.
     unstarted: Cell<u64>,
     deadline: Option<Instant>,
-    /// When the run was seen to be interrupted.
-    interrupted: Cell<Option<Instant>>,
-    /// Runs started, their total at a fixed rate, and the last start.
-    started: Cell<u64>,
-    late: Cell<u64>,
-    last_start: Cell<Duration>,
+    /// When the run was seen to be interrupted, or was given up.
+    halted: Cell<Option<Instant>>,
+    ending: RefCell<Ending>,
+    /// When to look at the limits again.
+    next_check: Cell<Duration>,
+    /// The fixed rates to keep, one after another; empty without one.
+    rates: Vec<Rate>,
+    current_rate: Cell<usize>,
     /// When the last request finished.
     last_done: Cell<Duration>,
     /// Smooth weighted round-robin over the flows.
     credits: RefCell<Vec<i64>>,
     results: RefCell<Results>,
+}
+
+/// A schedule of runs at a fixed rate. Times are from the start of the
+/// phase.
+struct Rate {
+    per_second: f64,
+    start: Duration,
+    /// Nothing is due from here on.
+    end: Option<Duration>,
+    /// Runs started, how many of them late, and the last start.
+    started: Cell<u64>,
+    late: Cell<u64>,
+    last_start: Cell<Duration>,
 }
 
 struct Results {
@@ -658,71 +663,110 @@ struct FlowResults {
 
 impl Engine<'_> {
     async fn run(&self) -> Result<Outcome, TarnError> {
-        let mut warmup = None;
-        if let Some(amount) = self.plan.warmup {
-            let phase = self.phase(amount, None);
-            self.closed_loop(&phase, None, Duration::ZERO).await;
-            let results = phase.results.into_inner();
-            let result = WarmupResult {
-                requests: results.total.requests(),
-                failed: results.total.failures(),
-                duration_ms: phase.last_done.get().as_millis() as u64,
-            };
-            if result.requests > 0 && result.failed == result.requests {
-                let errors = results.total.finish(Duration::ZERO, 1).errors;
-                return Err(TarnError::Http(format!(
-                    "tarn bench: all {} warm-up requests failed, nothing was measured. {}",
-                    result.requests,
-                    errors.join("; ")
-                )));
+        let warmup = match self.plan.warmup {
+            Some(amount) => Some(self.warm_up(amount).await?),
+            None => None,
+        };
+        let mut runs = Vec::new();
+        let mut offset = Duration::ZERO;
+        for run in 1..=self.plan.repeat {
+            let outcome = self.measure(run, offset).await;
+            offset += outcome.total.elapsed;
+            let ended_early = outcome.ending != Ending::default();
+            runs.push(outcome);
+            if ended_early {
+                break;
             }
-            warmup = Some(result);
         }
+        Ok(Outcome {
+            warmup,
+            ..Outcome::merge(runs)
+        })
+    }
 
+    async fn warm_up(&self, amount: Amount) -> Result<WarmupResult, TarnError> {
+        let phase = self.phase(amount, None);
+        self.closed_loop(&phase, Duration::ZERO).await;
+        let results = phase.results.into_inner();
+        let result = WarmupResult {
+            requests: results.total.requests(),
+            failed: results.total.failures(),
+            duration_ms: phase.last_done.get().as_millis() as u64,
+        };
+        if result.requests > 0 && result.failed == result.requests {
+            return Err(TarnError::Http(format!(
+                "tarn bench: all {} warm-up requests failed, nothing was measured. {}",
+                result.requests,
+                results.total.errors().join("; ")
+            )));
+        }
+        Ok(result)
+    }
+
+    /// One run of the plan, after `offset` of others.
+    async fn measure(&self, run: u64, offset: Duration) -> Outcome {
         let workers = match self.plan.amount {
             Amount::Requests(requests) => self.plan.concurrency.min(requests),
             Amount::For(_) => self.plan.concurrency,
         };
         let ramp_up = self.plan.ramp_up.unwrap_or_default();
         let ramped_at = ramp_up.mul_f64((workers - 1) as f64 / workers as f64);
-        let phase = self.phase(self.plan.amount, Some(ramped_at));
+        let phase = Phase {
+            offset,
+            ..self.phase(self.plan.amount, Some(ramped_at))
+        };
         let load = async {
-            match self.plan.rate {
-                Some(rate) => self.open_loop(&phase, rate, workers).await,
-                None => {
-                    self.closed_loop(&phase, self.observer.raw, ramp_up).await;
-                }
+            if phase.rates.is_empty() {
+                self.closed_loop(&phase, ramp_up).await;
+            } else {
+                self.open_loop(&phase, workers).await;
             }
         };
         if self.observer.progress {
             tokio::select! {
                 () = load => {}
-                () = self.show_progress(&phase) => {}
+                () = self.show_progress(&phase, run) => {}
             }
             clear_progress();
         } else {
             load.await;
         }
-        Ok(self.outcome(phase, warmup))
+        self.outcome(phase)
     }
 
+    /// A phase of `amount`; the warm-up when there is no `ramped_at`.
     fn phase(&self, amount: Amount, ramped_at: Option<Duration>) -> Phase {
+        let measured = ramped_at.is_some();
         let ramped_at = ramped_at.unwrap_or_default();
-        let recorder = || Recorder::new(self.observer.interval, ramped_at);
+        let stages = if measured { self.plan.stages.len() } else { 0 };
+        let recorder = || Recorder::new(self.observer.interval, ramped_at, stages);
         let start = Instant::now();
-        let (remaining, deadline) = match amount {
+        let (remaining, time) = match amount {
             Amount::Requests(requests) => (Some(requests), None),
-            Amount::For(duration) => (None, Some(start + duration)),
+            Amount::For(duration) => (None, Some(duration)),
         };
+        let mut rates = Vec::new();
+        if measured {
+            let mut begins = Duration::ZERO;
+            for stage in &self.plan.stages {
+                let end = begins + stage.lasts;
+                rates.push(Rate::new(stage.rate, begins, Some(end)));
+                begins = end;
+            }
+            rates.extend(self.plan.rate.map(|r| Rate::new(r, Duration::ZERO, time)));
+        }
         Phase {
             start,
+            offset: Duration::ZERO,
+            measured,
             remaining: Cell::new(remaining),
             unstarted: Cell::new(0),
-            deadline,
-            interrupted: Cell::new(None),
-            started: Cell::new(0),
-            late: Cell::new(0),
-            last_start: Cell::new(Duration::ZERO),
+            deadline: time.map(|time| start + time),
+            halted: Cell::new(None),
+            ending: RefCell::default(),
+            next_check: Cell::new(LIMIT_CHECK),
+            rates,
+            current_rate: Cell::new(0),
             last_done: Cell::new(Duration::ZERO),
             credits: RefCell::new(vec![0; self.flows.len()]),
             results: RefCell::new(Results {
@@ -741,17 +785,32 @@ impl Engine<'_> {
         }
     }
 
-    fn outcome(&self, phase: Phase, warmup: Option<WarmupResult>) -> Outcome {
-        let interrupted = self.interrupted(&phase);
+    fn outcome(&self, phase: Phase) -> Outcome {
+        self.halted(&phase);
+        let halted = phase.halted.get().map(|at| at - phase.start);
         let last_done = phase.last_done.get();
         // A timed run lasts its time, even when the last request was done
         // before it.
         let elapsed = match phase.deadline {
-            Some(deadline) if !interrupted => last_done.max(deadline - phase.start),
+            Some(deadline) if halted.is_none() => last_done.max(deadline - phase.start),
             _ => last_done,
         };
-        let rate = self.plan.rate.map(|rate| phase.rate_result(rate));
-        let concurrency = self.plan.concurrency;
+        let left = phase.remaining.get();
+        let mut rates = phase
+            .rates
+            .iter()
+            .filter(|rate| halted.is_none_or(|halted| halted > rate.start))
+            .map(|rate| (rate.lasted(halted), rate.result(halted, left)));
+        let (stages, rate) = if self.plan.stages.is_empty() {
+            (Vec::new(), rates.next().map(|(_, rate)| rate))
+        } else {
+            (rates.collect(), None)
+        };
+        let span = Span {
+            elapsed,
+            concurrency: self.plan.concurrency,
+            stages,
+        };
         let results = phase.results.into_inner();
         Outcome {
             flows: results
@@ -765,31 +824,105 @@ impl Engine<'_> {
                         .zip(&flow.steps)
                         .map(|(recorder, step)| StepOutcome {
                             url: step.url.clone(),
-                            summary: recorder.finish(elapsed, concurrency),
+                            summary: recorder.finish(&span),
                         })
                         .collect(),
-                    completed: results.completed,
+                    completed: results.completed.len(),
+                    latency: results.completed.summary(),
                     failed: results.failed,
                     cleanup_errors: results.cleanup_errors,
                 })
                 .collect(),
-            total: results.total.finish(elapsed, concurrency),
-            warmup,
+            total: results.total.finish(&span),
+            warmup: None,
             rate,
-            interrupted,
+            ending: phase.ending.into_inner(),
         }
     }
 
-    fn interrupted(&self, phase: &Phase) -> bool {
-        if phase.interrupted.get().is_none() && self.scope.run_opts.interrupt.is_requested() {
-            phase.interrupted.set(Some(Instant::now()));
+    /// Whether the run was interrupted or given up.
+    fn halted(&self, phase: &Phase) -> bool {
+        if phase.halted.get().is_none() && self.scope.run_opts.interrupt.is_requested() {
+            phase.halted.set(Some(Instant::now()));
+            phase.ending.borrow_mut().interrupted = true;
         }
-        phase.interrupted.get().is_some()
+        phase.halted.get().is_some()
+    }
+
+    /// Give the run up when there is nothing more to learn from it: every
+    /// request fails or, with `bail`, a limit is broken. `stage` is the
+    /// one of the request that finished last.
+    fn give_up(&self, phase: &Phase, at: Duration, stage: usize, results: &Results) {
+        if phase.halted.get().is_some() {
+            return;
+        }
+        let mut reason = self.all_failed(at, &results.total);
+        if reason.is_none() && self.plan.bail && phase.measured && at >= phase.next_check.get() {
+            phase.next_check.set(at + LIMIT_CHECK);
+            reason = self.broken_limit(stage, results);
+        }
+        if let Some(reason) = reason {
+            phase.halted.set(Some(Instant::now()));
+            phase.ending.borrow_mut().stopped = Some(reason);
+        }
+    }
+
+    fn all_failed(&self, at: Duration, total: &Recorder) -> Option<String> {
+        let requests = total.requests();
+        let enough =
+            requests >= GIVE_UP_AFTER || (at >= GIVE_UP_TIME && requests >= self.plan.concurrency);
+        if !enough || total.failures() < requests {
+            return None;
+        }
+        // Failures may be what the benchmark is about.
+        let allows_all = |limit: &Threshold| {
+            limit.metric == Metric::ErrorRate && limit.comparison.holds(100.0, limit.limit)
+        };
+        let mut limits = self.flows.iter().flat_map(|flow| flow.flow.limits.iter());
+        if limits.any(|limits| limits.iter().any(allows_all)) {
+            return None;
+        }
+        Some(format!("all {requests} requests failed"))
+    }
+
+    fn broken_limit(&self, stage: usize, results: &Results) -> Option<String> {
+        let flows = self.flows.iter().zip(&results.flows);
+        let steps = flows.flat_map(|(flow, results)| {
+            let steps = flow.steps.iter().zip(&flow.flow.limits);
+            steps.zip(&results.steps)
+        });
+        for ((step, limits), recorder) in steps {
+            let recorder = recorder.stage(stage);
+            if recorder.requests() < MIN_REQUESTS_TO_CHECK {
+                continue;
+            }
+            let broken = limits.iter().find_map(|limit| {
+                let value = measured(recorder, &limit.metric)?;
+                let holds = limit.comparison.holds(value, limit.limit);
+                (!holds).then_some((limit, value))
+            });
+            if let Some((limit, value)) = broken {
+                let rate = match self.plan.stages.get(stage) {
+                    Some(stage) => format!(" at {}/s", stage.rate),
+                    None => String::new(),
+                };
+                return Some(format!(
+                    "{} of '{}' was {} after {} requests{rate}, not {} {}",
+                    limit.metric.gate(),
+                    step.step.name,
+                    limit.metric.show(value),
+                    recorder.requests(),
+                    limit.comparison.as_str(),
+                    limit.metric.show(limit.limit),
+                ));
+            }
+        }
+        None
     }
 
     /// Whether no further request may start.
     fn stopping(&self, phase: &Phase) -> bool {
-        self.interrupted(phase) || phase.deadline.is_some_and(|end| Instant::now() >= end)
+        self.halted(phase) || phase.deadline.is_some_and(|end| Instant::now() >= end)
     }
 
     /// Wait until `until`, or less when `stop` says so.
@@ -805,7 +938,7 @@ impl Engine<'_> {
 
     /// `concurrency` workers, each starting a run when its last one is
     /// done. The workers begin evenly spread over `ramp_up`.
-    async fn closed_loop(&self, phase: &Phase, raw: Option<&RawExport>, ramp_up: Duration) {
+    async fn closed_loop(&self, phase: &Phase, ramp_up: Duration) {
         let workers = match phase.remaining.get() {
             Some(runs) => self.plan.concurrency.min(runs),
             None => self.plan.concurrency,
@@ -816,49 +949,46 @@ impl Engine<'_> {
             self.wait(begin, || self.stopping(phase)).await;
             phase.unstarted.set(phase.unstarted.get() - 1);
             while !self.stopping(phase) && phase.claim() {
-                self.run_flow(phase, raw, None).await;
+                self.run_flow(phase, 0, None).await;
             }
         }))
         .await;
     }
 
-    /// Start a run every `1 / rate` seconds, with at most `workers` at a
-    /// time. A run that finds no free worker starts late.
-    async fn open_loop(&self, phase: &Phase, rate: f64, workers: u64) {
+    /// Start runs when the rates of the phase say, with at most `workers`
+    /// at a time. A run that finds no free worker starts late.
+    async fn open_loop(&self, phase: &Phase, workers: u64) {
         join_all((0..workers).map(|_| async move {
-            loop {
-                let ticket = phase.started.get();
-                let due = phase.due(ticket, rate);
-                if phase.deadline.is_some_and(|end| due >= end)
-                    || self.stopping(phase)
-                    || !phase.claim()
-                {
+            while !self.stopping(phase) {
+                let Some((stage, due)) = phase.next_due() else {
+                    return;
+                };
+                if !phase.claim() {
                     return;
                 }
-                phase.started.set(ticket + 1);
+                let rate = &phase.rates[stage];
+                rate.started.set(rate.started.get() + 1);
                 let behind = Instant::now().saturating_duration_since(due);
                 let late = behind >= Duration::from_millis(1);
                 if late {
-                    phase.late.set(phase.late.get() + 1);
+                    rate.late.set(rate.late.get() + 1);
                 } else {
-                    self.wait(due, || self.interrupted(phase)).await;
-                    if self.interrupted(phase) {
-                        phase.started.set(phase.started.get() - 1);
+                    self.wait(due, || self.halted(phase)).await;
+                    if self.halted(phase) {
+                        rate.started.set(rate.started.get() - 1);
                         return;
                     }
                 }
-                phase
-                    .last_start
-                    .set(phase.last_start.get().max(phase.start.elapsed()));
-                self.run_flow(phase, self.observer.raw, late.then_some(due))
-                    .await;
+                let last = rate.last_start.get().max(phase.start.elapsed());
+                rate.last_start.set(last);
+                self.run_flow(phase, stage, late.then_some(due)).await;
             }
         }))
         .await;
     }
 
     /// One virtual user going once through a flow.
-    async fn run_flow(&self, phase: &Phase, raw: Option<&RawExport>, mut due: Option<Instant>) {
+    async fn run_flow(&self, phase: &Phase, stage: usize, mut due: Option<Instant>) {
         let index = phase.next_flow(self.flows);
         let ready = &self.flows[index];
         let state = self.scope.state;
@@ -872,7 +1002,7 @@ impl Engine<'_> {
                 .as_ref()
                 .map(|rows| rows.borrow_mut().take()),
         };
-        let mut latency_ms = 0;
+        let mut latency = Duration::ZERO;
         let mut passed = true;
         let mut finished = true;
         let mut deferred = Vec::new();
@@ -895,14 +1025,16 @@ impl Engine<'_> {
             phase.last_done.set(at);
             {
                 let mut results = phase.results.borrow_mut();
-                results.total.record(at, &sample);
-                results.flows[index].steps[position].record(at, &sample);
+                results.total.record(at, stage, &sample);
+                results.flows[index].steps[position].record(at, stage, &sample);
+                self.give_up(phase, at, stage, &results);
             }
-            if let Some(raw) = raw {
+            if let Some(raw) = self.observer.raw.filter(|_| phase.measured) {
                 let test = ready.flow.test.unwrap_or_default();
+                let at = phase.offset + at;
                 raw.sample(at, self.scope.label, test, &step.step.name, &sample);
             }
-            latency_ms += sample.latency_ms;
+            latency += sample.latency;
             let registers = runner::registers_cleanup(
                 &step.step,
                 sample.error.is_none(),
@@ -926,7 +1058,7 @@ impl Engine<'_> {
             let mut results = phase.results.borrow_mut();
             let flow = &mut results.flows[index];
             if passed {
-                flow.completed.record(latency_ms);
+                flow.completed.record(latency);
             } else {
                 flow.failed += 1;
             }
@@ -968,7 +1100,7 @@ impl Engine<'_> {
                 run.optional_unset.clone(),
             )
             .with_run_id(&self.scope.state.run_id);
-            ctx.data = run.row.clone().unwrap_or_default();
+            ctx.data = run.row.clone().map(|(_, row)| row).unwrap_or_default();
             ctx
         };
         runner::evaluate_step_condition(&step.step, context).is_some()
@@ -981,6 +1113,23 @@ impl Engine<'_> {
         }
     }
 
+    /// The access token for a request; a new one when the last is about
+    /// to expire. The wait is not part of the request's latency.
+    async fn access_token(
+        &self,
+        token_request: TokenRequest,
+        transport: http::RequestTransportOptions,
+    ) -> Result<String, TarnError> {
+        let tokens = self.scope.run_opts.tokens.clone();
+        if let Some(token) = tokens.cached(&token_request) {
+            return Ok(token);
+        }
+        let client = self.token_client.clone();
+        tokio::task::spawn_blocking(move || tokens.access_token(&token_request, &client, transport))
+            .await
+            .unwrap_or_else(|e| Err(TarnError::Auth(format!("Task failed: {e}"))))
+    }
+
     async fn request(
         &self,
         ready: &ReadyStep,
@@ -991,10 +1140,12 @@ impl Engine<'_> {
         run.captured = false;
         let scope = self.scope;
         let step = &ready.step;
-        let row = match &ready.rows {
-            Some(rows) => rows.borrow_mut().take(),
-            None => run.row.clone().unwrap_or_default(),
-        };
+        let (data_row, row) = match &ready.rows {
+            Some(rows) => Some(rows.borrow_mut().take()),
+            None => run.row.clone(),
+        }
+        .unzip();
+        let row = row.unwrap_or_default();
         let jar_name = runner::cookie_jar_name(step, scope.test_file);
         let jar = jar_name
             .as_ref()
@@ -1015,6 +1166,7 @@ impl Engine<'_> {
         );
         let failed = |error: String| Sample {
             error: Some(error),
+            data_row,
             ..Sample::default()
         };
         if let Some(error) = prepared.body_error {
@@ -1029,6 +1181,17 @@ impl Engine<'_> {
         }
         if !unresolved.is_empty() {
             return failed(format!("cannot resolve {}", unresolved.join(", ")));
+        }
+        let mut headers = prepared.headers;
+        let mut secrets = prepared.secrets;
+        if let Some(token_request) = prepared.oauth2 {
+            match self.access_token(token_request, prepared.transport).await {
+                Ok(token) => {
+                    headers.insert("Authorization".into(), format!("Bearer {token}"));
+                    secrets.push(token);
+                }
+                Err(error) => return failed(error.to_string()),
+            }
         }
         let body = if let Some(body) = prepared.multipart {
             match ready.multipart_files(&body, scope.base_dir) {
@@ -1050,11 +1213,12 @@ impl Engine<'_> {
             step: step.clone(),
             client: ready.client.clone(),
             url: prepared.url,
-            headers: prepared.headers,
+            headers,
             body,
             transport,
             http_version: scope.run_opts.http.http_version,
             assertion,
+            contract: self.contract.clone(),
             jar: jar.map(|jar| jar.clone()),
             manages_cookie_header: !prepared.user_cookie_header,
             due,
@@ -1077,8 +1241,8 @@ impl Engine<'_> {
             run.optional_unset.extend(captured.optional_unset);
         }
         let mut sample = reply.sample;
+        sample.data_row = data_row;
         if let Some(error) = &mut sample.error {
-            let mut secrets = prepared.secrets;
             secrets.extend(runner::collect_redacted_env_values(
                 scope.env,
                 &self.redaction,
@@ -1090,7 +1254,11 @@ impl Engine<'_> {
     }
 
     /// A line on stderr that says how the run is doing, once a second.
-    async fn show_progress(&self, phase: &Phase) {
+    async fn show_progress(&self, phase: &Phase, run: u64) {
+        let run = match self.plan.repeat {
+            1 => String::new(),
+            repeat => format!("run {run}/{repeat}  "),
+        };
         let mut before = 0;
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
@@ -1110,14 +1278,32 @@ impl Engine<'_> {
                 Amount::Requests(_) => format!("{elapsed}  {requests}{of} requests"),
                 Amount::For(_) => format!("{elapsed}{of}  {requests} requests"),
             };
+            let stage = match phase.rates.get(phase.current_rate.get()) {
+                Some(rate) if !self.plan.stages.is_empty() => format!(", {}/s", rate.per_second),
+                _ => String::new(),
+            };
             eprint!(
-                "\r\x1b[K  {progress}, {} errors, {} req/s, p95 {}ms",
+                "\r\x1b[K  {run}{progress}{stage}, {} errors, {} req/s, p95 {}",
                 results.total.failures(),
                 requests - before,
-                results.total.latencies().percentile(95.0),
+                format_latency(results.total.latencies().percentile(95.0)),
             );
             before = requests;
         }
+    }
+}
+
+/// The value of a limited metric so far; `None` without any, and for the
+/// throughput, which changes until the end.
+fn measured(recorder: &Recorder, metric: &Metric) -> Option<f64> {
+    let percentile = |histogram: &Histogram, percent| {
+        (!histogram.is_empty()).then(|| histogram.percentile(percent))
+    };
+    match metric {
+        Metric::Latency(p) => percentile(recorder.latencies(), p.percent()),
+        Metric::ServerTiming(name, p) => percentile(recorder.server_timing(name)?, p.percent()),
+        Metric::ErrorRate => Some(percent(recorder.failures(), recorder.requests())),
+        Metric::Throughput => None,
     }
 }
 
@@ -1157,36 +1343,118 @@ impl Phase {
         chosen
     }
 
-    /// When run number `ticket` is to start.
-    fn due(&self, ticket: u64, rate: f64) -> Instant {
-        self.start + Duration::from_secs_f64(ticket as f64 / rate)
+    /// The next run to start: its rate, and when it is due. A rate that
+    /// is over makes way for the next one, and drops what it still owed.
+    fn next_due(&self) -> Option<(usize, Instant)> {
+        loop {
+            let current = self.current_rate.get();
+            let rate = self.rates.get(current)?;
+            let due = rate.due(rate.started.get());
+            let over = |end| due >= end || self.start.elapsed() >= end;
+            if !rate.end.is_some_and(over) {
+                return Some((current, self.start + due));
+            }
+            if current + 1 == self.rates.len() {
+                return None;
+            }
+            self.current_rate.set(current + 1);
+        }
+    }
+}
+
+impl Rate {
+    fn new(per_second: f64, start: Duration, end: Option<Duration>) -> Self {
+        Self {
+            per_second,
+            start,
+            end,
+            started: Cell::new(0),
+            late: Cell::new(0),
+            last_start: Cell::new(start),
+        }
     }
 
-    fn rate_result(&self, rate: f64) -> RateResult {
+    /// When run number `ticket` is to start.
+    fn due(&self, ticket: u64) -> Duration {
+        self.start + Duration::from_secs_f64(ticket as f64 / self.per_second)
+    }
+
+    /// How long the rate was kept in a run `halted` early.
+    fn lasted(&self, halted: Option<Duration>) -> Duration {
+        let end = self.end.into_iter().chain(halted).min();
+        end.map_or(Duration::ZERO, |end| end - self.start)
+    }
+
+    /// How it went, with `left` runs that nobody claimed.
+    fn result(&self, halted: Option<Duration>, left: Option<u64>) -> RateResult {
         let started = self.started.get();
-        let end = match (self.deadline, self.interrupted.get()) {
-            (Some(deadline), Some(interrupted)) => Some(deadline.min(interrupted)),
-            (deadline, interrupted) => deadline.or(interrupted),
-        };
+        let end = self.end.into_iter().chain(halted).min();
         let dropped = end.map_or(0, |end| {
-            let span = (end - self.start).as_secs_f64();
-            let mut scheduled = (span * rate).ceil() as u64;
-            while scheduled > 0 && self.due(scheduled - 1, rate) >= end {
+            let mut scheduled = ((end - self.start).as_secs_f64() * self.per_second).ceil() as u64;
+            while scheduled > 0 && self.due(scheduled - 1) >= end {
                 scheduled -= 1;
             }
-            let left = self.remaining.get().unwrap_or(u64::MAX);
-            scheduled.saturating_sub(started).min(left)
+            let dropped = scheduled.saturating_sub(started);
+            left.map_or(dropped, |left| dropped.min(left))
         });
-        let period = Duration::from_secs_f64(1.0 / rate);
+        let period = Duration::from_secs_f64(1.0 / self.per_second);
         RateResult {
-            target_rps: super::stats::round2(rate),
+            target_rps: round2(self.per_second),
             achieved_rps: if started == 0 {
                 0.0
             } else {
-                super::stats::per_second(started, self.last_start.get() + period)
+                per_second(started, self.last_start.get() - self.start + period)
             },
             late: self.late.get(),
             dropped,
+        }
+    }
+}
+
+impl Outcome {
+    /// The runs of a repeated benchmark as one.
+    ///
+    /// Panics without a run.
+    fn merge(mut runs: Vec<Outcome>) -> Outcome {
+        if runs.len() == 1 {
+            return runs.remove(0);
+        }
+        let flows = (0..runs[0].flows.len()).map(|index| {
+            let flows = runs.iter().map(|run| &run.flows[index]);
+            let steps = (0..runs[0].flows[index].steps.len()).map(|step| StepOutcome {
+                url: runs[0].flows[index].steps[step].url.clone(),
+                summary: Summary::merge(
+                    flows
+                        .clone()
+                        .map(|flow| flow.steps[step].summary.clone())
+                        .collect(),
+                ),
+            });
+            let latencies: Vec<_> = flows.clone().map(|f| (f.completed, &f.latency)).collect();
+            let mut cleanup_errors: Vec<String> = Vec::new();
+            for error in flows.clone().flat_map(|flow| &flow.cleanup_errors) {
+                if cleanup_errors.len() < MAX_CLEANUP_ERRORS && !cleanup_errors.contains(error) {
+                    cleanup_errors.push(error.clone());
+                }
+            }
+            FlowOutcome {
+                steps: steps.collect(),
+                completed: flows.clone().map(|flow| flow.completed).sum(),
+                latency: LatencyStats::merge(&latencies),
+                failed: flows.map(|flow| flow.failed).sum(),
+                cleanup_errors,
+            }
+        });
+        Outcome {
+            flows: flows.collect(),
+            rate: RateResult::merge(runs.iter().filter_map(|run| run.rate.clone()).collect()),
+            // Only the last run can have ended early.
+            ending: runs
+                .last()
+                .map(|run| run.ending.clone())
+                .unwrap_or_default(),
+            warmup: None,
+            total: Summary::merge(runs.into_iter().map(|run| run.total).collect()),
         }
     }
 }
@@ -1211,6 +1479,7 @@ mod tests {
             transport: http::RequestTransportOptions::default(),
             http_version: None,
             assertion: None,
+            contract: None,
             jar: None,
             manages_cookie_header: true,
             due: None,
@@ -1225,6 +1494,8 @@ mod tests {
         let body_bytes = serde_json::to_vec(&body).unwrap();
         http::HttpResponse {
             status,
+            method: "GET".into(),
+            certificate: None,
             url: "http://localhost/x".into(),
             redirect_count: 0,
             headers: HashMap::new(),
@@ -1234,11 +1505,8 @@ mod tests {
             body,
             duration_ms: 5,
             timings: http::ResponseTimings {
-                total_ms: 5,
-                ttfb_ms: 3,
-                body_read_ms: 2,
-                connect_ms: None,
-                tls_ms: None,
+                ttfb: Duration::from_millis(3),
+                body_read: Duration::from_millis(2),
             },
         }
     }
@@ -1257,10 +1525,10 @@ mod tests {
             "status: \"2xx\"",
         ] {
             let a = assertion(spec);
-            let failure = response_failure(Some(&a), &response(404, serde_json::json!({})));
+            let failure = response_failure(Some(&a), None, &response(404, serde_json::json!({})));
             assert!(failure.is_some(), "{spec} should reject 404");
             assert!(
-                response_failure(Some(&a), &response(201, serde_json::json!({}))).is_none(),
+                response_failure(Some(&a), None, &response(201, serde_json::json!({}))).is_none(),
                 "{spec} should accept 201"
             );
         }
@@ -1271,11 +1539,13 @@ mod tests {
         let a = assertion("status: 200\nbody:\n  \"$.status\": \"ok\"");
         assert!(response_failure(
             Some(&a),
+            None,
             &response(200, serde_json::json!({"status": "ok"}))
         )
         .is_none());
         let failure = response_failure(
             Some(&a),
+            None,
             &response(200, serde_json::json!({"status": "down"})),
         )
         .expect("wrong body must fail");
@@ -1284,15 +1554,17 @@ mod tests {
 
     #[test]
     fn response_failure_without_status_assertion_rejects_errors() {
-        assert!(response_failure(None, &response(200, serde_json::Value::Null)).is_none());
-        assert!(response_failure(None, &response(302, serde_json::Value::Null)).is_none());
-        let failure = response_failure(None, &response(500, serde_json::Value::Null)).unwrap();
+        assert!(response_failure(None, None, &response(200, serde_json::Value::Null)).is_none());
+        assert!(response_failure(None, None, &response(302, serde_json::Value::Null)).is_none());
+        let failure =
+            response_failure(None, None, &response(500, serde_json::Value::Null)).unwrap();
         assert!(failure.contains("HTTP 500"), "{failure}");
 
         // Body-only assertions still get the 4xx/5xx default.
         let body_only = assertion("body:\n  \"$.ok\": true");
         assert!(response_failure(
             Some(&body_only),
+            None,
             &response(503, serde_json::json!({"ok": true}))
         )
         .is_some());
@@ -1302,32 +1574,38 @@ mod tests {
     fn response_failure_explicit_status_overrides_default() {
         // A step that expects 404 must count 404 as success.
         let a = assertion("status: 404");
-        assert!(response_failure(Some(&a), &response(404, serde_json::Value::Null)).is_none());
+        assert!(
+            response_failure(Some(&a), None, &response(404, serde_json::Value::Null)).is_none()
+        );
     }
 
-    fn phase(remaining: Option<u64>, deadline_ms: Option<u64>) -> Phase {
+    fn phase(remaining: Option<u64>, rates: Vec<Rate>) -> Phase {
         let start = Instant::now();
+        let end = rates.last().and_then(|rate| rate.end);
         Phase {
             start,
+            offset: Duration::ZERO,
+            measured: true,
             remaining: Cell::new(remaining),
             unstarted: Cell::new(0),
-            deadline: deadline_ms.map(|ms| start + Duration::from_millis(ms)),
-            interrupted: Cell::new(None),
-            started: Cell::new(0),
-            late: Cell::new(0),
-            last_start: Cell::new(Duration::ZERO),
+            deadline: end.map(|end| start + end),
+            halted: Cell::new(None),
+            ending: RefCell::default(),
+            next_check: Cell::new(LIMIT_CHECK),
+            rates,
+            current_rate: Cell::new(0),
             last_done: Cell::new(Duration::ZERO),
             credits: RefCell::default(),
             results: RefCell::new(Results {
                 flows: Vec::new(),
-                total: Recorder::new(Duration::from_secs(1), Duration::ZERO),
+                total: Recorder::default(),
             }),
         }
     }
 
     #[test]
     fn a_run_is_kept_for_each_worker_that_has_not_begun() {
-        let phase = phase(Some(3), None);
+        let phase = phase(Some(3), Vec::new());
         phase.unstarted.set(2);
         assert!(phase.claim(), "one of the three is free");
         assert!(!phase.claim(), "the other two are set aside");
@@ -1338,35 +1616,58 @@ mod tests {
         assert!(!phase.claim(), "none are left");
     }
 
+    const MS: Duration = Duration::from_millis(1);
+
+    /// 20 runs per second until `end`, of which `started` were started,
+    /// the last at `last` ms.
+    fn rate(end: Option<Duration>, started: u64, last: u32) -> Rate {
+        let rate = Rate::new(20.0, Duration::ZERO, end);
+        rate.started.set(started);
+        rate.last_start.set(MS * last);
+        rate
+    }
+
     #[test]
     fn a_kept_rate_is_reported_as_the_target() {
-        let phase = phase(Some(0), None);
-        phase.started.set(10);
-        phase.last_start.set(Duration::from_millis(450));
-        let rate = phase.rate_result(20.0);
-        assert_eq!((rate.target_rps, rate.achieved_rps), (20.0, 20.0));
-        assert_eq!((rate.late, rate.dropped), (0, 0));
+        let result = rate(None, 10, 450).result(None, Some(0));
+        assert_eq!((result.target_rps, result.achieved_rps), (20.0, 20.0));
+        assert_eq!((result.late, result.dropped), (0, 0));
+        assert_eq!(rate(None, 0, 0).result(None, Some(5)).achieved_rps, 0.0);
     }
 
     #[test]
     fn runs_due_before_the_end_but_not_started_are_dropped() {
         // Due at 0, 50, ... 950 ms; the one at 1000 ms is not.
-        let phase = phase(None, Some(1000));
-        phase.started.set(5);
-        phase.last_start.set(Duration::from_millis(900));
-        let rate = phase.rate_result(20.0);
-        assert_eq!(rate.dropped, 15);
-        assert!(rate.achieved_rps < 6.0, "{}", rate.achieved_rps);
+        let result = rate(Some(MS * 1000), 5, 900).result(None, None);
+        assert_eq!(result.dropped, 15);
+        assert!(result.achieved_rps < 6.0, "{}", result.achieved_rps);
     }
 
     #[test]
     fn an_interrupted_run_drops_only_what_was_due_until_then() {
-        let phase = phase(Some(95), None);
-        phase.started.set(5);
-        phase
-            .interrupted
-            .set(Some(phase.start + Duration::from_millis(400)));
-        assert_eq!(phase.rate_result(20.0).dropped, 3);
+        let result = rate(None, 5, 200).result(Some(MS * 400), Some(95));
+        assert_eq!(result.dropped, 3);
+    }
+
+    #[test]
+    fn a_stage_that_is_over_makes_way_for_the_next() {
+        let over = Rate::new(1000.0, Duration::ZERO, Some(Duration::ZERO));
+        let full = Rate::new(10.0, Duration::ZERO, Some(MS * 100));
+        full.started.set(1);
+        let hour = Duration::from_secs(3600);
+        let later = Rate::new(10.0, hour, Some(hour * 2));
+        let phase = phase(None, vec![over, full, later]);
+        assert_eq!(phase.next_due(), Some((2, phase.start + hour)));
+        phase.rates[2].started.set(3);
+        assert_eq!(phase.next_due(), Some((2, phase.start + hour + MS * 300)));
+        phase.rates[2].started.set(u64::from(u32::MAX));
+        assert_eq!(phase.next_due(), None, "nothing is left of the last");
+        assert_eq!(phase.rates[1].lasted(Some(MS * 40)), MS * 40);
+    }
+
+    #[test]
+    fn a_run_without_a_rate_has_nothing_due() {
+        assert_eq!(phase(None, Vec::new()).next_due(), None);
     }
 
     #[test]
@@ -1374,6 +1675,7 @@ mod tests {
         let flow = |weight| Flow {
             test: None,
             steps: Vec::new(),
+            limits: Vec::new(),
             scenario: true,
             cleanup: Vec::new(),
             weight,
@@ -1387,7 +1689,7 @@ mod tests {
                 cleanup: Vec::new(),
             })
             .collect();
-        let phase = phase(None, None);
+        let phase = phase(None, Vec::new());
         phase.credits.replace(vec![0; 2]);
         let picks: Vec<usize> = (0..10).map(|_| phase.next_flow(&ready)).collect();
         assert_eq!(picks.iter().filter(|p| **p == 0).count(), 7);
@@ -1395,20 +1697,5 @@ mod tests {
             !picks.windows(3).any(|w| w == [1, 1, 1]),
             "spread out: {picks:?}"
         );
-    }
-
-    #[test]
-    fn the_raw_export_reports_a_failed_write() {
-        struct Full;
-        impl Write for Full {
-            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-                Err(std::io::Error::other("disk full"))
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let error = RawExport::new(Box::new(Full)).finish().unwrap_err();
-        assert!(error.contains("disk full"), "{error}");
     }
 }

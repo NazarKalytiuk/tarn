@@ -59,11 +59,15 @@ pub enum FailureCategory {
     /// `Timeout` because the runner does not currently impose its own
     /// time bound on child processes.
     CommandFailed,
+    /// The request was not sent: its `auth: { oauth2: ... }` got no
+    /// token, because the token endpoint refused or its answer has none.
+    /// (An endpoint that does not answer is a `ConnectionError`.)
+    AuthFailed,
 }
 
 impl FailureCategory {
     /// Every category.
-    pub const ALL: [FailureCategory; 14] = [
+    pub const ALL: [FailureCategory; 15] = [
         FailureCategory::AssertionFailed,
         FailureCategory::ConnectionError,
         FailureCategory::Timeout,
@@ -78,6 +82,7 @@ impl FailureCategory {
         FailureCategory::SkippedByMark,
         FailureCategory::SkippedDueToInterrupt,
         FailureCategory::CommandFailed,
+        FailureCategory::AuthFailed,
     ];
 
     /// Whether the step did not run at all.
@@ -110,6 +115,7 @@ impl FailureCategory {
             FailureCategory::SkippedByMark => "skipped_by_mark",
             FailureCategory::SkippedDueToInterrupt => "skipped_due_to_interrupt",
             FailureCategory::CommandFailed => "command_failed",
+            FailureCategory::AuthFailed => "auth_failed",
         }
     }
 }
@@ -138,6 +144,8 @@ pub enum ErrorCode {
     /// failed a stdout regex capture. Paired with
     /// `FailureCategory::CommandFailed`.
     CommandFailed,
+    /// Paired with `FailureCategory::AuthFailed`.
+    AuthFailed,
     /// Paired with `FailureCategory::SkippedDueToInterrupt`: the run was
     /// stopped before the step started.
     Interrupted,
@@ -303,6 +311,9 @@ pub struct StepResult {
     /// the heuristic couldn't suggest anything, but the observed shape
     /// is still carried for agent consumption.
     pub response_shape_mismatch: Option<ShapeMismatchDiagnosis>,
+    /// The OpenAPI operation the request belongs to, when the file has a
+    /// document and the request was answered.
+    pub openapi: Option<crate::openapi::contract::ObservedOperation>,
     /// 1-based global progress index across the whole run. Stamped by
     /// [`crate::runner::run_steps`] only on test-phase steps when a
     /// shared [`crate::runner::ProgressCounter`] is attached via
@@ -413,6 +424,7 @@ impl StepResult {
             // So is a test marked `skip:` or left out by `only:`.
             Some(FailureCategory::SkippedByMark) => None,
             Some(FailureCategory::CommandFailed) => Some(ErrorCode::CommandFailed),
+            Some(FailureCategory::AuthFailed) => Some(ErrorCode::AuthFailed),
             Some(FailureCategory::SkippedDueToInterrupt) => Some(ErrorCode::Interrupted),
             Some(FailureCategory::ParseError) => {
                 if lower.contains("interpolation") {
@@ -632,7 +644,8 @@ mod tests {
                 | FailureCategory::SkippedByPolicy
                 | FailureCategory::SkippedByMark
                 | FailureCategory::SkippedDueToInterrupt
-                | FailureCategory::CommandFailed => {}
+                | FailureCategory::CommandFailed
+                | FailureCategory::AuthFailed => {}
             }
             assert_eq!(
                 serde_json::to_value(category).unwrap(),

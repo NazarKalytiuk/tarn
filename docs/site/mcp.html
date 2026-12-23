@@ -64,7 +64,7 @@
             <p>Commit this file and every contributor picks up the same tools, or let Claude Code write it: <code class="ic">claude mcp add --scope project tarn -- tarn-mcp</code>. Other clients register the same server where their MCP documentation says; not every client reads a root-level <code class="ic">.mcp.json</code>.</p>
 
             <h2 id="tools">Available tools</h2>
-            <p>15 tools; <code class="ic">tools/list</code> returns each one's input schema, and every tool accepts <code class="ic">cwd</code>. Run ids take a literal id or <code class="ic">last</code> (the default) / <code class="ic">prev</code>.</p>
+            <p>16 tools; <code class="ic">tools/list</code> returns each one's input schema, and every tool accepts <code class="ic">cwd</code>. Run ids take a literal id or <code class="ic">last</code> (the default) / <code class="ic">prev</code>.</p>
             <div class="table-wrap">
             <table class="table">
               <thead>
@@ -77,6 +77,7 @@
                 <tr><td><code>tarn_last_root_causes</code></td><td>The root-cause failure groups of a run.</td></tr>
                 <tr><td><code>tarn_last_failures</code></td><td>A run's grouped failures (<code>failures.json</code>).</td></tr>
                 <tr><td><code>tarn_report</code></td><td>A run's totals, exit code and grouped failures.</td></tr>
+                <tr><td><code>tarn_coverage</code></td><td>Which operations and responses of the OpenAPI document a run reached, and which it did not.</td></tr>
                 <tr><td><code>tarn_inspect</code></td><td>One run, file, test or step (<code>FILE::TEST::STEP</code>) of an archived run, with request, response and assertions.</td></tr>
                 <tr><td><code>tarn_get_run_artifacts</code></td><td>A run's artifact paths and whether each exists.</td></tr>
                 <tr><td><code>tarn_pack_context</code></td><td>A remediation bundle of the failing entries with YAML snippets and request/response excerpts, within a size budget.</td></tr>

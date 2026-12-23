@@ -66,7 +66,8 @@ BENCH=("${ROOT_DIR}/target/release/tarn" bench
   "${ROOT_DIR}/examples/demo-server/benchmark.tarn.yaml"
   --var "base_url=http://127.0.0.1:${SERVER_PORT}")
 "${BENCH[@]}" --all --export "json=${TMP_DIR}/bench.json" >/dev/null
-"${BENCH[@]}" --mix --baseline "${TMP_DIR}/bench.json" >/dev/null
+"${BENCH[@]}" --mix --baseline "${TMP_DIR}/bench.json" --export "html=${TMP_DIR}/bench.html" >/dev/null
+grep -q 'id="report"' "${TMP_DIR}/bench.html"
 
 # Examples are written the way `tarn fmt` writes them (files with
 # comments are skipped by fmt, so it leaves those as they are).

@@ -201,6 +201,10 @@ pub struct TestFile {
     #[serde(default)]
     pub openapi_operation_ids: Option<Vec<String>>,
 
+    /// The API's OpenAPI 3 document, relative to this file
+    #[serde(default)]
+    pub openapi: Option<String>,
+
     /// Inline environment variables with defaults
     #[serde(default)]
     pub env: HashMap<String, String>,
@@ -824,7 +828,7 @@ impl<'de> Deserialize<'de> for QueryValues {
     }
 }
 
-/// First-class auth helper: one of bearer, basic or an API key.
+/// First-class auth helper: one of bearer, basic, an API key or OAuth2.
 #[derive(Debug, Deserialize, Clone)]
 pub struct AuthConfig {
     /// Bearer token value (without the `Bearer ` prefix)
@@ -833,6 +837,51 @@ pub struct AuthConfig {
     pub basic: Option<BasicAuthConfig>,
     /// An API key sent in a header or a query parameter
     pub api_key: Option<ApiKeyAuthConfig>,
+    /// A bearer token obtained from an OAuth2 token endpoint
+    pub oauth2: Option<OAuth2Config>,
+}
+
+/// How to get an access token from an OAuth2 token endpoint. Every value
+/// may hold templates.
+#[derive(Debug, Deserialize, Clone)]
+pub struct OAuth2Config {
+    pub token_url: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    /// `client_credentials` (default), `password`, `refresh_token`, or
+    /// the URI of an extension grant with its fields in `params`
+    #[serde(default = "OAuth2Config::default_grant_type")]
+    pub grant_type: String,
+    pub scope: Option<String>,
+    pub audience: Option<String>,
+    /// For the `password` grant
+    pub username: Option<String>,
+    /// For the `password` grant
+    pub password: Option<String>,
+    /// For the `refresh_token` grant
+    pub refresh_token: Option<String>,
+    /// More form fields of the token request
+    #[serde(default)]
+    pub params: IndexMap<String, String>,
+    #[serde(default)]
+    pub client_auth: OAuth2ClientAuth,
+}
+
+impl OAuth2Config {
+    fn default_grant_type() -> String {
+        "client_credentials".into()
+    }
+}
+
+/// How the client shows its credentials to the token endpoint.
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuth2ClientAuth {
+    /// In an `Authorization: Basic` header.
+    #[default]
+    Basic,
+    /// As the form fields `client_id` and `client_secret`.
+    Body,
 }
 
 /// An API key, sent in the header or the query parameter it names.
@@ -938,6 +987,9 @@ pub struct Defaults {
 
     /// Load and limits `tarn bench` uses for every step.
     pub bench: Option<BenchSettings>,
+
+    /// Check every response against the OpenAPI document
+    pub openapi: Option<bool>,
 }
 
 /// `steps`, each followed by the ones it defers.
@@ -964,8 +1016,15 @@ pub struct BenchSettings {
     pub rate: Option<String>,
     /// Start the workers over this time.
     pub ramp_up: Option<String>,
+    /// Fixed rates one after another. Exclusive with `requests`,
+    /// `duration`, `rate` and `ramp_up`.
+    pub stages: Option<Vec<BenchStage>>,
     /// Requests sent before the measurement: a number or a duration.
     pub warmup: Option<serde_yaml::Value>,
+    /// Measure this many times; the medians of the runs count.
+    pub repeat: Option<u64>,
+    /// Stop as soon as a limit is broken.
+    pub bail: Option<bool>,
     /// Limit of the median latency.
     pub p50: Option<String>,
     pub p90: Option<String>,
@@ -975,11 +1034,34 @@ pub struct BenchSettings {
     pub error_rate: Option<String>,
     /// Limit of the throughput in requests per second, e.g. `"> 50"`.
     pub rps: Option<String>,
+    /// Limits of the metrics in the `Server-Timing` header, by name.
+    pub server_timing: Option<IndexMap<String, LatencyLimits>>,
     /// Rows that requests take `{{ data.COLUMN }}` from.
     pub data: Option<BenchData>,
     /// Weight of each named test in a `--mix` run. Only in the
     /// `defaults:` of a test file.
     pub mix: Option<IndexMap<String, u64>>,
+}
+
+/// One of the `stages:` of a `bench:` block.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchStage {
+    /// Requests started per second (`50/s`) or minute.
+    pub rate: String,
+    /// How long the stage lasts (`1m`).
+    #[serde(rename = "for")]
+    pub lasts: String,
+}
+
+/// Limits of the percentiles of one time, each like `"< 500ms"`.
+#[derive(Debug, Deserialize, Clone, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LatencyLimits {
+    pub p50: Option<String>,
+    pub p90: Option<String>,
+    pub p95: Option<String>,
+    pub p99: Option<String>,
 }
 
 /// The `data:` of a `bench:` block.
@@ -1005,7 +1087,7 @@ pub enum DataOrder {
 }
 
 /// Assertion block for a step.
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, Default)]
 pub struct Assertion {
     /// Expected HTTP status code (exact, shorthand range, or complex)
     pub status: Option<StatusAssertion>,
@@ -1013,8 +1095,17 @@ pub struct Assertion {
     /// Response time assertion (e.g., "< 500ms")
     pub duration: Option<String>,
 
+    /// Time to first byte assertion (e.g., "< 200ms")
+    pub ttfb: Option<String>,
+
     /// Redirect assertions against the final response URL and redirect count
     pub redirect: Option<RedirectAssertion>,
+
+    /// Assertions on the certificate the server presented
+    pub certificate: Option<CertificateAssertion>,
+
+    /// Whether the response is what the file's OpenAPI document says
+    pub openapi: Option<OpenApiAssertion>,
 
     /// Header assertions, by header name (case-insensitive), in the
     /// order written.
@@ -1074,6 +1165,31 @@ pub struct RedirectAssertion {
     pub url: Option<String>,
     /// Expected number of followed redirects
     pub count: Option<u32>,
+}
+
+/// `openapi:` of a step.
+#[derive(Debug, Deserialize, Clone, PartialEq, Eq)]
+#[serde(untagged, expecting = "openapi must be true, false or an operationId")]
+pub enum OpenApiAssertion {
+    /// `true` checks the response of the operation the URL belongs to;
+    /// `false` leaves the step out of `defaults: { openapi: true }`.
+    Check(bool),
+    /// The operationId, for a URL that does not show the operation.
+    Operation(String),
+}
+
+/// Assertions on the server's TLS certificate.
+#[derive(Debug, Deserialize, Clone, Default)]
+pub struct CertificateAssertion {
+    /// Time left until it expires: `">= 30d"`, `"> 12h"`
+    pub expires_in: Option<String>,
+    /// Its subject, `CN=example.com, O=Example`: a string spec like a
+    /// header's (exact, `contains "text"`, `matches "regex"`)
+    pub subject: Option<String>,
+    /// Who issued it, as `subject`
+    pub issuer: Option<String>,
+    /// A host name or IP address its alternative names must cover
+    pub dns_name: Option<String>,
 }
 
 /// Status code assertion: exact match, shorthand range, or complex spec.

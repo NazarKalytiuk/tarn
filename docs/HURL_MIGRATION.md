@@ -29,7 +29,6 @@ Migrate to Tarn when you want:
 Stay on Hurl for the parts that depend on:
 
 - XPath / HTML assertions and captures;
-- certificate inspection queries;
 - Hurl's full filter DSL;
 - libcurl-specific transport features or exotic auth paths.
 
@@ -172,6 +171,7 @@ That is one of the biggest migration wins: once the suite stops being flat, Tarn
 | Whole-body text / JSON diff | Yes | Yes | Straightforward |
 | Header assertions | Yes | Yes | Straightforward |
 | Duration assertions | Yes | Yes | Straightforward |
+| Certificate assertions | Yes | Yes | `certificate "Expire-Date"` becomes `certificate: { expires_in: ">= 30d" }`; subject, issuer and names too. No serial number or start date |
 | Redirect assertions | Yes | Yes | Straightforward |
 | JSONPath capture | Yes | Yes | Straightforward |
 | Header regex capture | Yes | Yes | Straightforward |
@@ -187,7 +187,8 @@ That is one of the biggest migration wins: once the suite stops being flat, Tarn
 | Named cookie jars | No | Yes | Tarn-native upgrade |
 | Polling | Limited | Yes | Tarn-native upgrade |
 | XPath / HTML assertions | Yes | No | Manual rewrite or keep in Hurl |
-| Certificate inspection queries | Yes | No | Keep in Hurl for now |
+| OAuth2 token request | Written as a request | `auth: { oauth2: ... }` | Tarn-native upgrade |
+| Checks against an OpenAPI document | No | Yes | Tarn-native upgrade |
 | Full Hurl filter chain | Yes | Partial | Manual rewrite when beyond Tarn transform-lite |
 | Exotic auth / libcurl-only transport | Yes | Partial | Manual review |
 
@@ -258,7 +259,7 @@ If the Hurl flow depends on a richer filter chain, rewrite that part manually.
 3. Move repeated login/bootstrap calls into `setup`.
 4. Move repeated cleanup into `teardown`.
 5. Convert cookie-heavy multi-user flows to named jars instead of manual cookie plumbing.
-6. Replace unsupported XPath / certificate queries manually or keep those checks in Hurl.
+6. Write certificate queries as `certificate:` assertions; the converter does not. Replace XPath checks by hand or keep them in Hurl.
 7. Run `tarn fmt`, then `tarn validate`, then `tarn run --format json --json-mode compact`.
 
 ## Built-in Converter

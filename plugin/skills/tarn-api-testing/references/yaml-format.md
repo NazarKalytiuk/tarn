@@ -13,6 +13,7 @@ Complete reference for the `.tarn.yaml` test file structure.
 | `env` | object | No | Inline env vars (lowest priority) |
 | `cookies` | `"auto"`, `"off"`, or `"per-test"` | No | Cookie handling mode (default: `"auto"`) |
 | `redaction` | object | No | Header/value redaction policy for reports |
+| `openapi` | string | No | The API's OpenAPI 3 document, relative to this file; used by `assert.openapi`, `defaults.openapi` and `tarn coverage` |
 | `defaults` | object | No | Default settings for all requests |
 | `setup` | step[] | No | Steps run once before all tests |
 | `teardown` | step[] | No | Steps run after all tests (even on failure); they see the setup's captures, not a test's |
@@ -76,6 +77,7 @@ defaults:
   retries: 0
   delay: "0ms"                # e.g., "100ms", "2s"
   compressed: false           # true: Accept-Encoding: gzip, br; decoded before assertions
+  openapi: false              # true: check every response against the `openapi:` document
   bench: { requests: 200, error_rate: "< 1%" }   # for `tarn bench`, see Bench Settings
 ```
 
@@ -142,7 +144,7 @@ setup:
 | `tags` | string[] | No | Group-level tags |
 | `steps` | step[] | Yes | Steps inside the group |
 | `teardown` | step[] | No | Steps run right after the group's steps, however they ended (failure and fail-fast included). They see the setup's and the group's captures; every one runs even after one fails, and a failed one fails the group. Use it to delete what the group created |
-| `cases` | mapping[] | No | Run the group once per mapping of parameters; `{{ params.NAME }}` in the group takes each value. Each case is a group named `NAME [k=v, ...]` |
+| `cases` | mapping[] or `{ file: PATH }` | No | Run the group once per mapping of parameters, written here or read from a CSV / JSON file (CSV values are text: `{{ params.code \| to_int }}`); `{{ params.NAME }}` in the group takes each value. Each case is a group named `NAME [k=v, ...]` |
 | `matrix` | mapping of lists | No | Run the group once per combination of the lists' values (first key varies slowest). Use `cases` or `matrix`, not both |
 | `skip` | boolean \| string | No | `true` or the reason: the group does not run, its steps are reported skipped (`skipped_by_mark`, passing) and its teardown does not run |
 | `only` | boolean | No | When true, only the file's groups marked `only` run; the others are reported skipped. `tarn run --forbid-only` refuses such a file |
@@ -164,7 +166,7 @@ A skipped step reports as `failure_category: skipped_by_condition` with `passed:
 | `method` | string | Yes | HTTP method (GET, POST, PUT, DELETE, PATCH, etc.) |
 | `url` | string | Yes | Request URL (supports interpolation) |
 | `headers` | object | No | Request headers |
-| `auth` | object | No | Auth helper (bearer or basic) |
+| `auth` | object | No | Auth helper (bearer, basic, api_key or oauth2) |
 | `body` | any | No | Request body, sent as JSON. A string under a non-JSON `Content-Type` header (`application/xml`, `text/plain`) is sent as its text, templates resolved |
 | `body_file` | string | No | File used as the body, relative to the test file. JSON (interpolated) without a Content-Type or with a JSON one; under any other Content-Type its bytes are sent as they are, never interpolated |
 | `query` | object | No | Query parameters appended to `url`, percent-encoded after templates resolve. Values: string, number, boolean or a list of them (repeats the key) |
@@ -192,9 +194,19 @@ auth:
   api_key:
     header: X-API-Key          # or: query: api_key
     value: "{{ env.api_key }}"
+
+# OAuth2: Tarn gets and renews the token; masked in reports
+auth:
+  oauth2:
+    token_url: "https://auth.example.com/oauth/token"
+    client_id: "{{ env.client_id }}"
+    client_secret: "{{ env.client_secret }}"
+    grant_type: client_credentials   # default; or password, refresh_token, an extension URN
+    scope: "users:read"              # optional: scope, audience, username, password, refresh_token, params
+    client_auth: basic               # default; or body
 ```
 
-Exactly one of `bearer`, `basic`, `api_key`. A step's own `Authorization` header (or the API key's header / `query:` parameter) wins over `auth`.
+Exactly one of `bearer`, `basic`, `api_key`, `oauth2`. A step's own `Authorization` header (or the API key's header / `query:` parameter) wins over `auth`.
 
 ## Capture Formats
 
@@ -321,13 +333,26 @@ bench:
   concurrency: 20
   ramp_up: 5s                      # or rate: 20/s
   warmup: 20                       # or 5s
-  p95: "< 800ms"                   # also p50, p90, p99
+  repeat: 5                        # percentiles and throughput are the medians of the runs
+  bail: true                       # stop as soon as a limit is broken
+  p95: "< 800ms"                   # also p50, p90, p99; fractions work ("< 0.5ms")
   error_rate: "< 1%"
   rps: "> 50"
+  server_timing:                   # metrics of the Server-Timing response header
+    db: { p95: "< 500ms" }
   data:                            # one row per request, as {{ data.COLUMN }}
     file: ./data/products.csv      # or a JSON array of objects
     order: random                  # default sequential
   mix: { search: 70, details: 30 } # only in a file's defaults, for `tarn bench --mix`
+```
+
+Instead of `requests` / `duration` and `ramp_up` / `rate`, fixed rates one after another; each stage has to keep the limits by itself:
+
+```yaml
+bench:
+  stages: [{ rate: 50/s, for: 1m }, { rate: 200/s, for: 1m }]
+  concurrency: 50
+  p95: "< 300ms"
 ```
 
 ## Multipart Config

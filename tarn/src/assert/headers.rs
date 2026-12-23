@@ -40,7 +40,7 @@ pub fn assert_headers(
                 ));
             }
             Some(actual_val) => {
-                let result = evaluate_header_spec(&label, spec, actual_val);
+                let result = evaluate_text_spec(&label, spec, actual_val);
                 results.push(result);
             }
         }
@@ -75,7 +75,9 @@ fn assert_presence(
     }
 }
 
-fn evaluate_header_spec(label: &str, spec: &str, actual: &str) -> AssertionResult {
+/// Compare `actual` with a string spec: exact, `contains "text"` or
+/// `matches "regex"`.
+pub(super) fn evaluate_text_spec(label: &str, spec: &str, actual: &str) -> AssertionResult {
     // Check for "contains" prefix
     if let Some(rest) = spec.strip_prefix("contains ") {
         let needle = rest.trim_matches('"');

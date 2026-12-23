@@ -99,6 +99,8 @@ A case of a parameterized test (`cases:` / `matrix:`) is a test of its own: `nam
 
 **Note:** `request` and `response` are omitted for passed steps (keeps output compact). `response_status`, `response_summary`, and `captures_set` provide enough context for AI agents to understand step outcomes.
 
+In a file with an OpenAPI document, an answered step also has `openapi`: `{"spec": "/abs/openapi.yaml", "operation": "GET /users/{id}", "operation_id": "getUser", "documented": true}`. When the document has no such request, `documented` is false and `operation` is the request itself.
+
 ### Failed Step
 
 ```json

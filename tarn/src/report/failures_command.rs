@@ -412,6 +412,7 @@ pub fn fingerprint_for(entry: &FailureEntry) -> String {
         | FailureCategory::SkippedByPolicy
         | FailureCategory::SkippedByMark => unclassified_fingerprint(entry),
         FailureCategory::CommandFailed => "command_failed".to_string(),
+        FailureCategory::AuthFailed => "auth_failed".to_string(),
         // Not a failure to fix: every step the interrupt left unrun is
         // one group.
         FailureCategory::SkippedDueToInterrupt => "interrupted".to_string(),

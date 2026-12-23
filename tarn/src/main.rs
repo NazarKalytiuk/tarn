@@ -11,6 +11,7 @@ use tarn::env;
 use tarn::error::TarnError;
 use tarn::format;
 use tarn::model::{HttpTransportConfig, HttpVersionPreference, TestFile};
+use tarn::openapi::coverage::Coverage;
 use tarn::project::Project;
 
 use tarn::parser;
@@ -145,6 +146,16 @@ enum Commands {
     /// loaded artifact has failures, 2 on missing / malformed
     /// artifacts or an unknown `--run <id>`.
     Report(ReportArgs),
+
+    /// Show which operations of the OpenAPI document a run reached
+    ///
+    /// Reads the report of a finished run under `.tarn/runs/`, so it
+    /// sends no requests. Counted are the operations and documented
+    /// responses of the `openapi:` document; listed are those the run
+    /// did not reach, and requests and statuses the document does not
+    /// have. Exit codes: 0; 1 when fewer operations than `--fail-under`
+    /// were reached; 2 without a run or a document to read.
+    Coverage(CoverageArgs),
 
     /// List the project's archived runs, newest first
     ///
@@ -443,6 +454,22 @@ struct RunsArgs {
 }
 
 #[derive(clap::Args)]
+struct CoverageArgs {
+    /// The run to read: an id, `last` (default) or `prev`
+    #[arg(long, value_name = "ID", default_value = "last")]
+    run: String,
+
+    /// Exit with 1 when fewer than this percentage of the operations
+    /// was reached
+    #[arg(long, value_name = "PERCENT", value_parser = parse_percentage)]
+    fail_under: Option<f64>,
+
+    /// Output format: `human` (default) or `json`
+    #[arg(long, default_value = "human")]
+    format: String,
+}
+
+#[derive(clap::Args)]
 struct DiffArgs {
     /// Baseline run id (or alias: `last`, `prev`).
     run_a: String,
@@ -569,6 +596,7 @@ fn main() {
             no_color,
         }) => failures_command(run.as_deref(), &format, include_cascades, no_color),
         Commands::Rerun(args) => rerun_command(&args),
+        Commands::Coverage(args) => coverage_command(&args),
         Commands::Inspect(InspectArgs {
             run_id,
             target,
@@ -1274,6 +1302,7 @@ fn run_command(
         // steps stay inert until someone explicitly opts in.
         allow_exec: allow_exec_cli || project.config.allow_exec,
         interrupt: tarn::interrupt::Interrupt::new(),
+        tokens: tarn::oauth2::Tokens::default(),
     };
     // A watch loop keeps the default: Ctrl-C stops watching at once.
     if !watch {
@@ -1416,6 +1445,9 @@ fn run_command(
             rerun_source: rerun_source_for_state.clone(),
         };
 
+        // Each run of a watch asks for its own tokens: the server may
+        // have restarted since the last one.
+        run_opts.tokens.clear();
         let exit = execute_run(
             run_files,
             FileSettings {
@@ -2073,6 +2105,55 @@ fn summary_command(path: &str, format: &str) -> i32 {
         0
     } else {
         1
+    }
+}
+
+/// `0` to `100`, for `--fail-under`.
+fn parse_percentage(text: &str) -> Result<f64, String> {
+    text.parse()
+        .ok()
+        .filter(|percentage| (0.0..=100.0).contains(percentage))
+        .ok_or_else(|| "expected a number from 0 to 100".to_string())
+}
+
+/// Report which operations of the OpenAPI document a prior run reached.
+/// Returns 1 below `--fail-under`, 2 when there is nothing to report on.
+fn coverage_command(args: &CoverageArgs) -> i32 {
+    let as_json = match args.format.to_ascii_lowercase().as_str() {
+        "human" => false,
+        "json" => true,
+        other => {
+            eprintln!("Error: unknown coverage format '{other}'. Use 'human' or 'json'.");
+            return 2;
+        }
+    };
+    let coverage = std::env::current_dir()
+        .map_err(TarnError::Io)
+        .and_then(|cwd| {
+            let root = config::find_project_root(&cwd).unwrap_or(cwd);
+            Coverage::of_archived_run(&root, &args.run)
+        });
+    let coverage = match coverage {
+        Ok(coverage) => coverage,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            return 2;
+        }
+    };
+    if as_json {
+        println!("{:#}", serde_json::json!(coverage));
+    } else {
+        print!("{}", coverage.render_human());
+    }
+    match args.fail_under {
+        Some(least) if coverage.operations.percent < least => {
+            eprintln!(
+                "Error: {}% of the operations were reached, less than --fail-under {least}",
+                coverage.operations.percent
+            );
+            1
+        }
+        _ => 0,
     }
 }
 
@@ -3298,6 +3379,7 @@ enum BenchOutputFormat {
     Human,
     Json,
     Csv,
+    Html,
 }
 
 /// One `--export KIND=PATH`.
@@ -3321,9 +3403,10 @@ impl std::str::FromStr for BenchExport {
             "human" => Ok(Self::Results(BenchOutputFormat::Human, path)),
             "json" => Ok(Self::Results(BenchOutputFormat::Json, path)),
             "csv" => Ok(Self::Results(BenchOutputFormat::Csv, path)),
+            "html" => Ok(Self::Results(BenchOutputFormat::Html, path)),
             "raw" => Ok(Self::Raw(path)),
             other => Err(format!(
-                "unknown bench export '{other}': use human, json, csv or raw"
+                "unknown bench export '{other}': use human, json, csv, html or raw"
             )),
         }
     }
@@ -3939,6 +4022,18 @@ struct BenchLoadArgs {
     #[arg(long, conflicts_with = "requests")]
     duration: Option<String>,
 
+    /// Fixed rates one after another: 50/s:1m,200/s:1m
+    ///
+    /// Shows how much the service can take: every stage gets its own
+    /// numbers, and has to keep the limits by itself.
+    #[arg(
+        long,
+        value_name = "RATE:TIME,...",
+        value_delimiter = ',',
+        conflicts_with_all = ["requests", "duration", "rate", "ramp_up"]
+    )]
+    stages: Option<Vec<tarn::model::BenchStage>>,
+
     /// Requests in flight at a time [default: 10]
     #[arg(short, long, value_parser = at_least_one::<u64>)]
     concurrency: Option<u64>,
@@ -3958,6 +4053,13 @@ struct BenchLoadArgs {
     /// Requests (20) or time (5s) before the measurement
     #[arg(long, value_name = "N|DURATION")]
     warmup: Option<String>,
+
+    /// Measure this many times and report the medians of the runs
+    ///
+    /// Percentiles and throughput are the medians, so one noisy run
+    /// does not decide about a limit or a regression.
+    #[arg(long, value_name = "N", value_parser = at_least_one::<u64>)]
+    repeat: Option<u64>,
 }
 
 impl BenchLoadArgs {
@@ -3968,6 +4070,8 @@ impl BenchLoadArgs {
             concurrency: self.concurrency,
             rate: self.rate.clone(),
             ramp_up: self.ramp_up.clone(),
+            stages: self.stages.clone(),
+            repeat: self.repeat,
             warmup: self.warmup.clone().map(serde_yaml::Value::from),
             ..Default::default()
         }
@@ -3989,12 +4093,19 @@ struct BenchGateArgs {
     fail_above_error_rate: Option<f64>,
 
     /// Fail if p95 latency rises above this many milliseconds
-    #[arg(long = "fail-above-p95-ms")]
-    fail_above_p95_ms: Option<u64>,
+    #[arg(long = "fail-above-p95-ms", value_parser = parse_latency)]
+    fail_above_p95_ms: Option<f64>,
 
     /// Fail if p99 latency rises above this many milliseconds
-    #[arg(long = "fail-above-p99-ms")]
-    fail_above_p99_ms: Option<u64>,
+    #[arg(long = "fail-above-p99-ms", value_parser = parse_latency)]
+    fail_above_p99_ms: Option<f64>,
+
+    /// Stop as soon as a latency or error-rate limit is broken
+    ///
+    /// The limits are checked every second, from 100 requests of a step
+    /// on. A run in which every request fails is given up without it.
+    #[arg(long)]
+    bail: bool,
 
     /// Compare with the results of an earlier `--export json=PATH`
     #[arg(long, value_name = "PATH")]
@@ -4005,18 +4116,19 @@ struct BenchGateArgs {
     fail_on_regression: Option<f64>,
 
     /// Latency changes up to this size are never a regression
-    #[arg(long, value_name = "DURATION", default_value = "10ms", value_parser = parse_duration)]
-    regression_floor: std::time::Duration,
+    #[arg(long, value_name = "DURATION", default_value = "1ms", value_parser = tarn::duration::parse_ms)]
+    regression_floor: f64,
 }
 
 impl BenchGateArgs {
     fn settings(&self) -> tarn::model::BenchSettings {
-        let at_most_ms = |ms: Option<u64>| ms.map(|ms| format!("<= {ms}ms"));
+        let at_most_ms = |ms: Option<f64>| ms.map(|ms| format!("<= {ms}ms"));
         tarn::model::BenchSettings {
             rps: self.fail_under_rps.map(|rps| format!(">= {rps}")),
             error_rate: self.fail_above_error_rate.map(|rate| format!("<= {rate}%")),
             p95: at_most_ms(self.fail_above_p95_ms),
             p99: at_most_ms(self.fail_above_p99_ms),
+            bail: self.bail.then_some(true),
             ..Default::default()
         }
     }
@@ -4024,7 +4136,7 @@ impl BenchGateArgs {
     fn tolerance(&self) -> bench::baseline::Tolerance {
         bench::baseline::Tolerance {
             limit_percent: self.fail_on_regression,
-            floor_ms: self.regression_floor.as_secs_f64() * 1000.0,
+            floor_ms: self.regression_floor,
         }
     }
 }
@@ -4036,18 +4148,26 @@ struct BenchOutputArgs {
     #[arg(long, value_enum, default_value_t = BenchOutputFormat::Human)]
     format: BenchOutputFormat,
 
-    /// Also write json=PATH, csv=PATH, human=PATH, or raw=PATH with one
-    /// CSV line per request
+    /// Also write json=PATH, csv=PATH, html=PATH, human=PATH, or raw=PATH
+    /// with one CSV line per request
     #[arg(long, value_name = "KIND=PATH", value_delimiter = ',')]
     export: Vec<BenchExport>,
 
-    /// Length of the intervals of the time series in the JSON
+    /// Length of the intervals of the time series in JSON and HTML
     #[arg(long, value_name = "DURATION", default_value = "1s", value_parser = parse_interval)]
     interval: std::time::Duration,
 
     /// Do not show the state of the run on the terminal
     #[arg(long)]
     no_progress: bool,
+}
+
+/// A number of milliseconds, whole or not.
+fn parse_latency(spec: &str) -> Result<f64, String> {
+    match spec.trim().parse::<f64>() {
+        Ok(ms) if ms.is_finite() && ms >= 0.0 => Ok(ms),
+        _ => Err("must be a number of milliseconds, such as 250 or 0.5".into()),
+    }
 }
 
 fn parse_duration(spec: &str) -> Result<std::time::Duration, String> {
@@ -4080,6 +4200,8 @@ impl BenchOutcome {
             (Self::Report(all), BenchOutputFormat::Csv) => {
                 report::render_csv(all.steps.iter().chain(&all.total))
             }
+            (Self::Step(step), BenchOutputFormat::Html) => bench::html::render(step),
+            (Self::Report(all), BenchOutputFormat::Html) => bench::html::render(all),
         }
     }
 
@@ -4243,7 +4365,7 @@ fn single_file(paths: &[String]) -> Result<&str, TarnError> {
     }
 }
 
-fn open_raw_export(path: &Path) -> Result<bench::engine::RawExport, TarnError> {
+fn open_raw_export(path: &Path) -> Result<bench::raw::RawExport, TarnError> {
     let fail = |error: std::io::Error| {
         TarnError::Io(std::io::Error::new(
             error.kind(),
@@ -4253,10 +4375,7 @@ fn open_raw_export(path: &Path) -> Result<bench::engine::RawExport, TarnError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(fail)?;
     }
-    let file = std::fs::File::create(path).map_err(fail)?;
-    Ok(bench::engine::RawExport::new(Box::new(
-        std::io::BufWriter::new(file),
-    )))
+    bench::raw::RawExport::create(path).map_err(fail)
 }
 
 fn resolve_files(paths: &[String]) -> Result<Vec<String>, TarnError> {
@@ -4740,7 +4859,7 @@ fn fmt_command(paths: &[String], check: bool) -> i32 {
             );
             continue;
         }
-        let formatted = match format::format_document(&original) {
+        let formatted = match format::format_document(&original, path) {
             Ok(formatted) => formatted,
             Err(e) => {
                 eprintln!("Error: Parse error: {}: {}", path.display(), e);
@@ -5924,6 +6043,8 @@ steps:
             (Some(FailureCategory::CaptureError), "capture", 1),
             (Some(FailureCategory::AssertionFailed), "status", 1),
             (Some(FailureCategory::CommandFailed), "command", 1),
+            // The token endpoint answered, with a refusal.
+            (Some(FailureCategory::AuthFailed), "runtime", 1),
             (Some(FailureCategory::ParseError), "runtime", 2),
             (Some(FailureCategory::UnresolvedTemplate), "runtime", 2),
         ];

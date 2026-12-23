@@ -24,6 +24,7 @@ pub struct ProjectDefaults {
     pub delay: Option<String>,
     pub compressed: Option<bool>,
     pub bench: Option<crate::model::BenchSettings>,
+    pub openapi: Option<bool>,
 }
 
 /// Named project environment profile.
@@ -62,6 +63,11 @@ pub struct TarnConfig {
     /// Project-level request defaults merged into file-level defaults.
     #[serde(default)]
     pub defaults: Option<ProjectDefaults>,
+
+    /// The API's OpenAPI 3 document, for test files that name none.
+    /// Relative to the project root.
+    #[serde(default)]
+    pub openapi: Option<String>,
 
     /// Project-level default redaction policy.
     #[serde(default)]
@@ -174,6 +180,7 @@ impl Default for TarnConfig {
             retries: 0,
             parallel: false,
             defaults: None,
+            openapi: None,
             redaction: None,
             environments: HashMap::new(),
             proxy: None,
@@ -223,6 +230,7 @@ impl TarnConfig {
             delay: defaults.delay,
             compressed: defaults.compressed,
             bench: defaults.bench,
+            openapi: defaults.openapi,
         }
     }
 
@@ -434,6 +442,7 @@ mod tests {
     #[test]
     fn http_transport_maps_proxy_fields() {
         let config = TarnConfig {
+            openapi: None,
             test_dir: "tests".into(),
             env_file: "tarn.env.yaml".into(),
             timeout: 10000,
@@ -467,6 +476,7 @@ mod tests {
     #[test]
     fn request_defaults_merge_project_policy() {
         let config = TarnConfig {
+            openapi: None,
             test_dir: "tests".into(),
             env_file: "tarn.env.yaml".into(),
             timeout: 4000,
