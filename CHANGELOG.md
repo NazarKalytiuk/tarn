@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.18.0 — Polls that stop at a failure, faster fixtures
+
+A `poll:` can name the state from which there is no success, and the test fails there instead of waiting for the last attempt. Recording fixtures no longer slows a run down.
 
 ### Added
 
@@ -15,6 +17,8 @@
 
 - Two runs of the same file at the same time could lose entries of each other's fixture history, and the lost files were never removed.
 - A template in `poll.until` that does not resolve (`{{ capture.typo }}`) was compared as text: the step polled until its bound, and with `not_eq` it passed. It now fails the step before the request is sent, as in `assert:`.
+- The `polling_timeout` event in `events.jsonl` always said `"attempts": 1`. It now has the number of requests the poll made.
+- Poll messages repeated the status code (`HTTP 200 200 OK`).
 
 ## 0.17.0 — OpenAPI contracts and coverage, OAuth2, test data from files, benchmark stages
 

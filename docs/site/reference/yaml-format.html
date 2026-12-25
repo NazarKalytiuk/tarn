@@ -91,7 +91,7 @@
                   <tr><td><code>request</code></td><td>Yes</td><td>object</td><td>HTTP request (method + url required)</td></tr>
                   <tr><td><code>capture</code></td><td>No</td><td>object</td><td>Capture variables from response</td></tr>
                   <tr><td><code>assert</code></td><td>No</td><td>object</td><td>Response assertions</td></tr>
-                  <tr><td><code>poll</code></td><td>No</td><td>object</td><td>Polling configuration (until, interval, max_attempts)</td></tr>
+                  <tr><td><code>poll</code></td><td>No</td><td>object</td><td>Polling configuration (until, fail_when, interval, max_attempts, timeout)</td></tr>
                   <tr><td><code>retries</code></td><td>No</td><td>integer</td><td>Retry count for transient failures</td></tr>
                   <tr><td><code>retry_delay</code></td><td>No</td><td>string</td><td>Wait before the first retry (default <code>100ms</code>)</td></tr>
                   <tr><td><code>retry_backoff</code></td><td>No</td><td>string</td><td><code>linear</code> (default), <code>exponential</code> or <code>constant</code></td></tr>
@@ -198,6 +198,7 @@
                 </thead>
                 <tbody>
                   <tr><td><code>until</code></td><td>Yes</td><td>object</td><td>Assertions that must pass to stop polling</td></tr>
+                  <tr><td><code>fail_when</code></td><td>No</td><td>object</td><td>Assertions that stop the polling and fail the step as soon as all of them pass, e.g. <code>{ body: { "$.status": failed } }</code>. Checked before <code>until</code></td></tr>
                   <tr><td><code>interval</code></td><td>Yes</td><td>string/ms</td><td>Polling interval (e.g. <code>"1s"</code>, <code>500</code>)</td></tr>
                   <tr><td><code>max_attempts</code></td><td>One of the two</td><td>integer</td><td>Maximum polling attempts before failure</td></tr>
                   <tr><td><code>timeout</code></td><td>One of the two</td><td>string</td><td>Longest the polling may take in all (e.g. <code>"30s"</code>); no attempt starts once waiting for it would pass this</td></tr>
