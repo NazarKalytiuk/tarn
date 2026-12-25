@@ -18,7 +18,7 @@ use crate::oauth2::TokenRequest;
 use crate::openapi::contract::{Contract, ObservedOperation};
 use crate::parser;
 use crate::report::event_stream::{EventStream, StepCoords};
-use crate::report::fixture_writer::{self, FixtureWriteConfig};
+use crate::report::fixture_writer::{self, FixtureRecorder, FixtureWriteConfig};
 use crate::report::progress::{ProgressReporter, ReportContext, StepStart};
 use crate::scripting;
 use crate::selector::{self, Selector};
@@ -196,17 +196,6 @@ impl<'a> RunObservers<'a> {
         self.progress_counter = counter;
         self
     }
-}
-
-/// Location metadata used by the fixture writer so every step knows
-/// which `(file, test)` directory to persist under. Setup / teardown
-/// use the sentinel test slugs from [`crate::fixtures`].
-#[derive(Debug, Clone)]
-struct FixtureScope<'a> {
-    /// Absolute path of the test file that owns the scope.
-    file_path: &'a str,
-    /// Test name or sentinel (`"setup"` / `"teardown"` / `"<flat>"`).
-    test_label: &'a str,
 }
 
 /// Scheduling metadata extracted from a `.tarn.yaml` file before the
@@ -690,6 +679,7 @@ pub fn run_file_with_observers(
     let run_id = RunId::default();
     let mut setup_deferred = Vec::new();
     let contract = Contract::load(test_file, &base_dir)?;
+    let recorder = fixture_recorder(opts, file_path);
     let file = FileEnv {
         env,
         test_file,
@@ -700,6 +690,7 @@ pub fn run_file_with_observers(
         base_dir: &base_dir,
         run_id: &run_id,
         contract: contract.as_ref(),
+        recorder: recorder.as_ref(),
     };
     let setup_results = run_steps(
         &test_file.setup,
@@ -710,10 +701,7 @@ pub fn run_file_with_observers(
             redacted_values: &mut redacted_values,
             cookie_jars,
         },
-        FixtureScope {
-            file_path,
-            test_label: fixtures::SETUP_TEST_SLUG,
-        },
+        fixtures::SETUP_TEST_SLUG,
         watch,
         &mut setup_deferred,
     )?;
@@ -828,10 +816,7 @@ pub fn run_file_with_observers(
             redacted_values: &mut redacted_values,
             cookie_jars,
         },
-        FixtureScope {
-            file_path,
-            test_label: fixtures::TEARDOWN_TEST_SLUG,
-        },
+        fixtures::TEARDOWN_TEST_SLUG,
         watch.phase(StepPhase::Teardown, fixtures::TEARDOWN_TEST_SLUG, None),
     )?;
 
@@ -844,6 +829,9 @@ pub fn run_file_with_observers(
         };
         p.teardown_finished(&teardown_results, &ctx);
     }
+
+    // Whoever hears that the file is finished may read its fixtures.
+    drop(recorder);
 
     let all_passed = !setup_failed
         && test_results.iter().all(|t| t.passed)
@@ -1051,6 +1039,7 @@ pub fn run_lifecycle_steps(
         .unwrap_or(Path::new("."))
         .to_path_buf();
     let contract = Contract::load(test_file, &base_dir)?;
+    let recorder = fixture_recorder(opts, file_path);
     let file = FileEnv {
         env,
         test_file,
@@ -1061,6 +1050,7 @@ pub fn run_lifecycle_steps(
         base_dir: &base_dir,
         run_id: &state.run_id,
         contract: contract.as_ref(),
+        recorder: recorder.as_ref(),
     };
     let step_state = StepState {
         captures: &mut state.captures,
@@ -1068,16 +1058,12 @@ pub fn run_lifecycle_steps(
         redacted_values: &mut redacted_values,
         cookie_jars: &mut state.cookie_jars,
     };
-    let scope = |test_label| FixtureScope {
-        file_path,
-        test_label,
-    };
     match phase {
         LifecyclePhase::Setup => run_steps(
             &test_file.setup,
             file,
             step_state,
-            scope(fixtures::SETUP_TEST_SLUG),
+            fixtures::SETUP_TEST_SLUG,
             StepWatch::unobserved(file_path, StepPhase::Setup, fixtures::SETUP_TEST_SLUG),
             &mut state.deferred,
         ),
@@ -1086,7 +1072,7 @@ pub fn run_lifecycle_steps(
             &test_file.teardown,
             file,
             step_state,
-            scope(fixtures::TEARDOWN_TEST_SLUG),
+            fixtures::TEARDOWN_TEST_SLUG,
             StepWatch::unobserved(file_path, StepPhase::Teardown, fixtures::TEARDOWN_TEST_SLUG),
         ),
     }
@@ -1133,6 +1119,8 @@ struct FileEnv<'a> {
     run_id: &'a RunId,
     /// The file's OpenAPI document.
     contract: Option<&'a Contract>,
+    /// Where the fixtures of its steps go; `None` records none.
+    recorder: Option<&'a FixtureRecorder>,
 }
 
 impl FileEnv<'_> {
@@ -1241,7 +1229,7 @@ fn run_cleanup(
     teardown: &[Step],
     file: FileEnv<'_>,
     state: StepState<'_>,
-    fixture_scope: FixtureScope<'_>,
+    fixture_label: &str,
     watch: StepWatch<'_>,
 ) -> Result<Vec<StepResult>, TarnError> {
     let StepState {
@@ -1262,7 +1250,7 @@ fn run_cleanup(
                 redacted_values,
                 cookie_jars,
             },
-            fixture_scope.clone(),
+            fixture_label,
             watch.numbered_from(first_index),
             &mut Vec::new(),
         )?);
@@ -1277,7 +1265,7 @@ fn run_cleanup(
             redacted_values,
             cookie_jars,
         },
-        fixture_scope,
+        fixture_label,
         watch,
         &mut Vec::new(),
     )?);
@@ -1394,10 +1382,7 @@ fn run_test(
                     redacted_values,
                     cookie_jars,
                 },
-                FixtureScope {
-                    file_path: watch.file_path,
-                    test_label: spec.fixture_label,
-                },
+                spec.fixture_label,
                 watch.phase(StepPhase::Test, spec.name, counter),
                 &mut deferred,
             )?;
@@ -1412,10 +1397,7 @@ fn run_test(
                     redacted_values,
                     cookie_jars,
                 },
-                FixtureScope {
-                    file_path: watch.file_path,
-                    test_label: &teardown_label,
-                },
+                &teardown_label,
                 watch.phase(StepPhase::TestTeardown, spec.name, None),
             )?;
             (step_results, teardown_results)
@@ -1457,12 +1439,15 @@ fn run_steps(
     steps: &[Step],
     file: FileEnv<'_>,
     state: StepState<'_>,
-    fixture_scope: FixtureScope<'_>,
+    fixture_label: &str,
     watch: StepWatch<'_>,
     deferred: &mut Vec<Deferred>,
 ) -> Result<Vec<StepResult>, TarnError> {
     let FileEnv {
-        redaction, opts, ..
+        redaction,
+        opts,
+        recorder,
+        ..
     } = file;
     let StepState {
         captures,
@@ -1531,19 +1516,17 @@ fn run_steps(
         watch.finish(step_index, step, &mut result, position);
         deferred.extend(deferred_by(step, &result, captures, optional_unset));
 
-        // Persist the fixture if enabled. Dry runs, unresolved
-        // templates and cascade skips never produce enough data to
-        // be worth recording, so we gate the write on the presence
-        // of a real `request_info`.
-        persist_fixture_for_step(
-            opts,
-            &fixture_scope,
-            step_index,
-            &result,
-            captures,
-            redaction,
-            redacted_values,
-        );
+        if let Some(recorder) = recorder {
+            record_step_fixture(
+                recorder,
+                fixture_label,
+                step_index,
+                &result,
+                captures,
+                redaction,
+                redacted_values,
+            );
+        }
 
         if !result.passed {
             any_step_failed = true;
@@ -1753,37 +1736,32 @@ fn step_references_failed_captures(step: &Step, failed_captures: &BTreeSet<Strin
     refs.into_iter().collect()
 }
 
-/// Persist a fixture for a freshly-completed step, if fixture
-/// writing is enabled.
+/// Records the fixtures of a file's run, if fixture writing is enabled.
 ///
-/// Dry-runs and cascade skips never hit this path because the caller
-/// gates on either the presence of real `request_info` or the
-/// `error_category` of the result. Write failures are logged to
-/// stderr; a missing fixture must never block the run itself.
-fn persist_fixture_for_step(
-    opts: &RunOptions,
-    scope: &FixtureScope<'_>,
+/// Dry runs never produce a fixture worth inspecting: the request was
+/// never sent, the response never existed.
+fn fixture_recorder(opts: &RunOptions, file_path: &str) -> Option<FixtureRecorder> {
+    (opts.fixtures.enabled && !opts.dry_run)
+        .then(|| FixtureRecorder::start(&opts.fixtures, file_path))
+}
+
+/// Record the fixture of a freshly-completed step.
+///
+/// Skipped steps (`SkippedDueToFailedCapture`, `SkippedDueToFailFast`)
+/// carry no request info; recording a fixture for them would overwrite
+/// the most recent real fixture with a placeholder.
+fn record_step_fixture(
+    recorder: &FixtureRecorder,
+    test_label: &str,
     step_index: usize,
     result: &StepResult,
     captures: &HashMap<String, serde_json::Value>,
     redaction: &RedactionConfig,
     redacted_values: &BTreeSet<String>,
 ) {
-    if !opts.fixtures.enabled {
-        return;
-    }
-    // Dry runs never produce a fixture worth inspecting — the
-    // request was never sent, the response never existed.
-    if opts.dry_run {
-        return;
-    }
-    // Skipped steps (`SkippedDueToFailedCapture`, `SkippedDueToFailFast`)
-    // carry no request info; recording a fixture for them would
-    // overwrite the most recent real fixture with a placeholder.
     if result.request_info.is_none() {
         return;
     }
-
     let secret_vec: Vec<String> = redacted_values.iter().cloned().collect();
     let mut fixture = fixture_writer::build_fixture(result, redaction, &secret_vec);
     fixture_writer::attach_captures(
@@ -1793,20 +1771,7 @@ fn persist_fixture_for_step(
         redaction,
         &secret_vec,
     );
-
-    let file_path = Path::new(scope.file_path);
-    if let Err(err) = fixture_writer::write_step_fixture(
-        &opts.fixtures,
-        file_path,
-        scope.test_label,
-        step_index,
-        &fixture,
-    ) {
-        eprintln!(
-            "tarn: fixture write failed for {}::{}::{}: {}",
-            scope.file_path, scope.test_label, result.name, err
-        );
-    }
+    recorder.record(test_label, step_index, fixture);
 }
 
 fn skipped_due_to_failed_capture(step: &Step, failed_refs: &[String]) -> StepResult {
@@ -4713,6 +4678,7 @@ where
         base_dir: &base_dir,
         run_id: &run_id,
         contract: contract.as_ref(),
+        recorder: None,
     };
 
     // Phase 1: setup

@@ -11,7 +11,6 @@
 //! <workspace-root>/.tarn/fixtures/<file-path-hash>/<test-slug>/<step-index>/
 //!   latest-passed.json     # the most recent passing fixture
 //!   <millis>-<nonce>.json  # rolling history (latest N per step)
-//!   _index.json            # history manifest, oldest-first
 //! ```
 //!
 //! The `[latest-passed.json]` file is always the LSP's first lookup

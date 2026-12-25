@@ -363,8 +363,7 @@ Inferred types follow the JSON-to-Tarn mapping `number | string | boolean | arra
 ```text
 <workspace-root>/.tarn/fixtures/<file-path-hash>/<test-slug>/<step-index>/
   latest-passed.json     # the step's most recent passing response
-  <millis>-<nonce>.json  # rolling history (the latest N per step)
-  _index.json            # history manifest, oldest first
+  <millis>-<nonce>.json  # rolling history (the latest N per step), sorted by name
 ```
 
 `latest-passed.json` is tried first, then the newest history entry. Setup, teardown and a file's flat `steps:` use the sentinel test slugs from `tarn::fixtures`. As a fallback the reader still accepts the older per-file sidecar, `<file>.tarn.yaml.last-run/<test-slug>/<step-slug>.response.json`. Unit and integration tests substitute an `InMemoryResponseSource`, so they never depend on a recorded run.

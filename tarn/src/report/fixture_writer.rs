@@ -22,12 +22,16 @@
 //! [`write_step_fixture`] prunes older history entries after every
 //! write so the per-step directory never holds more than
 //! `config.retention` rolling-history files (on top of
-//! `latest-passed.json` and `_index.json`). Pruning is filesystem-
-//! best-effort: a transient I/O failure is logged to stderr but does
-//! not fail the run.
+//! `latest-passed.json`). Pruning is best-effort: a file that cannot be
+//! removed now is removed after a later write.
+//!
+//! ## Speed
+//!
+//! The runner records through a [`FixtureRecorder`], which writes on a
+//! thread of its own.
 
 use crate::assert::types::{RequestInfo, ResponseInfo, StepResult};
-use crate::fixtures::{latest_passed_path, step_fixture_dir, INDEX_FILENAME};
+use crate::fixtures::{step_fixture_dir, LATEST_PASSED_FILENAME};
 use crate::model::RedactionConfig;
 use crate::report::redaction::{redact_headers, sanitize_json, sanitize_string};
 use chrono::Utc;
@@ -35,6 +39,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{sync_channel, SyncSender};
+use std::thread::JoinHandle;
 
 /// Options controlling the fixture writer behaviour.
 ///
@@ -66,7 +72,7 @@ impl Default for FixtureWriteConfig {
 }
 
 /// Per-step fixture payload. Serialised into the step directory as
-/// `<millis>-<counter>.json` plus (for a passing step) a copy at
+/// `<millis>-<nonce>.json` plus (for a passing step) a copy at
 /// `latest-passed.json`.
 ///
 /// Field order is stable — the LSP reads these files back and tests
@@ -120,15 +126,6 @@ pub struct FixtureResponse {
     pub headers: std::collections::BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Value>,
-}
-
-/// Rolling-history index — a small JSON manifest kept alongside the
-/// fixture files so readers can enumerate the history in chronological
-/// order without racing with the writer's directory scan.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct FixtureIndex {
-    /// Filenames (relative to the step directory), oldest first.
-    pub history: Vec<String>,
 }
 
 /// Build a [`Fixture`] from the runner's per-step state, applying
@@ -231,31 +228,20 @@ fn redact_response(
     }
 }
 
-/// Atomic write helper: write to `<path>.tmp`, fsync, rename.
-///
-/// `fs::rename` is atomic on every POSIX filesystem Tarn runs on and
-/// works the same way on Windows (NTFS) for same-volume renames. We
-/// use it for every fixture-related write so a crash mid-run can only
-/// leave a `.tmp` file, never a partial fixture.
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!(
-        "{}.tmp",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("")
-    ));
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
-}
-
 /// Persist a fixture for a single step.
 ///
 /// Returns `Ok(())` on success, or the first filesystem error
 /// encountered. The runner treats write failures as soft errors
 /// (logged to stderr, run continues) because a missing fixture never
 /// blocks a pass/fail result.
+///
+/// This runs once per step, so every file operation counts, and a write
+/// to a temporary file that then replaces the real one costs several
+/// times as much as a plain write. The files are written in place: the
+/// history file first, then its copy in `latest-passed.json`, so one of
+/// the two is always complete. A reader that meets a file still being
+/// written, or cut off by a crash, takes the newest complete one from the
+/// history.
 pub fn write_step_fixture(
     config: &FixtureWriteConfig,
     file_path: &Path,
@@ -263,66 +249,132 @@ pub fn write_step_fixture(
     step_index: usize,
     fixture: &Fixture,
 ) -> std::io::Result<()> {
+    let encoded = serde_json::to_vec_pretty(fixture)?;
     let dir = step_fixture_dir(&config.workspace_root, file_path, test, step_index);
-    std::fs::create_dir_all(&dir)?;
+    let history = match history_files(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(&dir)?;
+            Vec::new()
+        }
+        found => found?,
+    };
 
-    // Encode the millisecond timestamp + a per-directory counter into
-    // the filename so simultaneous writes from parallel test runs do
-    // not collide. The counter comes from the existing history length
-    // (monotonic within a process; across processes we fall back to
-    // the timestamp).
-    let filename = next_history_filename(&dir);
-    let target = dir.join(&filename);
-    let encoded = serde_json::to_vec_pretty(fixture)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write(&target, &encoded)?;
-
-    // Update the manifest and prune older history before writing
-    // `latest-passed.json` so a reader that opens the index after a
-    // successful run sees a consistent view.
-    let mut index = read_index(&dir);
-    index.history.push(filename);
-    let retention = config.retention.max(1);
-    while index.history.len() > retention {
-        let oldest = index.history.remove(0);
-        let p = dir.join(&oldest);
-        let _ = std::fs::remove_file(&p);
+    let name = next_history_filename(history.last());
+    std::fs::write(dir.join(name), &encoded)?;
+    let excess = (history.len() + 1).saturating_sub(config.retention.max(1));
+    for old in &history[..excess] {
+        let _ = std::fs::remove_file(dir.join(old));
     }
-    write_index(&dir, &index)?;
 
     if fixture.passed {
-        let latest = latest_passed_path(&config.workspace_root, file_path, test, step_index);
-        atomic_write(&latest, &encoded)?;
+        std::fs::write(dir.join(LATEST_PASSED_FILENAME), &encoded)?;
     }
-
     Ok(())
 }
 
-/// Compute the next history filename for a step directory.
+/// The names of a step's history files, oldest first.
+fn history_files(step_dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(step_dir)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        if history_millis(&name).is_some() {
+            names.push(name);
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// When a history file was recorded; `None` for any other file.
+fn history_millis(name: &str) -> Option<i64> {
+    let (millis, suffix) = name.strip_suffix(".json")?.split_once('-')?;
+    let is_history = millis.len() == 13
+        && millis.bytes().all(|b| b.is_ascii_digit())
+        && suffix.bytes().all(|b| b.is_ascii_hexdigit());
+    is_history.then(|| millis.parse().ok())?
+}
+
+/// The next history filename after `newest`.
 ///
-/// Uses the UTC millisecond timestamp so lexicographic sort equals
-/// chronological order. A 6-character random suffix prevents
-/// collisions when two parallel runs land inside the same millisecond.
-fn next_history_filename(_dir: &Path) -> String {
-    let millis = Utc::now().timestamp_millis();
-    // A 32-bit random suffix keeps filenames short and unique.
+/// Uses the UTC millisecond timestamp, moved past the newest entry when
+/// the clock has not (two writes in one millisecond, a clock set back),
+/// so lexicographic sort equals the order of writing. The random suffix
+/// prevents collisions between two runs at the same time.
+fn next_history_filename(newest: Option<&String>) -> String {
+    let after = newest.and_then(|name| history_millis(name)).unwrap_or(0) + 1;
+    let millis = Utc::now().timestamp_millis().max(after);
     let suffix: u32 = rand::random();
     format!("{:013}-{:08x}.json", millis, suffix)
 }
 
-fn read_index(dir: &Path) -> FixtureIndex {
-    let path = dir.join(INDEX_FILENAME);
-    let Ok(bytes) = std::fs::read(&path) else {
-        return FixtureIndex::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+/// How many fixtures may wait for the disk before the run waits for it.
+const PENDING_FIXTURES: usize = 64;
+
+/// Records the fixtures of one file's run on a thread of its own, in the
+/// order of the steps, so that a step does not wait for the disk.
+///
+/// Dropping it waits until everything is on disk.
+pub struct FixtureRecorder {
+    /// `None` once no more fixtures come.
+    pending: Option<SyncSender<PendingFixture>>,
+    thread: Option<JoinHandle<()>>,
 }
 
-fn write_index(dir: &Path, index: &FixtureIndex) -> std::io::Result<()> {
-    let path = dir.join(INDEX_FILENAME);
-    let encoded = serde_json::to_vec_pretty(index)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write(&path, &encoded)
+struct PendingFixture {
+    test: String,
+    step_index: usize,
+    fixture: Fixture,
+}
+
+impl FixtureRecorder {
+    pub fn start(config: &FixtureWriteConfig, file_path: &str) -> Self {
+        let (pending, fixtures) = sync_channel::<PendingFixture>(PENDING_FIXTURES);
+        let config = config.clone();
+        let file_path = file_path.to_string();
+        let thread = std::thread::spawn(move || {
+            for PendingFixture {
+                test,
+                step_index,
+                fixture,
+            } in fixtures
+            {
+                let written =
+                    write_step_fixture(&config, Path::new(&file_path), &test, step_index, &fixture);
+                if let Err(err) = written {
+                    eprintln!(
+                        "tarn: fixture write failed for {file_path}::{test}::{step_index}: {err}"
+                    );
+                }
+            }
+        });
+        Self {
+            pending: Some(pending),
+            thread: Some(thread),
+        }
+    }
+
+    /// Hand over the fixture of a step that just ran.
+    pub fn record(&self, test: &str, step_index: usize, fixture: Fixture) {
+        if let Some(pending) = &self.pending {
+            // Fails only when the thread panicked, which it reported.
+            let _ = pending.send(PendingFixture {
+                test: test.to_string(),
+                step_index,
+                fixture,
+            });
+        }
+    }
+}
+
+impl Drop for FixtureRecorder {
+    fn drop(&mut self) {
+        self.pending = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Clear every fixture under a workspace, or under a single test file
@@ -350,7 +402,7 @@ pub fn clear_fixtures(root: &Path, file_path: Option<&Path>) -> std::io::Result<
 ///
 /// 1. `latest-passed.json` — always returned when present. This is the
 ///    most useful signal for the LSP: the last known-good response.
-/// 2. The newest entry in `_index.json`, regardless of pass/fail.
+/// 2. The newest history entry, regardless of pass/fail.
 ///
 /// Returns `None` when neither is present or when neither parses as
 /// JSON. Every I/O and parse failure collapses to `None` so the LSP
@@ -361,32 +413,51 @@ pub fn read_latest_fixture(
     test: &str,
     step_index: usize,
 ) -> Option<Fixture> {
-    read_latest_passed_fixture(root, file_path, test, step_index)
-        .or_else(|| read_newest_fixture(root, file_path, test, step_index))
+    latest_in(&step_fixture_dir(root, file_path, test, step_index))
 }
 
-/// The step's last passing fixture (`latest-passed.json`), if any.
+/// [`read_latest_fixture`] of a step's directory.
+pub(crate) fn latest_in(step_dir: &Path) -> Option<Fixture> {
+    latest_passed_in(step_dir).or_else(|| newest_in(step_dir, |_| true))
+}
+
+/// The step's last passing fixture, if any: `latest-passed.json`, or its
+/// newest complete original in the history.
 pub fn read_latest_passed_fixture(
     root: &Path,
     file_path: &Path,
     test: &str,
     step_index: usize,
 ) -> Option<Fixture> {
-    read_fixture_file(&latest_passed_path(root, file_path, test, step_index))
+    latest_passed_in(&step_fixture_dir(root, file_path, test, step_index))
 }
 
-/// The step's most recent fixture, passed or failed: the newest entry
-/// of `_index.json`.
+fn latest_passed_in(step_dir: &Path) -> Option<Fixture> {
+    read_fixture_file(&step_dir.join(LATEST_PASSED_FILENAME))
+        .or_else(|| newest_in(step_dir, |fixture| fixture.passed))
+}
+
+/// The step's most recent fixture, passed or failed: the newest history
+/// entry that is complete.
 pub fn read_newest_fixture(
     root: &Path,
     file_path: &Path,
     test: &str,
     step_index: usize,
 ) -> Option<Fixture> {
-    let dir = step_fixture_dir(root, file_path, test, step_index);
-    let index = read_index(&dir);
-    let newest = index.history.last()?;
-    read_fixture_file(&dir.join(newest))
+    newest_in(&step_fixture_dir(root, file_path, test, step_index), |_| {
+        true
+    })
+}
+
+/// The newest complete history entry that is `wanted`. One that is being
+/// written, or was cut off by a crash, does not parse.
+fn newest_in(step_dir: &Path, wanted: impl Fn(&Fixture) -> bool) -> Option<Fixture> {
+    let history = history_files(step_dir).ok()?;
+    let newest_first = history.iter().rev();
+    newest_first
+        .filter_map(|name| read_fixture_file(&step_dir.join(name)))
+        .find(wanted)
 }
 
 /// Read the most recent fixture as a raw [`serde_json::Value`]. Used
@@ -412,7 +483,7 @@ fn read_fixture_file(path: &Path) -> Option<Fixture> {
 mod tests {
     use super::*;
     use crate::assert::types::{AssertionResult, RequestInfo, ResponseInfo};
-    use crate::fixtures::{file_path_hash, slugify_name, LATEST_PASSED_FILENAME};
+    use crate::fixtures::{file_path_hash, slugify_name};
     use std::collections::HashMap;
     use tempfile::TempDir;
 
@@ -502,10 +573,163 @@ mod tests {
         assert!(expected_dir.is_dir());
         let latest = expected_dir.join("latest-passed.json");
         assert!(latest.is_file(), "latest-passed missing");
-        let manifest: FixtureIndex =
-            serde_json::from_slice(&std::fs::read(expected_dir.join("_index.json")).unwrap())
-                .unwrap();
-        assert_eq!(manifest.history.len(), 1);
+        assert_eq!(history_files(&expected_dir).unwrap().len(), 1);
+        assert_eq!(
+            std::fs::read_dir(&expected_dir).unwrap().count(),
+            2,
+            "one history file, latest-passed.json and nothing else"
+        );
+    }
+
+    /// A workspace with one test file, and a config that keeps `retention`.
+    fn workspace(retention: usize) -> (TempDir, PathBuf, FixtureWriteConfig) {
+        let tmp = TempDir::new().unwrap();
+        let file = tmp.path().join("a.tarn.yaml");
+        std::fs::write(&file, "name: x\n").unwrap();
+        let config = FixtureWriteConfig {
+            enabled: true,
+            workspace_root: tmp.path().to_path_buf(),
+            retention,
+        };
+        (tmp, file, config)
+    }
+
+    /// A passing fixture that `duration_ms` tells apart from others.
+    fn numbered(n: u64) -> Fixture {
+        let mut fixture = build_fixture(&step_result_ok(), &RedactionConfig::default(), &[]);
+        fixture.duration_ms = n;
+        fixture
+    }
+
+    #[test]
+    fn writes_within_one_millisecond_keep_their_order() {
+        let (tmp, file, config) = workspace(3);
+        for n in 0..20 {
+            write_step_fixture(&config, &file, "t", 0, &numbered(n)).unwrap();
+        }
+        let dir = step_fixture_dir(tmp.path(), &file, "t", 0);
+        let kept: Vec<u64> = history_files(&dir)
+            .unwrap()
+            .iter()
+            .map(|name| read_fixture_file(&dir.join(name)).unwrap().duration_ms)
+            .collect();
+        assert_eq!(kept, [17, 18, 19]);
+        let latest = read_latest_passed_fixture(tmp.path(), &file, "t", 0).unwrap();
+        assert_eq!(latest.duration_ms, 19);
+    }
+
+    #[test]
+    fn a_name_comes_after_the_newest_one_even_when_the_clock_went_back() {
+        let future = "9000000000000-0000abcd.json".to_string();
+        let name = next_history_filename(Some(&future));
+        assert_eq!(history_millis(&name), Some(9_000_000_000_001));
+    }
+
+    #[test]
+    fn only_history_files_count_as_history() {
+        assert_eq!(
+            history_millis("1798068101167-1301da74.json"),
+            Some(1_798_068_101_167)
+        );
+        for other in [
+            "latest-passed.json",
+            "_index.json",
+            "request.json",
+            "1798068101167-1301da74.tmp",
+            "1798068101167.json",
+            "179806810116x-1301da74.json",
+            "1798068101167-nothex.json",
+            "42-1301da74.json",
+        ] {
+            assert_eq!(history_millis(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_newest_fixture_is_the_newest_complete_one() {
+        let (tmp, file, config) = workspace(5);
+        write_step_fixture(&config, &file, "t", 0, &numbered(1)).unwrap();
+        let dir = step_fixture_dir(tmp.path(), &file, "t", 0);
+        std::fs::write(
+            dir.join("9000000000000-0000abcd.json"),
+            "{\"recorded_at\": \"20",
+        )
+        .unwrap();
+        let newest = read_newest_fixture(tmp.path(), &file, "t", 0).unwrap();
+        assert_eq!(newest.duration_ms, 1);
+        assert!(read_newest_fixture(tmp.path(), &file, "never ran", 0).is_none());
+    }
+
+    #[test]
+    fn a_cut_off_latest_passed_is_read_from_the_history() {
+        let (tmp, file, config) = workspace(5);
+        write_step_fixture(&config, &file, "t", 0, &numbered(1)).unwrap();
+        write_step_fixture(&config, &file, "t", 0, &numbered(2)).unwrap();
+        let mut failed = numbered(3);
+        failed.passed = false;
+        write_step_fixture(&config, &file, "t", 0, &failed).unwrap();
+        let latest = crate::fixtures::latest_passed_path(tmp.path(), &file, "t", 0);
+        std::fs::write(&latest, "").unwrap();
+
+        let passed = read_latest_passed_fixture(tmp.path(), &file, "t", 0).unwrap();
+        assert_eq!(passed.duration_ms, 2);
+        let best = read_latest_fixture(tmp.path(), &file, "t", 0).unwrap();
+        assert_eq!(best.duration_ms, 2);
+    }
+
+    #[test]
+    fn a_step_that_never_passed_has_no_passing_fixture() {
+        let (tmp, file, config) = workspace(5);
+        let mut failed = numbered(1);
+        failed.passed = false;
+        write_step_fixture(&config, &file, "t", 0, &failed).unwrap();
+        assert!(read_latest_passed_fixture(tmp.path(), &file, "t", 0).is_none());
+        assert!(
+            !read_latest_fixture(tmp.path(), &file, "t", 0)
+                .unwrap()
+                .passed
+        );
+    }
+
+    #[test]
+    fn a_step_directory_that_cannot_be_created_is_an_error() {
+        let (tmp, file, config) = workspace(5);
+        std::fs::write(tmp.path().join(".tarn"), "a file, not a directory").unwrap();
+        assert!(write_step_fixture(&config, &file, "t", 0, &numbered(1)).is_err());
+    }
+
+    #[test]
+    fn the_recorder_has_written_everything_when_it_is_dropped() {
+        let (tmp, file, config) = workspace(2);
+        let steps = PENDING_FIXTURES * 2;
+        let recorder = FixtureRecorder::start(&config, file.to_str().unwrap());
+        for step in 0..steps {
+            recorder.record("t", step, numbered(step as u64));
+        }
+        // The same step again: the later fixture is the newest.
+        recorder.record("t", 0, numbered(777));
+        drop(recorder);
+        for step in 1..steps {
+            let fixture = read_newest_fixture(tmp.path(), &file, "t", step).unwrap();
+            assert_eq!(fixture.duration_ms, step as u64);
+        }
+        let again = read_newest_fixture(tmp.path(), &file, "t", 0).unwrap();
+        assert_eq!(again.duration_ms, 777);
+    }
+
+    #[test]
+    fn the_recorder_goes_on_after_a_fixture_it_could_not_write() {
+        let (tmp, file, config) = workspace(2);
+        // Where the directory of the test "blocked" would be.
+        let blocked = crate::fixtures::test_fixture_dir(tmp.path(), &file, "blocked");
+        std::fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+        std::fs::write(&blocked, "").unwrap();
+        let recorder = FixtureRecorder::start(&config, file.to_str().unwrap());
+        recorder.record("blocked", 0, numbered(1));
+        recorder.record("t", 0, numbered(2));
+        drop(recorder);
+        let fixture = read_newest_fixture(tmp.path(), &file, "t", 0).unwrap();
+        assert_eq!(fixture.duration_ms, 2);
     }
 
     #[test]
@@ -525,19 +749,11 @@ mod tests {
         };
 
         for _ in 0..7 {
-            // Guarantee distinct filenames even on very fast CI runners
-            // where many writes can happen within one millisecond.
-            std::thread::sleep(std::time::Duration::from_millis(2));
             write_step_fixture(&config, &file, "t", 0, &fx).unwrap();
         }
 
         let dir = step_fixture_dir(&root, &file, "t", 0);
-        let entries: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n != LATEST_PASSED_FILENAME && n != INDEX_FILENAME && !n.ends_with(".tmp"))
-            .collect();
+        let entries = history_files(&dir).unwrap();
         assert_eq!(
             entries.len(),
             3,

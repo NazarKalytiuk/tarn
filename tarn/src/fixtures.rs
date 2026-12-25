@@ -14,9 +14,9 @@
 //! <root>/.tarn/fixtures/
 //!   <file-path-hash>/
 //!     <test-slug>/
-//!       <step-index>-<nonce>.json   # rolling history, at most N
-//!       latest-passed.json           # copy of the most recent passed run
-//!       _index.json                  # ordered list of history filenames
+//!       <step-index>/
+//!         <millis>-<nonce>.json     # rolling history, at most N
+//!         latest-passed.json        # copy of the most recent passed run
 //! ```
 //!
 //! * `<file-path-hash>` — first 16 hex characters of the SHA-256 of
@@ -28,8 +28,9 @@
 //! * `<step-index>` — the 0-based index within the enclosing step
 //!   list (setup, test, teardown, or flat).
 //! * History files are stamped with the millisecond timestamp in the
-//!   filename so a later run always sorts after an earlier one even
-//!   when a user clock rewinds by less than a millisecond.
+//!   filename, so they sort in the order they were written. A name is
+//!   always later than the newest one there, even when the clock was set
+//!   back.
 //! * `latest-passed.json` is the most recent *passing* fixture so the
 //!   LSP can fall back to a known-good baseline when the most recent
 //!   fixture is a failure the user is debugging.
@@ -68,11 +69,8 @@ pub fn test_teardown_label(test: &str) -> String {
 }
 
 /// Filename used for the most recent passing fixture — a stable entry
-/// the LSP can always name without consulting `_index.json`.
+/// the LSP can always name without looking for the newest file.
 pub const LATEST_PASSED_FILENAME: &str = "latest-passed.json";
-
-/// Filename used for the rolling-history index inside a step dir.
-pub const INDEX_FILENAME: &str = "_index.json";
 
 /// Return the first 16 hex characters of the SHA-256 of the file's
 /// path **relative** to the workspace root.
@@ -163,11 +161,6 @@ pub fn step_fixture_dir(root: &Path, file_path: &Path, test: &str, step_index: u
 /// that survives every retention cycle.
 pub fn latest_passed_path(root: &Path, file_path: &Path, test: &str, step_index: usize) -> PathBuf {
     step_fixture_dir(root, file_path, test, step_index).join(LATEST_PASSED_FILENAME)
-}
-
-/// Absolute path to the rolling-history index file.
-pub fn index_path(root: &Path, file_path: &Path, test: &str, step_index: usize) -> PathBuf {
-    step_fixture_dir(root, file_path, test, step_index).join(INDEX_FILENAME)
 }
 
 #[cfg(test)]
