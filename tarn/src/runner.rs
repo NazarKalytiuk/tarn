@@ -879,13 +879,12 @@ fn emit_step_outcome(
                 events.emit_capture_failure(coords, &message, &missing);
             }
             FailureCategory::Timeout if result.is_poll_timeout() => {
-                let (attempts, last_status) = poll_metadata(result);
                 events.emit_polling_timeout(
                     coords,
                     crate::report::event_stream::PollingTimeoutInfo {
                         elapsed_ms: result.duration_ms,
-                        attempts,
-                        last_status,
+                        attempts: result.poll_attempts.unwrap_or_default(),
+                        last_status: result.response_status,
                     },
                 );
             }
@@ -946,23 +945,6 @@ fn parse_cascade_missing_names(actual: &str) -> Option<Vec<String>> {
     } else {
         Some(names)
     }
-}
-
-/// Recover the attempt count and last observed response status for a
-/// polling timeout. The runner stamps both into the poll assertion's
-/// `actual` field in NAZ-339 as part of the structured timeout
-/// diagnostic, but they are not otherwise exposed on `StepResult`; this
-/// helper gives a best-effort extraction that never fails the event
-/// pipeline — unrecognised shapes yield `(0, None)` so the event still
-/// fires, just with weaker metadata.
-fn poll_metadata(result: &StepResult) -> (u32, Option<u16>) {
-    let last_status = result.response_status;
-    let attempts = result
-        .assertion_results
-        .iter()
-        .filter(|a| a.assertion == "poll")
-        .count() as u32;
-    (attempts.max(1), last_status)
 }
 
 /// Return the subset of steps matching the active selectors. Without
@@ -4208,6 +4190,7 @@ fn run_step_poll(
                 response_status: None,
                 response_summary: None,
                 captures_set: vec![],
+                poll_attempts: Some(0),
                 location: step.location.clone(),
                 response_shape_mismatch: None,
                 ..Default::default()
@@ -4357,6 +4340,7 @@ impl PollSnapshot {
             error_category: Some(category),
             response_status: Some(self.response_status),
             response_summary: Some(self.response_summary),
+            poll_attempts: Some(self.attempt_index + 1),
             location: step.location.clone(),
             ..Default::default()
         }

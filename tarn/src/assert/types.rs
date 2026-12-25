@@ -299,6 +299,8 @@ pub struct StepResult {
     pub response_summary: Option<String>,
     /// Names of captures set by this step
     pub captures_set: Vec<String>,
+    /// How many requests a `poll:` that failed on its conditions made.
+    pub poll_attempts: Option<u32>,
     /// Source location of the step's `name:` node in the originating
     /// YAML file. Optional for backwards compatibility (e.g. steps
     /// expanded from an `include:` directive do not carry locations in

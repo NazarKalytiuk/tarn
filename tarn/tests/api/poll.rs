@@ -26,6 +26,23 @@ fn step(report: &Value) -> &Value {
     &report["files"][0]["tests"][0]["steps"][0]
 }
 
+/// The `polling_timeout` events of the only run in `bed`.
+fn polling_timeouts(bed: &Bed) -> Vec<Value> {
+    let runs = std::fs::read_dir(bed.path(".tarn/runs")).unwrap();
+    let runs: Vec<_> = runs.map(|run| run.unwrap().path()).collect();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    let events = std::fs::read_to_string(runs[0].join("events.jsonl")).unwrap();
+    let events: Vec<Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.last().unwrap()["event"], "run_completed");
+    events
+        .into_iter()
+        .filter(|event| event["event"] == "polling_timeout")
+        .collect()
+}
+
 const DONE_OR_FAILED: &str = r#"
       until: { body: { "$.state": done } }
       fail_when: { body: { "$.state": failed } }
@@ -81,6 +98,41 @@ fn a_poll_that_meets_neither_condition_still_times_out() {
     assert_eq!(code, 1, "{report}");
     assert_eq!(bed.take_lines().len(), 5);
     assert_eq!(step(&report)["error_code"], "poll_condition_not_met");
+}
+
+#[test]
+fn the_polling_timeout_event_counts_the_attempts() {
+    for (max_attempts, last_status) in [(0, Value::Null), (1, 200.into()), (4, 200.into())] {
+        let bed = Bed::new();
+        let file = bed.file(
+            "a.tarn.yaml",
+            &format!(
+                r#"
+name: poll
+steps:
+  - name: wait
+    request: {{ method: GET, url: "BASE/job/running" }}
+    poll: {{ until: {{ body: {{ "$.state": done }} }}, interval: 1ms, max_attempts: {max_attempts} }}
+"#
+            ),
+        );
+        let (code, report) = bed.json(&["run", &file]);
+        assert_eq!(code, 1, "{report}");
+        assert_eq!(bed.take_lines().len(), max_attempts);
+        let events = polling_timeouts(&bed);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["attempts"], max_attempts, "{events:?}");
+        assert_eq!(events[0]["last_status"], last_status, "{events:?}");
+    }
+}
+
+#[test]
+fn a_poll_stopped_by_fail_when_is_no_polling_timeout_event() {
+    let bed = Bed::new();
+    let file = file(&bed, "/job/running,failed", DONE_OR_FAILED);
+    let (code, report) = bed.json(&["run", &file]);
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(polling_timeouts(&bed), Vec::<Value>::new());
 }
 
 #[test]

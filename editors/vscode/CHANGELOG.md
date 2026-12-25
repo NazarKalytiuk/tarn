@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.0 — `poll.fail_when`
+
+- Completion and validation from the schema know `poll: { fail_when: ... }`.
+
 ## 0.17.0 — OAuth2 failures in reports
 
 - Reports with the new `auth_failed` category (an OAuth2 token endpoint refused) show their results, and the Fix Plan view names it.

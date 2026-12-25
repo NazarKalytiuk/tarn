@@ -2227,7 +2227,7 @@ Tarn does not aim for full Hurl parity. The main intentionally unclosed gaps are
 ## GitHub Action
 
 ```yaml
-- uses: NazarKalytiuk/tarn@v0.17.0
+- uses: NazarKalytiuk/tarn@v0.18.0
   with:
     path: tests/
     format: junit
