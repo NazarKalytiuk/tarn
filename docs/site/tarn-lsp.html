@@ -51,9 +51,9 @@
                 <span class="code-block__dot code-block__dot--yellow"></span>
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
-              <pre><span class="prompt">$</span> cargo install tarn-lsp</pre>
+              <pre><span class="prompt">$</span> curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh</pre>
             </div>
-            <p><code class="ic">tarn-lsp</code> is published on crates.io, so a single <code class="ic">cargo install</code> is enough. After it finishes, <code class="ic">which tarn-lsp</code> should print a path inside <code class="ic">~/.cargo/bin/</code>. That binary is what every LSP client below spawns over stdio.</p>
+            <p>The install script puts <code class="ic">tarn-lsp</code> next to <code class="ic">tarn</code>; on Windows it is in the <a href="./getting-started.html">release zip</a>. After it finishes, <code class="ic">which tarn-lsp</code> should print its path. That binary is what every LSP client below spawns over stdio.</p>
             <p>From a checkout of the tarn repo, use <code class="ic">cargo install --path tarn-lsp</code> to install the workspace copy, or <code class="ic">cargo build -p tarn-lsp --release</code> for pure local development with no install step at all. The binary lives at <code class="ic">./target/release/tarn-lsp</code> in that case &mdash; point your LSP client directly at the absolute path.</p>
 
             <h2 id="language-features">Language features</h2>
@@ -261,7 +261,7 @@ vim.lsp.enable(<span class="str">&quot;tarn&quot;</span>)</pre>
               <h3>On this page</h3>
               <a class="sidebar-link" href="#install">
                 <strong>Install</strong>
-                <span>cargo install tarn-lsp</span>
+                <span>The install script, or from source</span>
               </a>
               <a class="sidebar-link" href="#language-features">
                 <strong>Language features</strong>

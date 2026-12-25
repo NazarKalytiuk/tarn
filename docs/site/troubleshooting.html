@@ -320,8 +320,8 @@
                 <span class="code-block__dot code-block__dot--yellow"></span>
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
-              <pre><span class="prompt">$</span> <span class="comment"># Install tarn-mcp</span>
-<span class="prompt">$</span> cargo install tarn-mcp
+              <pre><span class="prompt">$</span> <span class="comment"># Install tarn, tarn-mcp and tarn-lsp</span>
+<span class="prompt">$</span> curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
 <span class="prompt">$</span> <span class="comment"># Verify</span>
 <span class="prompt">$</span> which tarn-mcp</pre>
             </div>
@@ -335,7 +335,7 @@
               <pre>{
   <span class="key">"mcpServers"</span>: {
     <span class="key">"tarn"</span>: {
-      <span class="key">"command"</span>: <span class="str">"/home/user/.cargo/bin/tarn-mcp"</span>,
+      <span class="key">"command"</span>: <span class="str">"/usr/local/bin/tarn-mcp"</span>,
       <span class="key">"args"</span>: []
     }
   }
@@ -352,7 +352,7 @@
                 <span class="code-block__dot code-block__dot--green"></span>
               </div>
               <pre><span class="prompt">$</span> <span class="comment"># Install</span>
-<span class="prompt">$</span> cargo install tarn-lsp
+<span class="prompt">$</span> curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
 <span class="prompt">$</span> <span class="comment"># Verify</span>
 <span class="prompt">$</span> which tarn-lsp
 <span class="prompt">$</span> tarn-lsp --version</pre>

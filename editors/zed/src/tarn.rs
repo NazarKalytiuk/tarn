@@ -203,7 +203,7 @@ fn asset_for(platform: Os, arch: Architecture) -> Result<(String, DownloadedFile
         (Os::Windows, Architecture::X8664) => ("windows", "amd64", "zip", DownloadedFileType::Zip),
         (os, arch) => {
             return Err(format!(
-                "tarn-lsp: unsupported platform {os:?}/{arch:?} — install `tarn-lsp` manually (cargo install tarn-lsp) and set lsp.tarn-lsp.binary.path"
+                "tarn-lsp: unsupported platform {os:?}/{arch:?} — install `tarn-lsp` manually (cargo install --git https://github.com/NazarKalytiuk/tarn --locked tarn-lsp) and set lsp.tarn-lsp.binary.path"
             ));
         }
     };

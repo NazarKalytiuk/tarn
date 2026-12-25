@@ -31,9 +31,9 @@ pub struct UpdateInfo {
     pub asset_name: String,
 }
 
-/// How the running binary was installed. Package-manager installs must be
-/// updated through their package manager, or the manager's metadata and
-/// the files on disk drift apart.
+/// How the running binary was installed. What a package manager installed
+/// must not be replaced behind its back, or its metadata and the files on
+/// disk drift apart.
 #[derive(Debug, PartialEq, Eq)]
 pub enum InstallKind {
     Homebrew,
@@ -53,11 +53,18 @@ pub fn install_kind(exe: &Path) -> InstallKind {
     }
 }
 
-/// The command a user should run instead of `tarn update`, if any.
-pub fn package_manager_hint(kind: &InstallKind) -> Option<&'static str> {
+/// The command that gets `version` instead of `tarn update`, if the binary
+/// belongs to a package manager. New releases are neither in the Homebrew
+/// tap nor on crates.io, so `brew upgrade` and `cargo install tarn` would
+/// stay at an old one.
+pub fn package_manager_hint(kind: &InstallKind, version: &str) -> Option<String> {
     match kind {
-        InstallKind::Homebrew => Some("brew upgrade tarn"),
-        InstallKind::Cargo => Some("cargo install tarn tarn-mcp tarn-lsp --locked"),
+        InstallKind::Homebrew => Some(format!(
+            "brew uninstall tarn && curl -fsSL https://raw.githubusercontent.com/{REPO_OWNER}/{REPO_NAME}/main/install.sh | sh"
+        )),
+        InstallKind::Cargo => Some(format!(
+            "cargo install --git https://github.com/{REPO_OWNER}/{REPO_NAME} --tag v{version} --locked tarn tarn-mcp tarn-lsp"
+        )),
         InstallKind::Standalone => None,
     }
 }
@@ -492,11 +499,20 @@ mod tests {
             install_kind(Path::new("/usr/local/bin/tarn")),
             InstallKind::Standalone
         );
-        assert_eq!(package_manager_hint(&InstallKind::Standalone), None);
+    }
+
+    #[test]
+    fn package_manager_installs_are_sent_to_where_new_releases_are() {
+        let hint = |kind| package_manager_hint(&kind, "1.2.3");
         assert_eq!(
-            package_manager_hint(&InstallKind::Homebrew),
-            Some("brew upgrade tarn")
+            hint(InstallKind::Homebrew).unwrap(),
+            "brew uninstall tarn && curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh"
         );
+        assert_eq!(
+            hint(InstallKind::Cargo).unwrap(),
+            "cargo install --git https://github.com/NazarKalytiuk/tarn --tag v1.2.3 --locked tarn tarn-mcp tarn-lsp"
+        );
+        assert_eq!(hint(InstallKind::Standalone), None);
     }
 
     fn tar_gz(entries: &[(&str, &[u8])]) -> Vec<u8> {

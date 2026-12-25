@@ -34,6 +34,8 @@ cargo test                     # then verify tests pass
 
 Do not commit or push if any of these fail. Fix the issue, then commit.
 
+CI has no macOS runners. `bash scripts/ci/macos.sh` runs the CI checks on a Mac, and `scripts/release/macos.sh TAG` builds the macOS files of a release before its tag is pushed (see `docs/RELEASE_VERIFICATION.md`).
+
 ## Rules Learned From Past Mistakes
 
 ### Quality gates

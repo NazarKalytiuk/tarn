@@ -1,5 +1,9 @@
 name: Release
 
+# The macOS archives are built on a Mac before the tag is pushed:
+# scripts/release/macos.sh tests them and puts them into a draft release.
+# This workflow adds the other platforms and publishes the draft.
+
 on:
   push:
     tags: ["v*"]
@@ -35,25 +39,43 @@ jobs:
       - name: Check the changelog has notes for this tag
         run: bash scripts/release/changelog-section.sh CHANGELOG.md "${GITHUB_REF_NAME}" > /dev/null
 
+  macos:
+    # Fails in seconds when the draft with the macOS archives is missing
+    # or built from another commit. That it exists also means that the
+    # macOS tests passed.
+    name: Check the macOS archives
+    needs: verify-version-alignment
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          bash scripts/release/check-macos-draft.sh "${GITHUB_REF_NAME}" "${GITHUB_SHA}"
+          tarn-darwin-arm64.tar.gz tarn-darwin-amd64.tar.gz
+
   ci:
-    # The full CI matrix (fmt, clippy, tests on Linux/macOS/Windows)
+    # The full CI matrix (fmt, clippy, tests on Linux and Windows)
     # must pass on the tagged commit before anything is built or
     # published.
     name: CI
-    needs: verify-version-alignment
+    needs: [verify-version-alignment, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
 
   conformance:
     # So must the public conformance suite.
     name: Conformance
-    needs: verify-version-alignment
+    needs: [verify-version-alignment, macos]
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/conformance.yml
 
   build:
     name: Build ${{ matrix.target }}
-    needs: [verify-version-alignment, ci, conformance]
+    needs: [verify-version-alignment, macos, ci, conformance]
     # When the gates are skipped (manual dispatch targeting a branch), we
     # still want the build matrix to run — the gates only apply to real
     # tag pushes, not dispatch-for-smoke-test runs.
@@ -79,18 +101,6 @@ jobs:
             binary: tarn
             archive: tar.gz
             use_cross: true
-          - target: x86_64-apple-darwin
-            os: macos-latest
-            artifact: tarn-darwin-amd64
-            binary: tarn
-            archive: tar.gz
-            use_cross: false
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            artifact: tarn-darwin-arm64
-            binary: tarn
-            archive: tar.gz
-            use_cross: false
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             artifact: tarn-windows-amd64
@@ -157,13 +167,10 @@ jobs:
           path: ${{ matrix.artifact }}.${{ matrix.archive }}
 
   release:
-    name: Create Release
+    name: Publish Release
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
-    env:
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-      HOMEBREW_TAP_REPO: ${{ secrets.HOMEBREW_TAP_REPO }}
     steps:
       - uses: actions/checkout@v7
 
@@ -172,128 +179,40 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      # Checked again: the draft may have changed since the build began.
+      - name: Get the macOS archives from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/release/check-macos-draft.sh "${GITHUB_REF_NAME}" "${GITHUB_SHA}" \
+            tarn-darwin-arm64.tar.gz tarn-darwin-amd64.tar.gz
+          gh release download "${GITHUB_REF_NAME}" --pattern 'tarn-darwin-*.tar.gz' --dir artifacts
+
       - name: Generate checksums
         run: |
           cd artifacts
           sha256sum -- *.tar.gz *.zip > tarn-checksums.txt
 
-      - name: Render Homebrew formula
-        run: |
-          TAG="${GITHUB_REF_NAME}" \
-          LINUX_AMD64_SHA="$(awk '/tarn-linux-amd64.tar.gz$/ {print $1}' artifacts/tarn-checksums.txt)" \
-          LINUX_ARM64_SHA="$(awk '/tarn-linux-arm64.tar.gz$/ {print $1}' artifacts/tarn-checksums.txt)" \
-          DARWIN_AMD64_SHA="$(awk '/tarn-darwin-amd64.tar.gz$/ {print $1}' artifacts/tarn-checksums.txt)" \
-          DARWIN_ARM64_SHA="$(awk '/tarn-darwin-arm64.tar.gz$/ {print $1}' artifacts/tarn-checksums.txt)" \
-          bash scripts/release/render-homebrew-formula.sh artifacts/tarn.rb
-
-      - name: Upload Homebrew formula artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: tarn-homebrew-formula
-          path: artifacts/tarn.rb
-
       - name: Extract release notes from CHANGELOG
         run: bash scripts/release/changelog-section.sh CHANGELOG.md "${GITHUB_REF_NAME}" > release-notes.md
 
-      - name: Create release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # The macOS archives are in the draft already.
+          gh release upload "${GITHUB_REF_NAME}" --clobber \
+            artifacts/tarn-linux-*.tar.gz \
+            artifacts/*.zip \
+            artifacts/tarn-checksums.txt
           # --latest: install.sh, the GitHub Action, `tarn update` and the
           # Zed extension resolve releases/latest to a CLI release.
-          gh release create ${{ github.ref_name }} \
-            --title "${{ github.ref_name }}" \
+          gh release edit "${GITHUB_REF_NAME}" \
+            --verify-tag \
+            --title "${GITHUB_REF_NAME}" \
             --notes-file release-notes.md \
-            --latest \
-            artifacts/*.tar.gz \
-            artifacts/*.zip \
-            artifacts/tarn.rb \
-            artifacts/tarn-checksums.txt
-
-      - name: Publish Homebrew tap
-        if: env.HOMEBREW_TAP_TOKEN != '' && env.HOMEBREW_TAP_REPO != ''
-        run: |
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" tap
-          mkdir -p tap/Formula
-          cp artifacts/tarn.rb tap/Formula/tarn.rb
-          cd tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/tarn.rb
-          git commit -m "Update tarn formula for ${GITHUB_REF_NAME}" || exit 0
-          git push
-
-  publish-crates:
-    # crates.io publishing cannot be undone, so it runs only after the
-    # GitHub release (which can be) has been created successfully.
-    name: Publish crates.io packages
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    env:
-      CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES_IO_TOKEN }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: ./.github/actions/rust-toolchain
-
-      - name: Publish crates in dependency order
-        if: env.CARGO_REGISTRY_TOKEN != ''
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          package_version() {
-            sed -n '/^\[package\]/,/^\[/p' "$1" \
-              | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' \
-              | head -n 1
-          }
-
-          VERSION="$(package_version tarn/Cargo.toml)"
-
-          publish_or_skip_existing() {
-            local crate="$1"
-            local output
-            set +e
-            output="$(cargo publish -p "$crate" 2>&1)"
-            local status=$?
-            set -e
-            printf '%s\n' "$output"
-            if [ "$status" -eq 0 ]; then
-              return 0
-            fi
-            if grep -Eiq 'already (exists|uploaded)|crate version .* is already uploaded' <<<"$output"; then
-              echo "$crate $VERSION is already published; continuing."
-              return 0
-            fi
-            return "$status"
-          }
-
-          wait_for_crate_version() {
-            local crate="$1"
-            local version="$2"
-            local api="https://crates.io/api/v1/crates/${crate}"
-            local latest
-            for attempt in $(seq 1 36); do
-              latest="$(curl -sH 'User-Agent: tarn-release-check' "$api" 2>/dev/null \
-                | python3 -c "import json,sys; print(json.load(sys.stdin)['crate']['max_version'])" 2>/dev/null \
-                || true)"
-              if [ "$latest" = "$version" ]; then
-                echo "$crate $version is visible on crates.io (max_version)."
-                return 0
-              fi
-              echo "$crate $version not visible yet (attempt $attempt/36, latest=${latest:-unknown}); sleeping 15s..."
-              sleep 15
-            done
-            echo "::error::$crate $version did not appear on crates.io in time."
-            return 1
-          }
-
-          publish_or_skip_existing tarn
-          wait_for_crate_version tarn "$VERSION"
-          publish_or_skip_existing tarn-mcp
-          wait_for_crate_version tarn-mcp "$VERSION"
-          publish_or_skip_existing tarn-lsp
+            --draft=false \
+            --latest
 
   docker:
     name: Publish Docker image

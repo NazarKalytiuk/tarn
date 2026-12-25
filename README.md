@@ -56,22 +56,13 @@ When something breaks, `--format json` returns the same run as machine-readable 
 
 ## Install
 
-Every channel ships `tarn` with its companions `tarn-mcp` (MCP server) and `tarn-lsp` (language server), except crates.io, where each is its own crate.
+Every channel ships `tarn` with its companions `tarn-mcp` (MCP server) and `tarn-lsp` (language server).
 
 **macOS / Linux, install script** (puts the binaries in `/usr/local/bin`; set `TARN_INSTALL_DIR` to install elsewhere):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
 ```
-
-**Homebrew** (macOS, Linux):
-
-```bash
-brew tap nazarkalytiuk/tarn
-brew install nazarkalytiuk/tarn/tarn
-```
-
-Recent Homebrew refuses formulae from a tap you have not trusted; if it says so, run `brew trust nazarkalytiuk/tarn` and install again.
 
 **Windows** (PowerShell; the release zip holds `tarn.exe`, `tarn-mcp.exe` and `tarn-lsp.exe`):
 
@@ -87,10 +78,10 @@ Open a new terminal afterwards so it picks up the `Path` change.
 **Cargo** (builds from source; needs a Rust toolchain):
 
 ```bash
-cargo install tarn            # the CLI
-cargo install tarn-mcp        # the MCP server, if you use it
-cargo install tarn-lsp        # the language server, if you use it
+cargo install --git https://github.com/NazarKalytiuk/tarn --locked tarn tarn-mcp tarn-lsp
 ```
+
+Homebrew and crates.io do not get new releases any more: the tap stays at 0.16.0, the crates at 0.14.1. To move from Homebrew, run `brew uninstall tarn` and then the install script; from crates.io, the `cargo install --git` command above, which replaces the old binaries.
 
 **Docker** (`ghcr.io/nazarkalytiuk/tarn`, tagged `latest` and per release, e.g. `v0.14.1`; the working directory is `/work`):
 

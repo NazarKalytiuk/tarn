@@ -3,6 +3,7 @@
 ## 0.18.0 — `poll.fail_when`
 
 - Completion and validation from the schema know `poll: { fail_when: ... }`.
+- The dev container template, the walkthrough and the README install Tarn with its install script. New releases are no longer published to Homebrew and crates.io.
 
 ## 0.17.0 — OAuth2 failures in reports
 

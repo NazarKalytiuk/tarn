@@ -20,6 +20,10 @@ A `poll:` can name the state from which there is no success, and the test fails 
 - The `polling_timeout` event in `events.jsonl` always said `"attempts": 1`. It now has the number of requests the poll made.
 - Poll messages repeated the status code (`HTTP 200 200 OK`).
 
+### Removed
+
+- New releases are no longer published to Homebrew and crates.io. The tap stays at 0.16.0 and the crates at 0.14.1, where `tarn update` still names the old commands. To move from Homebrew, run `brew uninstall tarn` and then the install script; from crates.io, `cargo install --git https://github.com/NazarKalytiuk/tarn --locked tarn tarn-mcp tarn-lsp`, which replaces the old binaries. The install script, the archives on the releases page and the Docker image stay.
+
 ## 0.17.0 — OpenAPI contracts and coverage, OAuth2, test data from files, benchmark stages
 
 Responses can be checked against the API's OpenAPI document, and `tarn coverage` shows which operations the tests do not reach. OAuth2 is a built-in auth helper, `cases:` reads CSV and JSON files, and two assertions are new: time to first byte and the TLS certificate. `tarn bench` measures in microseconds, shows how much load a service takes, and writes an HTML report.

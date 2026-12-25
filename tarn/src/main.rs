@@ -5764,7 +5764,7 @@ fn update_command(check_only: bool) -> i32 {
 
     if let Ok(exe) = std::env::current_exe() {
         let kind = tarn::update::install_kind(&exe);
-        if let Some(command) = tarn::update::package_manager_hint(&kind) {
+        if let Some(command) = tarn::update::package_manager_hint(&kind, &info.latest_version) {
             eprintln!(
                 "\n{} is managed by a package manager. Update it with:\n  {}",
                 exe.display(),
