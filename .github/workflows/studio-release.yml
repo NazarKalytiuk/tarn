@@ -7,16 +7,14 @@ name: Studio Release
 # Trigger: a `studio-v*` tag push, or manual workflow_dispatch for
 # smoke testing against a branch.
 #
-# Matrix produces three artifacts:
-#   - tarn-studio-aarch64+x86_64-apple-darwin.dmg (universal)
-#   - tarn-studio-x86_64-pc-windows-msvc.msi
-#   - tarn-studio-x86_64-unknown-linux-gnu.AppImage + .deb
+# The matrix builds the Windows installers (.msi, .exe) and the Linux
+# packages (.AppImage, .deb). The macOS disk image is built on a Mac
+# before the tag is pushed: scripts/release/macos.sh puts it into a draft
+# release, which this workflow completes and publishes.
 #
 # Code signing is intentionally OFF in this first iteration. macOS
 # users will see Gatekeeper's "unidentified developer" warning on
-# first launch; Windows users will see SmartScreen. Adding signing
-# is a config-only change once the secrets are in place — see the
-# "signing" block in the matrix step.
+# first launch; Windows users will see SmartScreen.
 
 on:
   push:
@@ -49,27 +47,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Extract versions and compare
-        shell: bash
-        run: |
-          set -euo pipefail
-          TAG="${GITHUB_REF_NAME#studio-v}"
-          echo "Tag version: $TAG"
+      - name: Check tag matches every version file
+        run: bash scripts/release/check-studio-version.sh "${GITHUB_REF_NAME}"
 
-          CARGO_VERSION=$(sed -n '/^\[package\]/,/^\[/p' tarn-desktop/src-tauri/Cargo.toml \
-            | sed -n 's/^version *= *"\([^"]*\)".*/\1/p' | head -n 1)
-          PKG_VERSION=$(node -p "require('./tarn-desktop/package.json').version")
-          TAURI_VERSION=$(node -p "require('./tarn-desktop/src-tauri/tauri.conf.json').version")
-
-          echo "Cargo.toml:       $CARGO_VERSION"
-          echo "package.json:     $PKG_VERSION"
-          echo "tauri.conf.json:  $TAURI_VERSION"
-
-          fail=0
-          if [ "$CARGO_VERSION" != "$TAG" ];  then echo "::error::Cargo.toml version $CARGO_VERSION != tag $TAG"; fail=1; fi
-          if [ "$PKG_VERSION"   != "$TAG" ];  then echo "::error::package.json version $PKG_VERSION != tag $TAG"; fail=1; fi
-          if [ "$TAURI_VERSION" != "$TAG" ];  then echo "::error::tauri.conf.json version $TAURI_VERSION != tag $TAG"; fail=1; fi
-          exit $fail
+      # Built on a Mac before the tag is pushed.
+      - name: Check the macOS disk image is in the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release/check-macos-draft.sh "${GITHUB_REF_NAME}" "${GITHUB_SHA}" '*.dmg'
 
   # ─── Matrix: build the app + sidecar per OS ─────────────────────
   build:
@@ -86,14 +71,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - label: macos-universal
-            os: macos-latest
-            sidecar_targets:
-              - aarch64-apple-darwin
-              - x86_64-apple-darwin
-            tauri_target: universal-apple-darwin
-            tauri_args: --target universal-apple-darwin
-
           - label: windows-x86_64
             os: windows-latest
             sidecar_targets:
@@ -109,12 +86,6 @@ jobs:
             tauri_args: ""
 
     runs-on: ${{ matrix.os }}
-    env:
-      # GH Actions doesn't let `secrets.X` appear directly inside an
-      # `if:` step condition, so we capture the presence of the cert
-      # secret as a boolean job env var here. Steps that conditionally
-      # use it reference `env.HAS_APPLE_CERT` instead.
-      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -161,38 +132,11 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # Place the tarn sidecar into tarn-desktop/src-tauri/binaries/
-      # under the name Tauri's `externalBin` expects. For
-      # universal-apple-darwin, prepare-sidecar.mjs builds both
-      # arches and `lipo`-merges them into a single fat binary.
+      # under the name Tauri's `externalBin` expects.
       - name: Prepare tarn sidecar
         shell: bash
         run: |
           node tarn-desktop/scripts/prepare-sidecar.mjs --target=${{ matrix.tauri_target }}
-
-      # Conditionally export signing secrets to the job env so the
-      # tauri-action step picks them up only when they actually
-      # exist. Setting `APPLE_CERTIFICATE: ""` unconditionally makes
-      # tauri-action try to import an empty cert and fail with
-      # `SecKeychainItemImport: parameters were not valid`.
-      - name: Export macOS signing secrets (when available)
-        if: matrix.os == 'macos-latest' && env.HAS_APPLE_CERT == 'true'
-        shell: bash
-        env:
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          {
-            echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE"
-            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
-            echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY"
-            echo "APPLE_ID=$APPLE_ID"
-            echo "APPLE_PASSWORD=$APPLE_PASSWORD"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
-          } >> "$GITHUB_ENV"
 
       - name: Tauri build
         uses: tauri-apps/tauri-action@v1
@@ -213,21 +157,11 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
 
-          # Tauri 2 bundle output path depends on whether a --target
-          # was supplied. Universal-apple-darwin and explicit triples
-          # land under target/<triple>/release/bundle/. Default builds
-          # (Linux/Windows here) when invoked without --target land
-          # under target/release/bundle/.
-          if [ -n "${{ matrix.tauri_target }}" ] && [ "${{ matrix.os }}" = "macos-latest" ]; then
-            BUNDLE_BASE="tarn-desktop/src-tauri/target/${{ matrix.tauri_target }}/release/bundle"
-          else
-            BUNDLE_BASE="tarn-desktop/src-tauri/target/release/bundle"
-          fi
-          echo "BUNDLE_BASE=$BUNDLE_BASE"
+          # Where Tauri 2 puts the bundles of a build without --target.
+          BUNDLE_BASE="tarn-desktop/src-tauri/target/release/bundle"
 
           if [ -d "$BUNDLE_BASE" ]; then
             find "$BUNDLE_BASE" -type f \( \
-              -name "*.dmg" -o \
               -name "*.msi" -o \
               -name "*.exe" -o \
               -name "*.AppImage" -o \
@@ -245,7 +179,7 @@ jobs:
 
   # ─── Aggregate: publish a single GH Release with everything ─────
   release:
-    name: Create GitHub Release
+    name: Publish GitHub Release
     needs: build
     if: startsWith(github.ref, 'refs/tags/studio-v')
     runs-on: ubuntu-latest
@@ -256,6 +190,14 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
+
+      # Checked again: the draft may have changed since the build began.
+      - name: Get the macOS disk image from the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/release/check-macos-draft.sh "${GITHUB_REF_NAME}" "${GITHUB_SHA}" '*.dmg'
+          gh release download "${GITHUB_REF_NAME}" --pattern '*.dmg' --dir artifacts
 
       - name: Generate checksums
         run: |
@@ -268,7 +210,7 @@ jobs:
       - name: Extract release notes from CHANGELOG
         run: bash scripts/release/changelog-section.sh tarn-desktop/CHANGELOG.md "${GITHUB_REF_NAME#studio-v}" > release-notes.md
 
-      - name: Create release
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -277,8 +219,10 @@ jobs:
           # release. install.sh, the GitHub Action, `tarn update` and the
           # Zed extension all resolve it and expect tarn-<os>-<arch>
           # archives, which a Studio release does not have.
-          gh release create "${GITHUB_REF_NAME}" \
+          gh release upload "${GITHUB_REF_NAME}" --clobber artifacts/*
+          gh release edit "${GITHUB_REF_NAME}" \
+            --verify-tag \
             --title "Tarn Studio ${GITHUB_REF_NAME#studio-}" \
             --notes-file release-notes.md \
-            --latest=false \
-            artifacts/*
+            --draft=false \
+            --latest=false

@@ -33,6 +33,28 @@ What these cover:
 - Zed extension WASM build behavior
 - release-path smoke checks
 
+## macOS
+
+CI runs on Linux and Windows only: GitHub has too few macOS runners, and jobs were cancelled while they waited for one. A Mac takes their place.
+
+`scripts/ci/macos.sh` runs the checks CI has for the other systems: the Rust tests, the release build with the smoke test, the VS Code extension and the GitHub Action. Run it before merging a change that may behave differently on macOS.
+
+## Publishing
+
+On a Mac, with `gh` logged in and the version merged into `main`:
+
+```bash
+git switch main && git pull
+scripts/release/macos.sh vX.Y.Z    # or studio-vX.Y.Z for Tarn Studio
+git tag vX.Y.Z && git push origin vX.Y.Z
+```
+
+`scripts/release/macos.sh` builds the current commit in a directory of its own. For the CLI it runs `scripts/ci/macos.sh` first; then it builds the archives for Apple Silicon and Intel (for Studio, the universal disk image) and puts them into a draft release. With `--no-upload` it only builds, into `target/macos-release/`.
+
+The tag starts the workflow, which stops at once if the draft is missing or was built from another commit. It then builds and tests the other platforms, adds them with the checksums, publishes the draft and, for the CLI, publishes the Docker image and the VS Code extension.
+
+The Intel binaries are built on Apple Silicon and are not run, as was the case in CI.
+
 ## Manual Checks
 
 These are still worth doing once per release candidate:

@@ -14,12 +14,13 @@
  *   1. `$TARN_BIN` (explicit override)
  *   2. `<workspace>/target/<target>/release/tarn`   (cross-built)
  *   3. `<workspace>/target/<target>/debug/tarn`
- *   4. `<workspace>/target/release/tarn`            (default profile)
- *   5. `<workspace>/target/debug/tarn`
+ *   4. `<workspace>/target/release/tarn`            (this machine's target only)
+ *   5. `<workspace>/target/debug/tarn`              (this machine's target only)
  *   6. `cargo build --release -p tarn --target <target>` (last resort)
  *
  * The CLI workspace is assumed to be the parent of `tarn-desktop/`.
- * Used by `pnpm tauri:dev` / `pnpm tauri:build` and by CI.
+ * Used by `pnpm tauri:dev` / `pnpm tauri:build`, by CI and by
+ * `scripts/release/macos.sh`.
  */
 
 import { execSync } from "node:child_process";
@@ -51,9 +52,15 @@ function ensureSingleArch(target) {
     process.env.TARN_BIN,
     join(workspaceRoot, "target", target, "release", `tarn${ext}`),
     join(workspaceRoot, "target", target, "debug", `tarn${ext}`),
-    join(workspaceRoot, "target", "release", `tarn${ext}`),
-    join(workspaceRoot, "target", "debug", `tarn${ext}`),
   ].filter(Boolean);
+  // Built without --target, so for this machine: under the name of
+  // another target it would be a binary that does not start there.
+  if (target === hostTriple()) {
+    candidates.push(
+      join(workspaceRoot, "target", "release", `tarn${ext}`),
+      join(workspaceRoot, "target", "debug", `tarn${ext}`),
+    );
+  }
 
   let source = candidates.find((p) => existsSync(p));
 

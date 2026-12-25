@@ -19,6 +19,10 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# No macOS here: GitHub has too few such runners, and jobs were cancelled
+# after 15 minutes in the queue. scripts/ci/macos.sh runs these checks on
+# a Mac, and a release does not go out without them
+# (scripts/release/macos.sh).
 jobs:
   verify:
     name: Verify (${{ matrix.label }})
@@ -31,10 +35,6 @@ jobs:
             label: Linux
             run_smoke: true
             run_extra_checks: true
-          - os: macos-latest
-            label: macOS
-            run_smoke: true
-            run_extra_checks: false
           - os: windows-latest
             label: Windows
             run_smoke: false
@@ -83,10 +83,6 @@ jobs:
       - name: Test tarn-lsp
         run: cargo test -p tarn-lsp
 
-      - name: Package tarn crate
-        if: matrix.run_extra_checks
-        run: cargo package -p tarn
-
       - name: Build release binaries
         run: cargo build --release -p tarn -p tarn-mcp -p tarn-lsp -p demo-server
 
@@ -128,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
 

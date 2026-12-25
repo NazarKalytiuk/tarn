@@ -10,6 +10,8 @@ cargo test -p tarn --test conformance_test
 bash scripts/ci/smoke.sh
 ```
 
+CI runs on Linux and Windows. On a Mac, `bash scripts/ci/macos.sh` runs the same checks for macOS.
+
 ## Before Opening a PR
 
 - keep changes focused;
