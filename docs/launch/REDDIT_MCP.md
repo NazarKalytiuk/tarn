@@ -54,7 +54,7 @@ A minimal test file:
 
 The `tarn_fix_plan` tool is the design choice I'm least sure about. Right now it consumes a failure report and emits structured fix suggestions — the alternative would be to just emit raw failure data and let the model plan its own fix. Open to opinions on that tradeoff if anyone here has built similar tools.
 
-Free, MIT, single binary. `curl | sh` or `cargo install` to install both `tarn` and `tarn-mcp`.
+Free, MIT, single binary. `curl | sh` installs both `tarn` and `tarn-mcp`.
 
 - Repo: https://github.com/NazarKalytiuk/tarn
 - MCP setup docs: https://nazarkalytiuk.github.io/tarn/mcp.html

@@ -3,15 +3,14 @@
 Tarn is a single static binary. Pick one:
 
 ```bash
-# Homebrew
-brew install NazarKalytiuk/tarn/tarn
-
-# Cargo
-cargo install tarn
-
-# Install script
+# macOS / Linux: install script
 curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
+
+# From source, with a Rust toolchain
+cargo install --git https://github.com/NazarKalytiuk/tarn --locked tarn tarn-mcp tarn-lsp
 ```
+
+On Windows, unpack `tarn-windows-amd64.zip` from the [latest release](https://github.com/NazarKalytiuk/tarn/releases/latest) into a directory on your `Path`.
 
 Verify with:
 

@@ -57,13 +57,13 @@ Phase L3 layers editing features onto the L1/L2 surface. Each ticket is a thin w
 
 ## Installation
 
-`tarn-lsp` is published on crates.io, so the recommended install path is a single Cargo command:
+Every way to [install Tarn](../README.md#install) except the Docker image puts `tarn-lsp` next to `tarn`. To build only the server from source:
 
 ```bash
-cargo install tarn-lsp
+cargo install --git https://github.com/NazarKalytiuk/tarn --locked tarn-lsp
 ```
 
-The 0.6.2 release was the first Tarn release to publish `tarn-lsp` to crates.io (see `CHANGELOG.md`). After install, `which tarn-lsp` should print a path inside `~/.cargo/bin/`. That binary is what every LSP client below spawns.
+After install, `which tarn-lsp` should print its path. That binary is what every LSP client below spawns.
 
 If you are working from a local checkout of the tarn repo — for example, hacking on the server itself — you can install directly from the workspace instead:
 

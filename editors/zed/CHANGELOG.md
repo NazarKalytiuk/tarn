@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - The `tarn-lsp` download took the newest release created, so once a Tarn Studio release (`studio-v*`) came out after a CLI release, the extension looked for `tarn-<os>-<arch>` among Studio's assets and failed to start the server. It now takes the release `github.com/NazarKalytiuk/tarn/releases/latest` points to, which is always a CLI release (`v<version>`), as `install.sh` does.
+- On a platform without a release archive, the error message suggests installing `tarn-lsp` from the Git repository. crates.io no longer gets new releases.
 
 ## [0.1.0] - 2026-04-16
 

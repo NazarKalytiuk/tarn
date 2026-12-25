@@ -171,7 +171,7 @@ Two schema files in [`schemas/v1/`](../schemas/v1/) are the structural contract:
 - [`schemas/v1/testfile.json`](../schemas/v1/testfile.json) — `.tarn.yaml` test files. Wired through `redhat.vscode-yaml` via the `contributes.yamlValidation` block in `editors/vscode/package.json`, so every Tarn file in the editor gets YAML schema validation with zero extra configuration.
 - [`schemas/v1/report.json`](../schemas/v1/report.json) — the JSON report emitted by `tarn run --format json` and the per-file summary included in `tarn run --ndjson` events. `ResultMapper` parses report payloads against this schema and uses `zod` (or equivalent) runtime guards so a drift between extension and CLI is caught at parse time instead of flowing into a mis-mapped `TestMessage`.
 
-The `tarn-lsp` crate carries its own copy of `testfile.json` at `tarn-lsp/schemas/v1/testfile.json` (NAZ-314 resolution) so `cargo publish -p tarn-lsp` can read the schema from inside the crate directory; a sync-verification test enforces parity with the workspace copy.
+The `tarn-lsp` crate carries its own copy of `testfile.json` at `tarn-lsp/schemas/v1/testfile.json` (NAZ-314 resolution), so the crate builds from its own directory; a sync-verification test enforces parity with the workspace copy.
 
 ### Streaming contract (`--ndjson`)
 
@@ -286,7 +286,7 @@ The `0.x` → `1.0.0` cut is tracked as part of NAZ-288's version alignment work
 
 **Coordinated release.** A single git tag `v<version>` triggers two workflows:
 
-- [`.github/workflows/release.yml`](../.github/workflows/release.yml) — `tarn`, `tarn-mcp`, `tarn-lsp` binaries, crates.io publish, Homebrew formula, Docker image. Runs on `push: tags: ["v*"]`.
+- [`.github/workflows/release.yml`](../.github/workflows/release.yml) — `tarn`, `tarn-mcp`, `tarn-lsp` binaries and the Docker image (the macOS archives come from [`scripts/release/macos.sh`](../scripts/release/macos.sh)). Runs on `push: tags: ["v*"]`.
 - [`.github/workflows/vscode-extension-release.yml`](../.github/workflows/vscode-extension-release.yml) — VSIX build, VS Code Marketplace and Open VSX publish. Same tag trigger; waits for the CLI release to land on GitHub so the ordering is CLI → extension.
 
 **Enforcement.** Three layers:

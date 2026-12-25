@@ -81,7 +81,6 @@ Run this **same day** before submitting. Each item that fails kills the launch â
 ### Release pipeline
 - [ ] Latest release at `https://github.com/NazarKalytiuk/tarn/releases/latest` has all 6 archives (macOS Intel, macOS Apple Silicon, Linux amd64, Linux arm64, Windows amd64, plus checksums)
 - [ ] `tarn-mcp` and `tarn-lsp` binaries are bundled in each archive (the post mentions them)
-- [ ] `tarn.rb` Homebrew formula artifact is uploaded
 - [ ] `curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh` works on a fresh macOS and a fresh Linux container â€” **install from the live URL, not the local copy** (project rule)
 
 ### Docs site

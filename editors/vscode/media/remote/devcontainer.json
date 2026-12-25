@@ -7,18 +7,16 @@
 // What this gives you out of the box:
 //   - The official Microsoft Rust dev container image (Debian-based, includes
 //     rustup, cargo, and /usr/local/cargo/bin on PATH for the `vscode` user).
-//   - `tarn` installed via `cargo install` in `postCreateCommand`, so it
+//   - `tarn` installed with its install script in `postCreateCommand`, so it
 //     lives at `/usr/local/cargo/bin/tarn` and is picked up by the extension's
 //     default `tarn.binaryPath = "tarn"` setting (no override needed).
 //   - The Tarn VS Code extension auto-installed into the container, pinned
 //     alongside `redhat.vscode-yaml` (its only extension dependency).
 //
 // Caveats:
-//   - `cargo install tarn` is slow the first time (compiles from source).
-//     For a prebuilt release instead, use
-//     `curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | TARN_INSTALL_DIR=/usr/local/cargo/bin sh`.
-//   - If your project pins a specific Tarn version, pass `--version X.Y.Z` to
-//     `cargo install` so rebuilds of the container stay deterministic.
+//   - The latest release is installed. If your project pins a Tarn version,
+//     add it to the command, `TARN_VERSION=vX.Y.Z TARN_INSTALL_DIR=... sh`,
+//     so rebuilds of the container stay deterministic.
 {
   "name": "Tarn (Rust + tarn CLI)",
   "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
@@ -32,9 +30,8 @@
   },
 
   // Install Tarn once, after the container is built. Runs as the `vscode`
-  // user so `cargo install` writes into `/usr/local/cargo/bin` which is
-  // already on PATH.
-  "postCreateCommand": "cargo install tarn --locked",
+  // user, who may write to `/usr/local/cargo/bin`, which is already on PATH.
+  "postCreateCommand": "curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | TARN_INSTALL_DIR=/usr/local/cargo/bin sh",
 
   "customizations": {
     "vscode": {

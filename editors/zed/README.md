@@ -21,7 +21,7 @@ The extension will auto-download the matching `tarn-lsp` binary from the [Tarn G
 If you prefer to manage the binary yourself:
 
 ```sh
-cargo install tarn-lsp --locked
+cargo install --git https://github.com/NazarKalytiuk/tarn --locked tarn-lsp
 ```
 
 The extension uses this order to locate the server:
@@ -35,8 +35,7 @@ The extension uses this order to locate the server:
 You also need the `tarn` CLI on your `$PATH` to execute tests:
 
 ```sh
-cargo install tarn
-# or: curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/install.sh | sh
 ```
 
 Open the task picker (`cmd+shift+p` → `task: spawn`) and pick a Tarn task:
