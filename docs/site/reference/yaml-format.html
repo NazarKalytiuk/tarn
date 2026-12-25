@@ -63,7 +63,8 @@
                   <tr><td><code>env</code></td><td>No</td><td>object</td><td>Inline environment variables</td></tr>
                   <tr><td><code>cookies</code></td><td>No</td><td>string</td><td><code>"auto"</code> (default), <code>"off"</code>, <code>"per-test"</code></td></tr>
                   <tr><td><code>redaction</code></td><td>No</td><td>object</td><td>Report-time redaction of headers, env, captures</td></tr>
-                  <tr><td><code>defaults</code></td><td>No</td><td>object</td><td>Defaults for every request of the file (headers, auth, timeout, <code>compressed</code>) and for <code>tarn bench</code> (<code>bench</code>)</td></tr>
+                  <tr><td><code>openapi</code></td><td>No</td><td>string</td><td>The API's OpenAPI 3 document, relative to the file</td></tr>
+                  <tr><td><code>defaults</code></td><td>No</td><td>object</td><td>Defaults for every request of the file (headers, auth, timeout, <code>compressed</code>, <code>openapi: true</code> to check every response) and for <code>tarn bench</code> (<code>bench</code>)</td></tr>
                   <tr><td><code>setup</code></td><td>No</td><td>[step]</td><td>Setup steps run before all tests</td></tr>
                   <tr><td><code>teardown</code></td><td>No</td><td>[step]</td><td>Teardown steps run after all tests</td></tr>
                   <tr><td><code>after_each</code></td><td>No</td><td>[step]</td><td>Steps run after every test, last of its clean-up; they see that test's captures</td></tr>
@@ -106,7 +107,7 @@
                   <tr><td><code>debug</code></td><td>No</td><td>boolean</td><td>Record full response for debugging</td></tr>
                   <tr><td><code>defer</code></td><td>No</td><td>[step]</td><td>Clean-up registered once this step ran and set its captures; runs when the test ends, last registered first, before the teardown</td></tr>
                   <tr><td><code>compressed</code></td><td>No</td><td>boolean</td><td>Ask for a <code>gzip</code> / <code>br</code> response and decode it before assertions (default: false)</td></tr>
-                  <tr><td><code>bench</code></td><td>No</td><td>object</td><td>Load and limits for <code>tarn bench</code>: <code>requests</code> or <code>duration</code>, <code>concurrency</code>, <code>rate</code> or <code>ramp_up</code>, <code>warmup</code>, <code>p50</code>, <code>p90</code>, <code>p95</code>, <code>p99</code>, <code>error_rate</code>, <code>rps</code>, <code>data</code></td></tr>
+                  <tr><td><code>bench</code></td><td>No</td><td>object</td><td>Load and limits for <code>tarn bench</code>: <code>requests</code> or <code>duration</code>, <code>concurrency</code>, <code>rate</code> or <code>ramp_up</code>, or <code>stages</code> (<code>[{ rate: 50/s, for: 1m }]</code>) instead of these, <code>warmup</code>, <code>repeat</code>, <code>bail</code>, <code>p50</code>, <code>p90</code>, <code>p95</code>, <code>p99</code>, <code>error_rate</code>, <code>rps</code>, <code>server_timing</code> (<code>{ db: { p95: "&lt; 500ms" } }</code>), <code>data</code></td></tr>
                 </tbody>
               </table>
             </div>
@@ -130,7 +131,7 @@
                   <tr><td><code>form</code></td><td>No</td><td>object</td><td>Form-urlencoded body</td></tr>
                   <tr><td><code>graphql</code></td><td>No</td><td>object</td><td>GraphQL query (query, variables, operation_name)</td></tr>
                   <tr><td><code>multipart</code></td><td>No</td><td>object</td><td>Multipart form data (fields + files)</td></tr>
-                  <tr><td><code>auth</code></td><td>No</td><td>object</td><td>Auth config (<code>bearer</code> token, <code>basic</code> credentials or an <code>api_key</code>)</td></tr>
+                  <tr><td><code>auth</code></td><td>No</td><td>object</td><td>Auth config (<code>bearer</code> token, <code>basic</code> credentials, an <code>api_key</code> or <code>oauth2</code>)</td></tr>
                 </tbody>
               </table>
             </div>
@@ -150,6 +151,9 @@
                   <tr><td><code>body</code></td><td>object</td><td>Body assertions keyed by JSONPath</td></tr>
                   <tr><td><code>headers</code></td><td>object</td><td>Response header assertions</td></tr>
                   <tr><td><code>duration</code></td><td>string</td><td>Duration assertion (<code>"< 500ms"</code>, etc.)</td></tr>
+                  <tr><td><code>ttfb</code></td><td>string</td><td>Time to first byte (<code>"&lt; 200ms"</code>)</td></tr>
+                  <tr><td><code>certificate</code></td><td>object</td><td>TLS certificate (expires_in, subject, issuer, dns_name)</td></tr>
+                  <tr><td><code>openapi</code></td><td>boolean / string</td><td>Check against the OpenAPI document; a string is the <code>operationId</code></td></tr>
                   <tr><td><code>redirect</code></td><td>object</td><td>Redirect assertions (url, count)</td></tr>
                 </tbody>
               </table>
@@ -234,6 +238,7 @@
                   <tr><td><code>auth.bearer</code></td><td>string</td><td><code>auth: { bearer: "{{ capture.token }}" }</code></td></tr>
                   <tr><td><code>auth.basic</code></td><td>object</td><td><code>auth: { basic: { username: "admin", password: "pass" } }</code></td></tr>
                   <tr><td><code>auth.api_key</code></td><td>object</td><td><code>auth: { api_key: { header: X-API-Key, value: "{{ env.key }}" } }</code> or <code>{ query: api_key, value: ... }</code>; the key is masked in reports</td></tr>
+                  <tr><td><code>auth.oauth2</code></td><td>object</td><td><code>auth: { oauth2: { token_url: "...", client_id: "...", client_secret: "..." } }</code>; also <code>grant_type</code>, <code>scope</code>, <code>audience</code>, <code>username</code>, <code>password</code>, <code>refresh_token</code>, <code>params</code>, <code>client_auth</code>. Tarn gets, shares and renews the token</td></tr>
                 </tbody>
               </table>
             </div>

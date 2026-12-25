@@ -244,6 +244,8 @@ mod tests {
         };
         HttpResponse {
             status,
+            method: "GET".into(),
+            certificate: None,
             url: "https://example.com/".to_string(),
             redirect_count: 0,
             headers: HashMap::new(),
@@ -252,13 +254,7 @@ mod tests {
             wire_bytes: 0,
             body,
             duration_ms: 50,
-            timings: crate::http::ResponseTimings {
-                total_ms: 50,
-                ttfb_ms: 25,
-                body_read_ms: 25,
-                connect_ms: None,
-                tls_ms: None,
-            },
+            timings: crate::http::ResponseTimings::default(),
         }
     }
 

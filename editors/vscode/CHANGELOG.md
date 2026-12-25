@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.0 — OAuth2 failures in reports
+
+- Reports with the new `auth_failed` category (an OAuth2 token endpoint refused) show their results, and the Fix Plan view names it.
+- Completion and validation from the schema know `openapi:`, `auth: { oauth2 }`, `cases: { file }`, `ttfb:` and `certificate:`, and the new `bench:` settings (`stages`, `repeat`, `bail`, `server_timing`).
+- The benchmark panel shows latencies below a millisecond, which Tarn now measures.
+
 ## 0.16.0 — Clean-up steps, benchmark verdicts
 
 - `after_each:` steps (new in Tarn) show in the outline, and capture completion, hover, rename and references know them and the steps of a `defer:`.

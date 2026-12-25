@@ -280,6 +280,7 @@ export function categoryOrder(category: string): number {
     parse_error: 3,
     connection_error: 4,
     timeout: 5,
+    auth_failed: 6,
   };
   return order[category] ?? 99;
 }
@@ -298,6 +299,8 @@ export function humanizeCategory(category: string): string {
       return vscode.l10n.t("Connection error");
     case "timeout":
       return vscode.l10n.t("Timeout");
+    case "auth_failed":
+      return vscode.l10n.t("No OAuth2 token");
     case "unknown":
       return vscode.l10n.t("Other");
     default:
@@ -319,6 +322,8 @@ function iconForCategory(category: string): string {
       return "plug";
     case "timeout":
       return "clock";
+    case "auth_failed":
+      return "lock";
     default:
       return "warning";
   }

@@ -214,7 +214,7 @@ pub enum HoverToken {
     SchemaKey(String),
     /// A raw YAML scalar whose content starts with `$.` or `$[` —
     /// a JSONPath literal inside an `assert.body:` key, a `capture:`
-    /// JSONPath value, or a `poll.until.jsonpath` value. NAZ-307
+    /// JSONPath value, or a condition of a `poll:` (`until`, `fail_when`). NAZ-307
     /// (L3.6): when a sidecar response is available for the enclosing
     /// step, the hover evaluates the path and appends the result.
     JsonPathLiteral(String),
@@ -374,7 +374,7 @@ pub fn resolve_jsonpath_at_position(source: &str, position: Position) -> Option<
     // JSONPath scalars appear in three expected shapes today:
     //   * keys of `assert.body.<jsonpath>:` mappings
     //   * values of `capture.<name>.jsonpath: "<jsonpath>"`
-    //   * values of `poll.until.jsonpath: "<jsonpath>"`
+    //   * keys in the conditions of `poll:` (`until`, `fail_when`)
     // Only accept one of those shapes so a literal pasted into a
     // random free-form field (e.g. `description: "$.foo"`) does not
     // pretend to be evaluable. The shape check is lenient — we walk
@@ -415,12 +415,12 @@ fn is_jsonpath_literal(value: &str) -> bool {
 /// True when the YAML path points at a location where a JSONPath
 /// literal is meaningful — namely inside an `assert.body` block, a
 /// `capture.*.jsonpath` value, a bare capture JSONPath shorthand, or
-/// a `poll.until.jsonpath` value.
+/// a condition of a `poll:` (`until`, `fail_when`).
 fn path_looks_like_jsonpath_carrier(path: &[PathSegment]) -> bool {
     // `assert.body.<jsonpath>` — the key of the body mapping.
     let mut saw_assert_body = false;
     let mut saw_capture = false;
-    let mut saw_poll_until = false;
+    let mut saw_poll_condition = false;
     for (i, seg) in path.iter().enumerate() {
         if let PathSegment::Key(k) = seg {
             if k == "assert"
@@ -431,13 +431,14 @@ fn path_looks_like_jsonpath_carrier(path: &[PathSegment]) -> bool {
             if k == "capture" {
                 saw_capture = true;
             }
-            if k == "poll" && matches!(path.get(i + 1), Some(PathSegment::Key(k2)) if k2 == "until")
+            if k == "poll"
+                && matches!(path.get(i + 1), Some(PathSegment::Key(k2)) if k2 == "until" || k2 == "fail_when")
             {
-                saw_poll_until = true;
+                saw_poll_condition = true;
             }
         }
     }
-    saw_assert_body || saw_capture || saw_poll_until
+    saw_assert_body || saw_capture || saw_poll_condition
 }
 
 /// Derive the `(test, step)` identifier pair from a YAML path and the
@@ -2001,6 +2002,30 @@ tests:
         let step = span.step_context.as_ref().expect("step context required");
         assert_eq!(step.test, "main");
         assert_eq!(step.step, "list items");
+    }
+
+    #[test]
+    fn resolve_jsonpath_classifies_cursor_on_the_conditions_of_a_poll() {
+        let src = concat!(
+            "name: p\n",
+            "steps:\n",
+            "  - name: wait\n",
+            "    request: { method: GET, url: http://x }\n",
+            "    poll:\n",
+            "      until:\n",
+            "        body:\n",
+            "          \"$.state\": done\n",
+            "      fail_when:\n",
+            "        body:\n",
+            "          \"$.error\": fatal\n",
+            "      interval: 1s\n",
+            "      timeout: 1m\n",
+        );
+        for (line, path) in [(7, "$.state"), (10, "$.error")] {
+            let span = resolve_hover_token(src, Position::new(line, 13))
+                .unwrap_or_else(|| panic!("{path} should classify as JSONPath"));
+            assert_eq!(span.token, HoverToken::JsonPathLiteral(path.to_owned()));
+        }
     }
 
     #[test]

@@ -1,0 +1,104 @@
+openapi: 3.0.3
+info:
+  title: Tarn demo server
+  description: The user endpoints of demo-server, for openapi.tarn.yaml.
+  version: 1.0.0
+servers:
+  - url: http://127.0.0.1:3000
+security:
+  - oauth2: []
+paths:
+  /users:
+    get:
+      operationId: listUsers
+      responses:
+        "200":
+          description: A page of users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/User" }
+                  meta:
+                    type: object
+                    required: [page, limit]
+        "401": { $ref: "#/components/responses/Refused" }
+    post:
+      operationId: createUser
+      responses:
+        "201":
+          description: The new user
+          headers:
+            X-Request-Id:
+              required: true
+              schema: { type: string, format: uuid }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "422": { $ref: "#/components/responses/Refused" }
+  /users/{id}:
+    get:
+      operationId: getUser
+      responses:
+        "200":
+          description: The user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+    patch:
+      operationId: updateUser
+      responses:
+        "200":
+          description: The changed user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+    delete:
+      operationId: deleteUser
+      responses:
+        "204":
+          description: Deleted
+        "401": { $ref: "#/components/responses/Refused" }
+        "404": { $ref: "#/components/responses/Refused" }
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: http://127.0.0.1:3000/oauth/token
+          scopes: {}
+  responses:
+    Refused:
+      description: Why the request was refused
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error, message]
+            properties:
+              error: { type: string }
+              message: { type: string }
+  schemas:
+    User:
+      type: object
+      required: [id, name, email, role, tags, createdAt]
+      properties:
+        id: { type: string, pattern: "^usr_" }
+        name: { type: string }
+        email: { type: string, format: email }
+        role: { type: string, enum: [admin, editor, viewer] }
+        tags:
+          type: array
+          items: { type: string }
+        createdAt: { type: string, format: date-time }
+        deletedAt: { type: string, format: date-time, nullable: true }

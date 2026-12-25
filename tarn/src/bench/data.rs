@@ -1,18 +1,13 @@
 //! Rows for `{{ data.COLUMN }}`: a CSV or JSON file from which each
 //! request of a benchmark takes one row.
 
+use crate::data_file::{self, Row};
 use crate::error::TarnError;
 use crate::faker::with_rng;
 use crate::model::{BenchData, DataOrder, Step, TestFile};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
-use serde_json::Value;
-use std::collections::HashSet;
 use std::path::Path;
-
-/// One row: column name to value. CSV values are strings, JSON values
-/// keep their type.
-pub type Row = serde_json::Map<String, Value>;
 
 /// The rows of a data file; never empty.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,24 +20,9 @@ impl DataSet {
     /// Read `data.file`, relative to `base_dir`.
     pub fn load(data: &BenchData, base_dir: &Path) -> Result<Self, TarnError> {
         let path = base_dir.join(&data.file);
-        let fail = |problem: String| {
+        let rows = data_file::load(&path).map_err(|problem| {
             TarnError::Config(format!("bench data file {}: {problem}", path.display()))
-        };
-        let text = std::fs::read_to_string(&path).map_err(|e| fail(e.to_string()))?;
-        let text = text.trim_start_matches('\u{feff}');
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase);
-        let rows = match extension.as_deref() {
-            Some("csv") => csv_rows(text),
-            Some("json") => json_rows(text),
-            _ => Err("must end in .csv or .json".into()),
-        }
-        .map_err(fail)?;
-        if rows.is_empty() {
-            return Err(fail("has no rows".into()));
-        }
+        })?;
         Ok(Self {
             rows,
             order: data.order,
@@ -60,45 +40,6 @@ impl DataSet {
         row.retain(|column, _| self.rows.iter().all(|row| row.contains_key(column)));
         row
     }
-}
-
-fn csv_rows(text: &str) -> Result<Vec<Row>, String> {
-    let mut reader = csv::Reader::from_reader(text.as_bytes());
-    let headers = reader.headers().map_err(|e| e.to_string())?.clone();
-    let mut seen = HashSet::new();
-    for header in &headers {
-        if header.trim().is_empty() {
-            return Err("has a column without a name in its header row".into());
-        }
-        if !seen.insert(header.trim()) {
-            return Err(format!("has the column '{}' twice", header.trim()));
-        }
-    }
-    reader
-        .records()
-        .map(|record| {
-            let record = record.map_err(|e| e.to_string())?;
-            Ok(headers
-                .iter()
-                .zip(&record)
-                .map(|(column, value)| (column.trim().to_string(), Value::from(value)))
-                .collect())
-        })
-        .collect()
-}
-
-fn json_rows(text: &str) -> Result<Vec<Row>, String> {
-    let expected = "must be a list of objects, such as [{\"id\": 1}]";
-    let Value::Array(items) = serde_json::from_str(text).map_err(|e| e.to_string())? else {
-        return Err(expected.into());
-    };
-    items
-        .into_iter()
-        .map(|item| match item {
-            Value::Object(row) => Ok(row),
-            _ => Err(expected.to_string()),
-        })
-        .collect()
 }
 
 /// The data source of a step: its own, else the one in `defaults:`.
@@ -140,7 +81,8 @@ impl Rows {
         &self.set
     }
 
-    pub fn take(&mut self) -> Row {
+    /// The next row and its position in the file, counted from 1.
+    pub fn take(&mut self) -> (u64, Row) {
         let index = match self.set.order {
             DataOrder::Sequential => {
                 let index = self.next;
@@ -149,7 +91,7 @@ impl Rows {
             }
             DataOrder::Random => self.rng.random_range(0..self.set.rows.len()),
         };
-        self.set.rows[index].clone()
+        (index as u64 + 1, self.set.rows[index].clone())
     }
 }
 
@@ -157,7 +99,7 @@ impl Rows {
 mod tests {
     use super::*;
     use crate::faker::reset_for_test;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn load(name: &str, content: &str, order: DataOrder) -> Result<DataSet, String> {
         let dir = tempfile::tempdir().unwrap();
@@ -170,7 +112,7 @@ mod tests {
     }
 
     fn ids(rows: &mut Rows, count: usize) -> Vec<Value> {
-        (0..count).map(|_| rows.take()["id"].clone()).collect()
+        (0..count).map(|_| rows.take().1["id"].clone()).collect()
     }
 
     #[test]
@@ -182,7 +124,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(set.first()["name"], json!("a, b"));
-        assert_eq!(ids(&mut Rows::new(set), 3), ["1", "2", "1"]);
+        assert_eq!(ids(&mut Rows::new(set.clone()), 3), ["1", "2", "1"]);
+        let mut rows = Rows::new(set);
+        let positions = [(); 3].map(|()| rows.take().0);
+        assert_eq!(positions, [1, 2, 1], "counted from 1");
     }
 
     #[test]
@@ -195,7 +140,7 @@ mod tests {
         .unwrap();
         assert_eq!(set.first()["id"], json!(1));
         assert_eq!(
-            Value::Object(set.common_row()),
+            serde_json::to_value(set.common_row()).unwrap(),
             json!({"id": 1}),
             "a column missing in one row is not common"
         );
@@ -220,27 +165,9 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_cannot_feed_requests_is_an_error() {
-        for (name, content, problem) in [
-            ("p.csv", "id\n", "has no rows"),
-            ("p.csv", "", "has no rows"),
-            ("p.json", "[]", "has no rows"),
-            ("p.csv", "id,name\n1\n", "line: 2"),
-            ("p.csv", "id,\n1,2\n", "without a name"),
-            ("p.csv", "id,id\n1,2\n", "'id' twice"),
-            ("p.json", "{\"id\": 1}", "list of objects"),
-            ("p.json", "[1]", "list of objects"),
-            ("p.json", "[", "EOF"),
-            ("p.txt", "id\n1\n", ".csv or .json"),
-        ] {
-            let error = load(name, content, DataOrder::Sequential).unwrap_err();
-            assert!(error.contains(problem), "{content:?}: {error}");
-        }
-        let missing = BenchData {
-            file: "missing.csv".into(),
-            order: DataOrder::Sequential,
-        };
-        let error = DataSet::load(&missing, Path::new(".")).unwrap_err();
-        assert!(error.to_string().contains("missing.csv"));
+    fn a_file_that_cannot_feed_requests_is_an_error_naming_it() {
+        let error = load("p.csv", "id\n", DataOrder::Sequential).unwrap_err();
+        assert!(error.contains("bench data file "), "{error}");
+        assert!(error.ends_with("p.csv: has no rows"), "{error}");
     }
 }

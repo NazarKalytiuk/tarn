@@ -1,6 +1,6 @@
 [package]
 name = "tarn"
-version = "0.16.0"
+version = "0.17.0"
 edition = "2021"
 description = "CLI-first API testing tool"
 license = "MIT"
@@ -53,6 +53,8 @@ ctrlc = { version = "3", features = ["termination"] }
 jsonschema = { version = "0.64", default-features = false }
 brotli-decompressor = "6.4.2"
 csv = "1.4.0"
+# `certificate:` assertions.
+x509-parser = "0.18"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]

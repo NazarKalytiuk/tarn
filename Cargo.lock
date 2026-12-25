@@ -2595,7 +2595,7 @@ dependencies = [
 
 [[package]]
 name = "tarn"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "assert_cmd",
  "axum",
@@ -2640,13 +2640,14 @@ dependencies = [
  "thiserror",
  "tokio",
  "uuid",
+ "x509-parser",
  "yaml-rust2",
  "zip",
 ]
 
 [[package]]
 name = "tarn-lsp"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "crossbeam-channel",
  "lsp-server",
@@ -2661,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "tarn-mcp"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "chrono",
  "serde",

@@ -4,10 +4,10 @@
 //!
 //! Accepted inputs:
 //! * a single JSON fixture file (e.g. `latest-passed.json` or
-//!   `<millis>-<counter>.json`) in the unified [`Fixture`] shape —
+//!   `<millis>-<nonce>.json`) in the unified [`Fixture`] shape —
 //!   `{ recorded_at, request, response, captures, passed, ... }`.
 //! * a step directory: we pick `latest-passed.json` when present,
-//!   otherwise the newest history file per the on-disk `_index.json`.
+//!   otherwise the newest history file.
 //! * the legacy split form (`<dir>/request.json` +
 //!   `<dir>/response.json`) — the ticket describes it and some older
 //!   external callers may still produce it. We load both and
@@ -15,8 +15,7 @@
 
 use super::{BodyShape, ScaffoldRequest, Todo, TodoCategory};
 use crate::error::TarnError;
-use crate::fixtures::INDEX_FILENAME;
-use crate::report::fixture_writer::{Fixture, FixtureRequest, FixtureResponse};
+use crate::report::fixture_writer::{self, Fixture, FixtureRequest, FixtureResponse};
 use std::collections::BTreeMap;
 use std::path::Path;
 #[cfg(test)]
@@ -82,22 +81,13 @@ fn load_fixture(input: &Path) -> Result<Fixture, TarnError> {
         )));
     }
     // Directory mode — pick the best candidate.
+    if let Some(fixture) = fixture_writer::latest_in(input) {
+        return Ok(fixture);
+    }
+    // There, but unreadable and without a history: say why.
     let latest = input.join("latest-passed.json");
     if latest.is_file() {
         return load_single(&latest);
-    }
-    // Try the rolling index first — it records chronological order
-    // independent of filesystem mtimes.
-    let index_path = input.join(INDEX_FILENAME);
-    if index_path.is_file() {
-        let content = std::fs::read_to_string(&index_path).map_err(to_val_err(&index_path))?;
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&content) {
-            if let Some(arr) = parsed.get("history").and_then(|v| v.as_array()) {
-                if let Some(last) = arr.iter().rev().find_map(|v| v.as_str()) {
-                    return load_single(&input.join(last));
-                }
-            }
-        }
     }
     // Legacy split form.
     let req_path = input.join("request.json");
@@ -115,7 +105,7 @@ fn load_fixture(input: &Path) -> Result<Fixture, TarnError> {
 
     Err(TarnError::Validation(format!(
         "tarn scaffold --from-recorded: no fixture found under {} — expected latest-passed.json, \
-         a _index.json with history entries, or request.json",
+         a history file (<millis>-<nonce>.json), or request.json",
         input.display()
     )))
 }
@@ -297,6 +287,41 @@ mod tests {
 
         let (req, _) = scaffold_from_recorded(dir.path()).unwrap();
         assert_eq!(req.url, "http://api/users");
+    }
+
+    #[test]
+    fn recorded_directory_without_a_pass_takes_the_newest_history_file() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, url) in [
+            ("1798068101167-aaaaaaaa.json", "http://api/newer"),
+            ("1798068101160-bbbbbbbb.json", "http://api/older"),
+        ] {
+            let mut fixture = sample_fixture();
+            fixture.request.url = url.into();
+            std::fs::write(
+                dir.path().join(name),
+                serde_json::to_string(&fixture).unwrap(),
+            )
+            .unwrap();
+        }
+        let (req, _) = scaffold_from_recorded(dir.path()).unwrap();
+        assert_eq!(req.url, "http://api/newer");
+    }
+
+    #[test]
+    fn recorded_directory_with_only_a_broken_fixture_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("latest-passed.json"), "{").unwrap();
+        let err = scaffold_from_recorded(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("failed to parse fixture"), "{err}");
+    }
+
+    #[test]
+    fn recorded_directory_without_fixtures_says_what_it_looked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = scaffold_from_recorded(dir.path()).unwrap_err().to_string();
+        assert!(err.contains("latest-passed.json"), "{err}");
+        assert!(err.contains("<millis>-<nonce>.json"), "{err}");
     }
 
     #[test]

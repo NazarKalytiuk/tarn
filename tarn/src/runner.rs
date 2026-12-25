@@ -14,9 +14,11 @@ use crate::model::{
     Assertion, AuthConfig, CookieMode, HttpTransportConfig, PollConfig, RedactionConfig, Step,
     StepCookies, TestFile,
 };
+use crate::oauth2::TokenRequest;
+use crate::openapi::contract::{Contract, ObservedOperation};
 use crate::parser;
 use crate::report::event_stream::{EventStream, StepCoords};
-use crate::report::fixture_writer::{self, FixtureWriteConfig};
+use crate::report::fixture_writer::{self, FixtureRecorder, FixtureWriteConfig};
 use crate::report::progress::{ProgressReporter, ReportContext, StepStart};
 use crate::scripting;
 use crate::selector::{self, Selector};
@@ -112,6 +114,8 @@ pub struct RunOptions {
     /// Stops the run early, its clean-up still run; see
     /// [`crate::interrupt`]. Never requested by default.
     pub interrupt: crate::interrupt::Interrupt,
+    /// The OAuth2 access tokens the run has obtained.
+    pub tokens: crate::oauth2::Tokens,
 }
 
 /// Default cap for verbose/debug response body embedding.
@@ -130,6 +134,7 @@ impl Default for RunOptions {
             fixtures: FixtureWriteConfig::default(),
             allow_exec: false,
             interrupt: crate::interrupt::Interrupt::default(),
+            tokens: crate::oauth2::Tokens::default(),
         }
     }
 }
@@ -191,17 +196,6 @@ impl<'a> RunObservers<'a> {
         self.progress_counter = counter;
         self
     }
-}
-
-/// Location metadata used by the fixture writer so every step knows
-/// which `(file, test)` directory to persist under. Setup / teardown
-/// use the sentinel test slugs from [`crate::fixtures`].
-#[derive(Debug, Clone)]
-struct FixtureScope<'a> {
-    /// Absolute path of the test file that owns the scope.
-    file_path: &'a str,
-    /// Test name or sentinel (`"setup"` / `"teardown"` / `"<flat>"`).
-    test_label: &'a str,
 }
 
 /// Scheduling metadata extracted from a `.tarn.yaml` file before the
@@ -684,6 +678,8 @@ pub fn run_file_with_observers(
     // Run setup steps
     let run_id = RunId::default();
     let mut setup_deferred = Vec::new();
+    let contract = Contract::load(test_file, &base_dir)?;
+    let recorder = fixture_recorder(opts, file_path);
     let file = FileEnv {
         env,
         test_file,
@@ -693,6 +689,8 @@ pub fn run_file_with_observers(
         cookies_enabled,
         base_dir: &base_dir,
         run_id: &run_id,
+        contract: contract.as_ref(),
+        recorder: recorder.as_ref(),
     };
     let setup_results = run_steps(
         &test_file.setup,
@@ -703,10 +701,7 @@ pub fn run_file_with_observers(
             redacted_values: &mut redacted_values,
             cookie_jars,
         },
-        FixtureScope {
-            file_path,
-            test_label: fixtures::SETUP_TEST_SLUG,
-        },
+        fixtures::SETUP_TEST_SLUG,
         watch,
         &mut setup_deferred,
     )?;
@@ -821,10 +816,7 @@ pub fn run_file_with_observers(
             redacted_values: &mut redacted_values,
             cookie_jars,
         },
-        FixtureScope {
-            file_path,
-            test_label: fixtures::TEARDOWN_TEST_SLUG,
-        },
+        fixtures::TEARDOWN_TEST_SLUG,
         watch.phase(StepPhase::Teardown, fixtures::TEARDOWN_TEST_SLUG, None),
     )?;
 
@@ -837,6 +829,9 @@ pub fn run_file_with_observers(
         };
         p.teardown_finished(&teardown_results, &ctx);
     }
+
+    // Whoever hears that the file is finished may read its fixtures.
+    drop(recorder);
 
     let all_passed = !setup_failed
         && test_results.iter().all(|t| t.passed)
@@ -1043,6 +1038,8 @@ pub fn run_lifecycle_steps(
         .parent()
         .unwrap_or(Path::new("."))
         .to_path_buf();
+    let contract = Contract::load(test_file, &base_dir)?;
+    let recorder = fixture_recorder(opts, file_path);
     let file = FileEnv {
         env,
         test_file,
@@ -1052,6 +1049,8 @@ pub fn run_lifecycle_steps(
         cookies_enabled,
         base_dir: &base_dir,
         run_id: &state.run_id,
+        contract: contract.as_ref(),
+        recorder: recorder.as_ref(),
     };
     let step_state = StepState {
         captures: &mut state.captures,
@@ -1059,16 +1058,12 @@ pub fn run_lifecycle_steps(
         redacted_values: &mut redacted_values,
         cookie_jars: &mut state.cookie_jars,
     };
-    let scope = |test_label| FixtureScope {
-        file_path,
-        test_label,
-    };
     match phase {
         LifecyclePhase::Setup => run_steps(
             &test_file.setup,
             file,
             step_state,
-            scope(fixtures::SETUP_TEST_SLUG),
+            fixtures::SETUP_TEST_SLUG,
             StepWatch::unobserved(file_path, StepPhase::Setup, fixtures::SETUP_TEST_SLUG),
             &mut state.deferred,
         ),
@@ -1077,7 +1072,7 @@ pub fn run_lifecycle_steps(
             &test_file.teardown,
             file,
             step_state,
-            scope(fixtures::TEARDOWN_TEST_SLUG),
+            fixtures::TEARDOWN_TEST_SLUG,
             StepWatch::unobserved(file_path, StepPhase::Teardown, fixtures::TEARDOWN_TEST_SLUG),
         ),
     }
@@ -1122,6 +1117,10 @@ struct FileEnv<'a> {
     base_dir: &'a Path,
     /// What `{{ $run_id }}` is in this run of the file.
     run_id: &'a RunId,
+    /// The file's OpenAPI document.
+    contract: Option<&'a Contract>,
+    /// Where the fixtures of its steps go; `None` records none.
+    recorder: Option<&'a FixtureRecorder>,
 }
 
 impl FileEnv<'_> {
@@ -1230,7 +1229,7 @@ fn run_cleanup(
     teardown: &[Step],
     file: FileEnv<'_>,
     state: StepState<'_>,
-    fixture_scope: FixtureScope<'_>,
+    fixture_label: &str,
     watch: StepWatch<'_>,
 ) -> Result<Vec<StepResult>, TarnError> {
     let StepState {
@@ -1251,7 +1250,7 @@ fn run_cleanup(
                 redacted_values,
                 cookie_jars,
             },
-            fixture_scope.clone(),
+            fixture_label,
             watch.numbered_from(first_index),
             &mut Vec::new(),
         )?);
@@ -1266,7 +1265,7 @@ fn run_cleanup(
             redacted_values,
             cookie_jars,
         },
-        fixture_scope,
+        fixture_label,
         watch,
         &mut Vec::new(),
     )?);
@@ -1383,10 +1382,7 @@ fn run_test(
                     redacted_values,
                     cookie_jars,
                 },
-                FixtureScope {
-                    file_path: watch.file_path,
-                    test_label: spec.fixture_label,
-                },
+                spec.fixture_label,
                 watch.phase(StepPhase::Test, spec.name, counter),
                 &mut deferred,
             )?;
@@ -1401,10 +1397,7 @@ fn run_test(
                     redacted_values,
                     cookie_jars,
                 },
-                FixtureScope {
-                    file_path: watch.file_path,
-                    test_label: &teardown_label,
-                },
+                &teardown_label,
                 watch.phase(StepPhase::TestTeardown, spec.name, None),
             )?;
             (step_results, teardown_results)
@@ -1446,12 +1439,15 @@ fn run_steps(
     steps: &[Step],
     file: FileEnv<'_>,
     state: StepState<'_>,
-    fixture_scope: FixtureScope<'_>,
+    fixture_label: &str,
     watch: StepWatch<'_>,
     deferred: &mut Vec<Deferred>,
 ) -> Result<Vec<StepResult>, TarnError> {
     let FileEnv {
-        redaction, opts, ..
+        redaction,
+        opts,
+        recorder,
+        ..
     } = file;
     let StepState {
         captures,
@@ -1520,19 +1516,17 @@ fn run_steps(
         watch.finish(step_index, step, &mut result, position);
         deferred.extend(deferred_by(step, &result, captures, optional_unset));
 
-        // Persist the fixture if enabled. Dry runs, unresolved
-        // templates and cascade skips never produce enough data to
-        // be worth recording, so we gate the write on the presence
-        // of a real `request_info`.
-        persist_fixture_for_step(
-            opts,
-            &fixture_scope,
-            step_index,
-            &result,
-            captures,
-            redaction,
-            redacted_values,
-        );
+        if let Some(recorder) = recorder {
+            record_step_fixture(
+                recorder,
+                fixture_label,
+                step_index,
+                &result,
+                captures,
+                redaction,
+                redacted_values,
+            );
+        }
 
         if !result.passed {
             any_step_failed = true;
@@ -1742,37 +1736,32 @@ fn step_references_failed_captures(step: &Step, failed_captures: &BTreeSet<Strin
     refs.into_iter().collect()
 }
 
-/// Persist a fixture for a freshly-completed step, if fixture
-/// writing is enabled.
+/// Records the fixtures of a file's run, if fixture writing is enabled.
 ///
-/// Dry-runs and cascade skips never hit this path because the caller
-/// gates on either the presence of real `request_info` or the
-/// `error_category` of the result. Write failures are logged to
-/// stderr; a missing fixture must never block the run itself.
-fn persist_fixture_for_step(
-    opts: &RunOptions,
-    scope: &FixtureScope<'_>,
+/// Dry runs never produce a fixture worth inspecting: the request was
+/// never sent, the response never existed.
+fn fixture_recorder(opts: &RunOptions, file_path: &str) -> Option<FixtureRecorder> {
+    (opts.fixtures.enabled && !opts.dry_run)
+        .then(|| FixtureRecorder::start(&opts.fixtures, file_path))
+}
+
+/// Record the fixture of a freshly-completed step.
+///
+/// Skipped steps (`SkippedDueToFailedCapture`, `SkippedDueToFailFast`)
+/// carry no request info; recording a fixture for them would overwrite
+/// the most recent real fixture with a placeholder.
+fn record_step_fixture(
+    recorder: &FixtureRecorder,
+    test_label: &str,
     step_index: usize,
     result: &StepResult,
     captures: &HashMap<String, serde_json::Value>,
     redaction: &RedactionConfig,
     redacted_values: &BTreeSet<String>,
 ) {
-    if !opts.fixtures.enabled {
-        return;
-    }
-    // Dry runs never produce a fixture worth inspecting — the
-    // request was never sent, the response never existed.
-    if opts.dry_run {
-        return;
-    }
-    // Skipped steps (`SkippedDueToFailedCapture`, `SkippedDueToFailFast`)
-    // carry no request info; recording a fixture for them would
-    // overwrite the most recent real fixture with a placeholder.
     if result.request_info.is_none() {
         return;
     }
-
     let secret_vec: Vec<String> = redacted_values.iter().cloned().collect();
     let mut fixture = fixture_writer::build_fixture(result, redaction, &secret_vec);
     fixture_writer::attach_captures(
@@ -1782,20 +1771,7 @@ fn persist_fixture_for_step(
         redaction,
         &secret_vec,
     );
-
-    let file_path = Path::new(scope.file_path);
-    if let Err(err) = fixture_writer::write_step_fixture(
-        &opts.fixtures,
-        file_path,
-        scope.test_label,
-        step_index,
-        &fixture,
-    ) {
-        eprintln!(
-            "tarn: fixture write failed for {}::{}::{}: {}",
-            scope.file_path, scope.test_label, result.name, err
-        );
-    }
+    recorder.record(test_label, step_index, fixture);
 }
 
 fn skipped_due_to_failed_capture(step: &Step, failed_refs: &[String]) -> StepResult {
@@ -2213,7 +2189,9 @@ fn unresolved_template_step(
     // Assertion expectations are interpolated with the same context; an
     // unresolved `{{ capture.x }}` there would otherwise be compared as
     // literal text, which silently passes `not_eq` / `not_contains`.
-    if let Some(ref assertion) = step.assertions {
+    // The same goes for the conditions of a `poll:`.
+    let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+    for assertion in step.assertions.iter().chain(polled.map(|(_, c)| c)) {
         raw.extend(interpolate_assertion_checked(assertion, ctx).1);
     }
     if raw.is_empty() {
@@ -2379,6 +2357,7 @@ fn error_failure_category(error: &TarnError) -> Option<FailureCategory> {
         | TarnError::Interpolation(_)
         | TarnError::Validation(_) => Some(FailureCategory::ParseError),
         TarnError::Io(_) => Some(FailureCategory::ConnectionError),
+        TarnError::Auth(_) => Some(FailureCategory::AuthFailed),
         TarnError::Script(_) => None,
     }
 }
@@ -2633,7 +2612,7 @@ pub(crate) struct RequestScope<'a> {
     pub(crate) compressed: bool,
     /// The row `{{ data.* }}` reads from; `None` for the first row of the
     /// step's data file, if it has one.
-    pub(crate) row: Option<&'a bench::data::Row>,
+    pub(crate) row: Option<&'a crate::data_file::Row>,
 }
 
 pub(crate) struct PreparedRequest {
@@ -2642,6 +2621,9 @@ pub(crate) struct PreparedRequest {
     /// Credentials the request carries outside the `Authorization`
     /// header (an API key), to be masked in every report.
     pub(crate) secrets: Vec<String>,
+    /// The access token the request still needs in its `Authorization`
+    /// header, see [`PreparedRequest::authorize`].
+    pub(crate) oauth2: Option<TokenRequest>,
     pub(crate) headers: HashMap<String, String>,
     /// The body as reports show it: the JSON body, the form fields, or the
     /// text of a verbatim `body`. `None` for a verbatim `body_file`.
@@ -2670,6 +2652,31 @@ pub(crate) struct PreparedRequest {
     /// The step (or its defaults/auth) set a `Cookie` header itself. The
     /// jar then never replaces it, not even across redirects.
     pub(crate) user_cookie_header: bool,
+}
+
+impl PreparedRequest {
+    /// Get the access token of `auth: { oauth2: ... }`, if the request
+    /// needs one, and put it into the headers of the request and of its
+    /// report, where it is masked.
+    fn authorize(
+        &mut self,
+        request_info: &mut RequestInfo,
+        file: &FileEnv<'_>,
+        redacted_values: &mut BTreeSet<String>,
+    ) -> Result<(), TarnError> {
+        let Some(token_request) = self.oauth2.take() else {
+            return Ok(());
+        };
+        let token = file
+            .opts
+            .tokens
+            .access_token(&token_request, file.client, self.transport)?;
+        insert_redacted_value(&token, redacted_values);
+        for headers in [&mut self.headers, &mut request_info.headers] {
+            headers.insert("Authorization".into(), format!("Bearer {token}"));
+        }
+        Ok(())
+    }
 }
 
 /// A request body sent as it is, under the request's own non-JSON
@@ -2800,6 +2807,14 @@ fn render_dry_run_request(
         crate::report::redaction::redact_headers(&request_info.headers, redaction, secrets)
     {
         let _ = writeln!(out, "    {}: {}", name, value);
+    }
+    if let Some(token_request) = &request.oauth2 {
+        let token_url = crate::report::redaction::sanitize_string(
+            token_request.token_url(),
+            &redaction.replacement,
+            secrets,
+        );
+        let _ = writeln!(out, "    Authorization: Bearer <token from {token_url}>");
     }
     if let Some(file) = &request_info.body_file {
         let _ = writeln!(
@@ -2944,10 +2959,15 @@ fn effective_auth<'a>(step: &'a Step, test_file: &'a TestFile) -> Option<&'a Aut
     })
 }
 
+fn has_header(headers: &HashMap<String, String>, name: &str) -> bool {
+    headers.keys().any(|key| key.eq_ignore_ascii_case(name))
+}
+
 /// Add the credentials of `auth` to a request whose own templates are
 /// resolved, unless it already carries them: an `Authorization` header
 /// for bearer and basic, the named header or query parameter for an API
-/// key. Returns the API key it added (and its form in the URL), which
+/// key. (The token of `oauth2` comes later, see
+/// [`PreparedRequest::authorize`].) Returns the API key it added (and its form in the URL), which
 /// reports must mask.
 fn apply_auth(
     headers: &mut HashMap<String, String>,
@@ -2958,10 +2978,6 @@ fn apply_auth(
     let Some(auth) = auth else {
         return Vec::new();
     };
-    let has_header = |headers: &HashMap<String, String>, name: &str| {
-        headers.keys().any(|key| key.eq_ignore_ascii_case(name))
-    };
-
     if let Some(api_key) = auth.api_key.as_ref() {
         let value = interpolation::interpolate(&api_key.value, ctx);
         if let Some(name) = api_key.header.as_deref() {
@@ -3039,6 +3055,7 @@ pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedR
     let ResolvedRequest {
         url,
         secrets,
+        oauth2,
         headers,
         body,
         verbatim,
@@ -3066,6 +3083,7 @@ pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedR
     PreparedRequest {
         url,
         secrets,
+        oauth2,
         headers,
         body,
         verbatim,
@@ -3084,6 +3102,7 @@ pub(crate) fn prepare_request(step: &Step, scope: RequestScope<'_>) -> PreparedR
 struct ResolvedRequest {
     url: String,
     secrets: Vec<String>,
+    oauth2: Option<TokenRequest>,
     headers: HashMap<String, String>,
     body: Option<serde_json::Value>,
     verbatim: Option<VerbatimBody>,
@@ -3218,12 +3237,13 @@ fn resolve_request(
     let mut headers = interpolation::interpolate_headers(&merged_headers, ctx);
     // Credentials and cookies go in after the request's own templates are
     // resolved, so their values are never read as templates.
-    let secrets = apply_auth(
-        &mut headers,
-        &mut query,
-        effective_auth(step, test_file),
-        ctx,
-    );
+    let auth = effective_auth(step, test_file);
+    let mut secrets = apply_auth(&mut headers, &mut query, auth, ctx);
+    let oauth2 = auth
+        .and_then(|auth| auth.oauth2.as_ref())
+        .filter(|_| !has_header(&headers, "authorization"))
+        .map(|config| TokenRequest::new(config, |text| interpolation::interpolate(text, ctx)));
+    secrets.extend(oauth2.iter().flat_map(|o| o.secrets().iter().cloned()));
     let url = http::append_query(&interpolation::interpolate(&request_spec.url, ctx), &query);
 
     // Inject cookies from jar (if not already set by the user)
@@ -3239,6 +3259,7 @@ fn resolve_request(
         url,
         headers,
         secrets,
+        oauth2,
         body,
         verbatim,
         form,
@@ -3272,7 +3293,7 @@ fn read_body_file(full_path: &Path) -> Result<Vec<u8>, TarnError> {
 }
 
 /// The JSON Schemas a step's `schema_file:` body assertions name (in
-/// `assert:` and `poll.until:`), read relative to the test file before
+/// `assert:` and the conditions of `poll:`), read relative to the test file before
 /// the request is sent, so a missing or broken file fails the step
 /// without sending it. Keyed by the path as written; the content is used
 /// as it is, without templates.
@@ -3282,11 +3303,8 @@ pub(crate) struct SchemaFiles(HashMap<String, serde_yaml::Value>);
 impl SchemaFiles {
     pub(crate) fn load(step: &Step, base_dir: &Path) -> Result<Self, TarnError> {
         let mut files = HashMap::new();
-        let assertions = step
-            .assertions
-            .iter()
-            .chain(step.poll.as_ref().map(|poll| &poll.until));
-        for assertion in assertions {
+        let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+        for assertion in step.assertions.iter().chain(polled.map(|(_, c)| c)) {
             for spec in assertion.body.iter().flat_map(|body| body.values()) {
                 let Some(path) = spec
                     .as_mapping()
@@ -3463,14 +3481,19 @@ fn run_step(step: &Step, file: FileEnv<'_>, state: StepState<'_>) -> Result<Step
     // step-level `response_shape_mismatch` field. The inner function
     // is the historical body of this fn — this wrapper exists so
     // every return path is post-processed in exactly one place.
-    let result = run_step_inner(step, file, state)?;
+    let mut observed = None;
+    let mut result = run_step_inner(step, file, state, &mut observed)?;
+    result.openapi = observed;
     Ok(lift_shape_diagnosis(result))
 }
 
+/// `observed` is set to the operation the last answered request
+/// belongs to.
 fn run_step_inner(
     step: &Step,
     file: FileEnv<'_>,
     state: StepState<'_>,
+    observed: &mut Option<ObservedOperation>,
 ) -> Result<StepResult, TarnError> {
     let FileEnv {
         test_file,
@@ -3566,6 +3589,7 @@ fn run_step_inner(
                 redacted_values,
                 cookie_jars,
             },
+            observed,
         );
     }
 
@@ -3580,7 +3604,7 @@ fn run_step_inner(
     for secret in &request.secrets {
         insert_redacted_value(secret, redacted_values);
     }
-    let request_info = build_request_info(step, &request, base_dir);
+    let mut request_info = build_request_info(step, &request, base_dir);
 
     // A `body_file` that could not be read or parsed fails this step (with
     // full request context) rather than aborting the run — same posture as
@@ -3601,6 +3625,9 @@ fn run_step_inner(
     // debugging missing captures.
     if let Some(result) = unresolved_template_step(step, &request, &request_info, &request.ctx) {
         return Ok(result);
+    }
+    if let Err(error) = request.authorize(&mut request_info, &file, redacted_values) {
+        return Ok(runtime_failure_step(step, 0, request_info, error));
     }
 
     // Verbose: print request details
@@ -3666,12 +3693,14 @@ fn run_step_inner(
             }
         }
 
-        let assertion_results = if let Some(ref assertion) = step.assertions {
-            let interpolated = schema_files.apply(interpolate_assertion(assertion, &request.ctx));
-            stamp_assertion_locations(step, assert::run_assertions(&interpolated, &response))
-        } else {
-            vec![]
-        };
+        let assertion_results = check_response(
+            step,
+            &schema_files,
+            &request.ctx,
+            file.contract,
+            &response,
+            observed,
+        );
 
         let passed = assertion_results.iter().all(|a| a.passed);
 
@@ -3838,12 +3867,38 @@ fn run_step_inner(
     })
 }
 
-/// Execute a step with polling: re-execute until `poll.until` assertions pass.
+/// The step's assertions on `response`, the OpenAPI check included.
+fn check_response(
+    step: &Step,
+    schema_files: &SchemaFiles,
+    ctx: &Context,
+    contract: Option<&Contract>,
+    response: &http::HttpResponse,
+    observed: &mut Option<ObservedOperation>,
+) -> Vec<AssertionResult> {
+    let mut results = match &step.assertions {
+        Some(assertion) => {
+            let interpolated = schema_files.apply(interpolate_assertion(assertion, ctx));
+            assert::run_assertions(&interpolated, response)
+        }
+        None => vec![],
+    };
+    if let Some(contract) = contract {
+        let (operation, result) = contract.observe(step.assertions.as_ref(), response);
+        *observed = Some(operation);
+        results.extend(result);
+    }
+    stamp_assertion_locations(step, results)
+}
+
+/// Execute a step with polling: re-execute until `poll.until` assertions
+/// pass, or fail the step as soon as those of `poll.fail_when` do.
 fn run_step_poll(
     step: &Step,
     poll: &PollConfig,
     file: FileEnv<'_>,
     state: StepState<'_>,
+    observed: &mut Option<ObservedOperation>,
 ) -> Result<StepResult, TarnError> {
     let FileEnv {
         redaction,
@@ -3902,7 +3957,7 @@ fn run_step_poll(
         for secret in &request.secrets {
             insert_redacted_value(secret, redacted_values);
         }
-        let request_info = build_request_info(step, &request, base_dir);
+        let mut request_info = build_request_info(step, &request, base_dir);
 
         // A broken `body_file` or `schema_file` fails the step instead
         // of aborting the poll.
@@ -3920,6 +3975,9 @@ fn run_step_poll(
         if let Some(result) = unresolved_template_step(step, &request, &request_info, &request.ctx)
         {
             return Ok(result);
+        }
+        if let Err(error) = request.authorize(&mut request_info, &file, redacted_values) {
+            return Ok(runtime_failure_step(step, 0, request_info, error));
         }
 
         if opts.verbose {
@@ -3962,10 +4020,17 @@ fn run_step_poll(
             &request.ctx,
         );
 
-        // Check poll.until condition
-        let until_interpolated =
-            schema_files.apply(interpolate_assertion(&poll.until, &request.ctx));
-        let until_results = assert::run_assertions(&until_interpolated, &response);
+        if let Some(contract) = file.contract {
+            *observed = Some(contract.observe(None, &response).0);
+        }
+        let check = |condition: &Assertion| {
+            let interpolated = schema_files.apply(interpolate_assertion(condition, &request.ctx));
+            let mut results = assert::run_assertions(&interpolated, &response);
+            let contract = file.contract;
+            results.extend(contract.and_then(|c| c.check_condition(condition, &response)));
+            results
+        };
+        let until_results = check(&poll.until);
         let until_passed = until_results.iter().all(|a| a.passed);
 
         // Snapshot this attempt in case it turns out to be the final one.
@@ -3983,8 +4048,16 @@ fn run_step_poll(
                 body: Some(response.body.clone()),
             },
             request_info: request_info.clone(),
-            until_results: until_results.clone(),
+            until_results,
         };
+
+        // Before `until`: a response that is both is a failure.
+        let fail_when = poll.fail_when.as_ref().map(check).unwrap_or_default();
+        if !fail_when.is_empty() && fail_when.iter().all(|a| a.passed) {
+            let elapsed_ms = elapsed_ms_since(poll_started);
+            return Ok(poll_stopped_step(step, snapshot, &fail_when, elapsed_ms));
+        }
+
         if first_snapshot.is_none() {
             first_snapshot = Some(snapshot.clone());
         }
@@ -3992,13 +4065,14 @@ fn run_step_poll(
 
         if until_passed {
             // Condition met — run the step's own assertions
-            let assertion_results = if let Some(ref assertion) = step.assertions {
-                let interpolated =
-                    schema_files.apply(interpolate_assertion(assertion, &request.ctx));
-                stamp_assertion_locations(step, assert::run_assertions(&interpolated, &response))
-            } else {
-                vec![]
-            };
+            let assertion_results = check_response(
+                step,
+                &schema_files,
+                &request.ctx,
+                file.contract,
+                &response,
+                observed,
+            );
 
             let passed = assertion_results.iter().all(|a| a.passed);
 
@@ -4105,7 +4179,7 @@ fn run_step_poll(
     }
 
     // Wall-clock time spent polling, attempts and intervals included.
-    let elapsed_ms = poll_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let elapsed_ms = elapsed_ms_since(poll_started);
 
     // Polling timed out. Build a diagnostic that captures the final
     // observed state plus a first-vs-last progress comparison so users
@@ -4148,24 +4222,14 @@ fn run_step_poll(
         "condition met",
         format!("not met after {attempts} attempts"),
         format!(
-            "Polling timed out after {attempts} attempts in {} ({}). Last response: HTTP {} {}.",
+            "Polling timed out after {attempts} attempts in {} ({}). Last response: HTTP {}.",
             crate::duration::format_ms(elapsed_ms),
             poll_limits(poll),
-            last.response_status,
             last.response_summary
         ),
     ));
 
-    // Surface the final attempt's per-predicate results so the report
-    // includes the actual value at each asserted JSONPath. We only carry
-    // over failures — predicates that happened to match on the last
-    // attempt would otherwise look confusing ("passed" assertions under
-    // a timeout).
-    for res in last.until_results.iter().filter(|r| !r.passed) {
-        let mut decorated = res.clone();
-        decorated.assertion = format!("poll final: {}", res.assertion);
-        assertion_results.push(decorated);
-    }
+    assertion_results.extend(last.unmet());
 
     // First-vs-last comparison: when the actual value changed between
     // attempts, the system is making progress but not reaching the
@@ -4204,23 +4268,41 @@ fn run_step_poll(
         }
     }
 
-    Ok(StepResult {
-        name: step.name.clone(),
-        description: step.description.clone(),
-        debug: step.debug,
-        passed: false,
-        duration_ms: elapsed_ms,
-        assertion_results,
-        request_info: Some(last.request_info),
-        response_info: Some(last.response_info),
-        error_category: Some(FailureCategory::Timeout),
-        response_status: Some(last.response_status),
-        response_summary: Some(last.response_summary),
-        captures_set: vec![],
-        location: step.location.clone(),
-        response_shape_mismatch: None,
-        ..Default::default()
-    })
+    let category = FailureCategory::Timeout;
+    Ok(last.failed_step(step, category, assertion_results, elapsed_ms))
+}
+
+fn elapsed_ms_since(started: std::time::Instant) -> u64 {
+    started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// The result of a polling step whose `fail_when` conditions, `met`, all
+/// passed on the attempt of `last`.
+fn poll_stopped_step(
+    step: &Step,
+    last: PollSnapshot,
+    met: &[AssertionResult],
+    elapsed_ms: u64,
+) -> StepResult {
+    let attempt = last.attempt_index + 1;
+    let met: Vec<String> = met
+        .iter()
+        .map(|a| format!("{} is {}", a.assertion, a.actual))
+        .collect();
+    let mut assertion_results = vec![AssertionResult::fail(
+        "poll",
+        "`fail_when` not met",
+        format!("met on attempt {attempt}"),
+        format!(
+            "Polling stopped on attempt {attempt} after {}: `fail_when` is met ({}). Last response: HTTP {}.",
+            crate::duration::format_ms(elapsed_ms),
+            met.join(", "),
+            last.response_summary
+        ),
+    )];
+    assertion_results.extend(last.unmet());
+    let category = FailureCategory::AssertionFailed;
+    last.failed_step(step, category, assertion_results, elapsed_ms)
 }
 
 /// Per-attempt state we need to carry across iterations so that a poll
@@ -4241,6 +4323,44 @@ struct PollSnapshot {
     /// this attempt; their `actual` field is the observed value at each
     /// JSONPath.
     until_results: Vec<AssertionResult>,
+}
+
+impl PollSnapshot {
+    /// The `until` conditions this attempt did not meet, for the report
+    /// to show the actual value of each. Those it met are left out: a
+    /// passed assertion under a failed poll would look confusing.
+    fn unmet(&self) -> impl Iterator<Item = AssertionResult> + '_ {
+        let unmet = self.until_results.iter().filter(|r| !r.passed);
+        unmet.cloned().map(|mut result| {
+            result.assertion = format!("poll final: {}", result.assertion);
+            result
+        })
+    }
+
+    /// The result of a poll that failed with this as its last attempt.
+    fn failed_step(
+        self,
+        step: &Step,
+        category: FailureCategory,
+        assertion_results: Vec<AssertionResult>,
+        elapsed_ms: u64,
+    ) -> StepResult {
+        StepResult {
+            name: step.name.clone(),
+            description: step.description.clone(),
+            debug: step.debug,
+            passed: false,
+            duration_ms: elapsed_ms,
+            assertion_results,
+            request_info: Some(self.request_info),
+            response_info: Some(self.response_info),
+            error_category: Some(category),
+            response_status: Some(self.response_status),
+            response_summary: Some(self.response_summary),
+            location: step.location.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 /// Run Lua script after HTTP step if `script:` field is present.
@@ -4375,9 +4495,19 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
         result.body = Some(interpolated);
     }
 
-    // Interpolate duration spec
-    if let Some(ref duration) = assertion.duration {
-        result.duration = Some(interpolation::interpolate(duration, ctx));
+    let text = |spec: &Option<String>| {
+        spec.as_ref()
+            .map(|spec| interpolation::interpolate(spec, ctx))
+    };
+    result.duration = text(&assertion.duration);
+    result.ttfb = text(&assertion.ttfb);
+    if let Some(ref certificate) = assertion.certificate {
+        result.certificate = Some(crate::model::CertificateAssertion {
+            expires_in: text(&certificate.expires_in),
+            subject: text(&certificate.subject),
+            issuer: text(&certificate.issuer),
+            dns_name: text(&certificate.dns_name),
+        });
     }
 
     if let Some(ref redirect) = assertion.redirect {
@@ -4395,7 +4525,7 @@ pub(crate) fn interpolate_assertion(assertion: &Assertion, ctx: &Context) -> Ass
 
 /// [`interpolate_assertion`], with every `{{ ... }}` reference it could
 /// not resolve: in header values, body assertion values (at any depth),
-/// the duration spec and the redirect URL.
+/// the duration, TTFB and certificate specs and the redirect URL.
 pub(crate) fn interpolate_assertion_checked(
     assertion: &Assertion,
     ctx: &Context,
@@ -4594,6 +4724,7 @@ where
     let mut test_deferred = Vec::new();
     let mut aborted = false;
     let mut report = StepByStepReport::default();
+    let contract = Contract::load(test_file, &base_dir)?;
     let file = FileEnv {
         env,
         test_file,
@@ -4603,6 +4734,8 @@ where
         cookies_enabled,
         base_dir: &base_dir,
         run_id: &run_id,
+        contract: contract.as_ref(),
+        recorder: None,
     };
 
     // Phase 1: setup
@@ -5601,6 +5734,8 @@ steps:
     fn record_redacted_capture_candidates_harvests_named_capture_values() {
         let response = http::HttpResponse {
             status: 200,
+            method: "GET".into(),
+            certificate: None,
             url: "http://example.com/final".to_string(),
             redirect_count: 0,
             headers: HashMap::new(),
@@ -5609,13 +5744,7 @@ steps:
             wire_bytes: 0,
             body: serde_json::json!({"token": "captured-secret"}),
             duration_ms: 0,
-            timings: http::ResponseTimings {
-                total_ms: 0,
-                ttfb_ms: 0,
-                body_read_ms: 0,
-                connect_ms: None,
-                tls_ms: None,
-            },
+            timings: http::ResponseTimings::default(),
         };
         let capture_map = IndexMap::from([(
             "session".to_string(),

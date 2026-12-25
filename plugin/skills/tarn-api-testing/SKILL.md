@@ -19,7 +19,9 @@ Tarn is a CLI-first API testing tool. Tests are declarative YAML files (`.tarn.y
 4. tarn inspect last FILE::TEST::STEP    # full context for ONE failure
 5. Patch tests or application code
 6. tarn rerun --failed                   # reruns only the failing subset
-7. tarn diff prev last                   # confirm fixed / new / persistent
+7. tarn coverage                         # OpenAPI operations and responses the latest run did not reach
+tarn coverage --format json --fail-under 80
+tarn diff prev last                   # confirm fixed / new / persistent
 8. Full report.json only when 3–6 are insufficient
 ```
 
@@ -64,9 +66,9 @@ This file covers the everyday loop. Read a reference only when the task needs it
 
 - `references/yaml-format.md`: every `.tarn.yaml` key.
 - `references/assertion-reference.md`: every assertion operator.
-- `references/advanced-features.md`: conditional captures and steps (`optional:`, `when:`, `if:` / `unless:`), includes, polling, named cookie jars, Lua, GraphQL, multipart, auth helpers, redirects, shell `command:` steps, parallel runs and fixtures.
+- `references/advanced-features.md`: conditional captures and steps (`optional:`, `when:`, `if:` / `unless:`), includes, polling, named cookie jars, Lua, GraphQL, multipart, auth helpers (OAuth2 included), OpenAPI checks and coverage, redirects, shell `command:` steps, parallel runs and fixtures.
 - `references/json-output.md`: the JSON report's schema.
-- `references/mcp-integration.md`: `tarn-mcp` setup and its 15 tools.
+- `references/mcp-integration.md`: `tarn-mcp` setup and its 16 tools.
 - `references/editor-lsp.md`: what `tarn-lsp` offers in an editor.
 
 ## Commands
@@ -126,9 +128,13 @@ tarn bench tests/ --all --export json=before.json        # every step, one table
 tarn bench tests/ --all --baseline before.json --fail-on-regression 20%
 tarn bench FILE --scenario TEST --duration 1m            # a whole test per virtual user
 tarn bench FILE --rate 20/s --duration 1m                # fixed request rate
+tarn bench FILE --stages 50/s:1m,200/s:1m -c 50 --fail-above-p95-ms 300   # how much load it takes
+tarn bench FILE --duration 30s --export html=bench.html  # a page with charts, for a person
 ```
 
-Exit 1 when a limit is not met, or when any request failed and no error-rate limit is set. Read `passed`, `gates[]`, `latency`, `errors[]`; with more than one step, `steps[]`. Load and limits can live in a `bench:` block (see `references/yaml-format.md`). Only benchmark a server the user owns or named.
+Exit 1 when a limit is not met, or when any request failed and no error-rate limit is set. Read `passed`, `gates[]`, `latency`, `errors[]`; with more than one step, `steps[]`. `stages[].passed` says up to which rate the limits hold; many `late` or `dropped` requests mean that `-c` is too low or the server too slow. `stopped` is why a run ended early (every request failed, or a limit broke with `--bail`). `server_timings` splits the time by the server's `Server-Timing` header.
+
+To compare two versions, use the same flags on both sides and `--repeat 5`: the medians of the runs are compared, so noise does not look like a regression. Load and limits can live in a `bench:` block (see `references/yaml-format.md`). Only benchmark a server the user owns or named.
 
 ### Output formats for agents vs humans
 
@@ -152,7 +158,7 @@ When stdout is not a TTY and no `--format` is set, tarn auto-selects `llm` so pi
 - `--select FILE[::TEST[::STEP]]` narrows a run to specific files, tests, or steps. Repeatable — multiple selectors union. ANDs with `--tag`. `STEP` accepts either a step name or a 0-based integer index. Step-level selection runs ONLY that step with no prior steps, so any captures produced by earlier steps will be unset — prefer test-level selectors for chained flows and reserve step-level selection for isolated smoke checks.
 - `--test-filter NAME` / `--step-filter NAME-OR-INDEX` apply a wildcard selector across every discovered file — shorter than `--select` when you want the same filter everywhere.
 - A filter (`--tag`, `--select`, `--test-filter`, `--step-filter`) that matches no test fails the run with exit code 2 and `no tests matched ...` on stderr; check names with `tarn list`. Pass `--pass-with-no-tests` only when an empty run is expected.
-- A named test with `cases:` (a list of parameter mappings) or `matrix:` (lists whose every combination runs) runs once per set, as tests named `TEST [k=v, ...]` with `case_of: TEST` in reports; `{{ params.NAME }}` in the test takes the set's value (typed when it is the whole string). `--select FILE::TEST` runs every case.
+- A named test with `cases:` (a list of parameter mappings, or `{ file: users.csv }` for the rows of a CSV or JSON file) or `matrix:` (lists whose every combination runs) runs once per set, as tests named `TEST [k=v, ...]` with `case_of: TEST` in reports; `{{ params.NAME }}` in the test takes the set's value (typed when it is the whole string; CSV values are text, so write `"{{ params.status | to_int }}"`). `--select FILE::TEST` runs every case.
 - A named test marked `skip: true` (or `skip: "reason"`) does not run; `only: true` on some tests of a file runs just those. Their steps report `failure_category: skipped_by_mark` with `passed: true`. `--forbid-only` makes a run with any `only:` exit 2, for CI.
 - `--ndjson` streams one JSON event per line on stdout: `file_started`, `step_started` and `step_finished` as each step starts and ends (with `phase: setup|test|test_teardown|teardown`), `test_finished`, `file_finished`, and a final `done` event carrying the aggregated summary. Failing `step_finished` events include `failure_category`, `error_code`, and `assertion_failures`. In parallel mode each file's events are emitted atomically on `file_finished` to avoid interleaving across files. `--ndjson` composes with `--format json=path` to write a final report to a file while streaming events on stdout. It collides with any other structured format that would also write to stdout — pick one stdout consumer.
 
@@ -312,6 +318,9 @@ assert:
   status: "2xx"                            # range shorthand
   status: { in: [200, 201] }              # set
   duration: "< 500ms"                      # response time
+  ttfb: "< 200ms"                          # time to first byte
+  openapi: true                            # matches the file's `openapi:` document
+  certificate: { expires_in: ">= 30d" }    # TLS certificate
   headers:
     content-type: "application/json"       # exact
     x-request-id: 'matches "^[a-f0-9-]+"' # regex
@@ -397,6 +406,7 @@ See `references/json-output.md` for the full schema.
 | `skipped_by_mark` | The step's test is marked `skip:`, or another test of the file is marked `only:` | Intentional; `passed: true`. Remove the mark to run it; never leave `only:` in a commit (`tarn run --forbid-only` catches it) |
 | `skipped_by_policy` | Shell `command:` step skipped because the run was not granted `--allow-exec` | Intentional security default; pass `--allow-exec` (CLI) or set `allow_exec: true` in `tarn.config.yaml` once the file is trusted |
 | `command_failed` | Shell `command:` step exited non-zero, was killed, or its `stdout_regex` capture missed | Inspect the failure message for the exit code / signal / regex pattern; rerun the script manually to reproduce |
+| `auth_failed` | The token endpoint of `auth: { oauth2: ... }` refused | Read its error in the message; fix the credentials or `grant_type`, not the test |
 
 ### Diagnosis Loop (structured report, step level)
 
@@ -483,7 +493,7 @@ Shape drift is disproportionately common on mutation endpoints. Use these defaul
 
 ## MCP Integration
 
-`tarn-mcp` exposes the same loop as tools: `tarn_validate`, `tarn_run` (or `tarn_run_agent`), `tarn_last_root_causes` / `tarn_last_failures`, `tarn_inspect`, `tarn_rerun_failed`, `tarn_fix_plan`, plus `tarn_list`, `tarn_lint`, `tarn_report`, `tarn_get_run_artifacts`, `tarn_impact`, `tarn_scaffold` and `tarn_pack_context`. `tarn_run` returns `{run_id, exit_code, workspace_root, report_mode, report, artifacts}`; with the default `report_mode: "agent"`, `report` is the compact root-cause-first report, and the full report stays on disk at `artifacts.report`. pi has no native MCP and uses this skill with the `tarn` CLI.
+`tarn-mcp` exposes the same loop as tools: `tarn_validate`, `tarn_run` (or `tarn_run_agent`), `tarn_last_root_causes` / `tarn_last_failures`, `tarn_inspect`, `tarn_rerun_failed`, `tarn_fix_plan`, plus `tarn_list`, `tarn_lint`, `tarn_report`, `tarn_coverage`, `tarn_get_run_artifacts`, `tarn_impact`, `tarn_scaffold` and `tarn_pack_context`. `tarn_run` returns `{run_id, exit_code, workspace_root, report_mode, report, artifacts}`; with the default `report_mode: "agent"`, `report` is the compact root-cause-first report, and the full report stays on disk at `artifacts.report`. pi has no native MCP and uses this skill with the `tarn` CLI.
 
 See `references/mcp-integration.md` for setup and every tool's parameters, and `editors/codex/`, `editors/opencode/` and `editors/pi/` for per-agent kits.
 

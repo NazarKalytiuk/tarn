@@ -93,6 +93,15 @@ impl Project {
             (own, project) => own.or_else(|| project.clone()),
         };
 
+        if defaults.openapi.is_none() {
+            defaults.openapi = project_defaults.openapi;
+        }
+
+        if test_file.openapi.is_none() {
+            let document = self.config.openapi.as_ref();
+            test_file.openapi =
+                document.map(|path| self.root_dir.join(path).to_string_lossy().into_owned());
+        }
         if test_file.redaction.is_none() {
             test_file.redaction = self.config.redaction.clone();
         }
@@ -385,6 +394,7 @@ mod tests {
             description: None,
             tags: vec![],
             openapi_operation_ids: None,
+            openapi: None,
             env: Default::default(),
             redaction: None,
             defaults: Some(Defaults {
@@ -400,6 +410,7 @@ mod tests {
                 delay: None,
                 compressed: None,
                 bench: None,
+                openapi: None,
             }),
             setup: vec![],
             teardown: vec![],
@@ -418,6 +429,7 @@ mod tests {
             retries: 2,
             parallel: true,
             defaults: None,
+            openapi: None,
             redaction: None,
             environments: Default::default(),
             proxy: None,
@@ -447,6 +459,7 @@ mod tests {
             description: None,
             tags: vec![],
             openapi_operation_ids: None,
+            openapi: None,
             env: Default::default(),
             redaction: None,
             defaults: Some(Defaults {
@@ -462,6 +475,7 @@ mod tests {
                 delay: None,
                 compressed: None,
                 bench: None,
+                openapi: None,
             }),
             setup: vec![],
             teardown: vec![],
@@ -479,6 +493,7 @@ mod tests {
             timeout: 1234,
             retries: 2,
             parallel: false,
+            openapi: Some("api/openapi.yaml".into()),
             defaults: Some(crate::config::ProjectDefaults {
                 headers: [("X-Project".into(), "1".into())].into(),
                 connect_timeout: Some(250),
@@ -531,6 +546,7 @@ mod tests {
             retries: 0,
             parallel: false,
             defaults: None,
+            openapi: None,
             redaction: None,
             environments: Default::default(),
             proxy: Some("http://project-proxy:8080".into()),
@@ -574,6 +590,7 @@ mod tests {
             retries: 0,
             parallel: false,
             defaults: None,
+            openapi: None,
             redaction: None,
             environments: Default::default(),
             proxy: Some("http://project-proxy:8080".into()),

@@ -1,8 +1,14 @@
 use crate::assert::types::RunResult;
 
+/// JSON that is safe inside a `<script>`: text such as `</script>` in a
+/// response must not end it. `<` is only ever part of a JSON string.
+pub fn embed_json(json: &str) -> String {
+    json.replace('<', "\\u003c")
+}
+
 /// Render test results as a self-contained HTML dashboard.
 pub fn render(result: &RunResult) -> String {
-    let json_data = super::json::render(result);
+    let json_data = embed_json(&super::json::render(result));
     format!(
         r##"<!DOCTYPE html>
 <html lang="en">
@@ -823,6 +829,18 @@ mod tests {
     use super::*;
     use crate::assert::types::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn text_of_the_results_cannot_end_the_script() {
+        let mut run = make_passing_run();
+        let hostile = "</script><script>alert(1)</script>";
+        run.file_results[0].name = hostile.into();
+        let page = render(&run);
+        assert_eq!(page.matches("</script>").count(), 2, "only our own");
+        let shown: serde_json::Value =
+            serde_json::from_str(&embed_json(&serde_json::to_string(hostile).unwrap())).unwrap();
+        assert_eq!(shown, hostile, "the text itself is unchanged");
+    }
 
     fn make_passing_run() -> RunResult {
         RunResult {

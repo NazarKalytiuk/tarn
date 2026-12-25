@@ -11649,7 +11649,7 @@ steps:
     let failure = &step["assertions"]["failures"][0];
     let message = failure["message"].as_str().unwrap();
     assert!(
-        message.contains("(interval: 40ms, timeout: 200ms). Last response: HTTP 200"),
+        message.contains("(interval: 40ms, timeout: 200ms). Last response: HTTP 200 OK: "),
         "{message}"
     );
     // 200ms of 40ms waits leaves room for at most six attempts.

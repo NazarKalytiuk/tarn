@@ -99,6 +99,9 @@ Wait for async operations:
     until:
       body:
         "$.status": "completed"
+    fail_when:                     # optional: stop and fail at once
+      body:
+        "$.status": "failed"
     interval: "2s"
     max_attempts: 10
 ```
@@ -189,6 +192,22 @@ defaults:
       password: "{{ env.api_pass }}"
 ```
 
+With `oauth2`, Tarn gets the token itself, shares it between steps and files, renews it before it expires, and masks it in reports:
+
+```yaml
+defaults:
+  auth:
+    oauth2:
+      token_url: "{{ env.auth_url }}/oauth/token"
+      client_id: "{{ env.client_id }}"
+      client_secret: "{{ env.client_secret }}"
+      scope: "users:read"          # optional, as are audience and params: { ... }
+      # grant_type: password       # with username / password; default client_credentials
+      # client_auth: body          # client in the form instead of Authorization: Basic
+```
+
+Do not write a login step where this fits. A refused token is `failure_category: auth_failed`.
+
 `defaults:` apply to every step, setup included. A token the file captures itself (from a login step) goes on each request that needs it, since the login runs before the capture exists:
 
 ```yaml
@@ -198,6 +217,12 @@ request:
   auth:
     bearer: "{{ capture.token }}"
 ```
+
+### OpenAPI Checks and Coverage
+
+Set `openapi: openapi.yaml` in `tarn.config.yaml` (or at the top of a test file) and `defaults: { openapi: true }` to check every response against the document. Steps opt out with `assert: { openapi: false }` or name the operation with `assert: { openapi: operationId }`.
+
+To find what still needs a test, run the whole suite, then `tarn coverage --format json`: `documents[].details[]` has `covered`, `uncovered_responses` and `undocumented_statuses` per operation. `tarn scaffold --from-openapi SPEC --op-id ID` writes the skeleton of a missing one. When a response does not match, decide whether the API or the document is wrong; do not turn the check off to get a pass.
 
 ### Redirect Assertions
 

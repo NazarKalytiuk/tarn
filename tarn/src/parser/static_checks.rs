@@ -7,10 +7,12 @@ use super::{
     mapping_value, steps_with_paths, visit_step_templates, Issues, STEP_CONTAINER_KEYS,
     TEST_STEP_KEYS,
 };
-use crate::model::{Assertion, CaptureSpec, Step, TestFile};
+use crate::model::{Assertion, CaptureSpec, OpenApiAssertion, Step, TestFile};
+use crate::openapi::contract::{document_path, request_problem};
+use crate::openapi::Spec;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// Step keys whose templates are not checked with the step's own:
 /// `if:` / `unless:` may name a capture that is not set yet, as they
@@ -263,8 +265,12 @@ fn script_captures(script: &str) -> Captures {
 /// read relative to.
 pub(super) fn pattern_issues(tf: &TestFile, base_dir: &Path) -> Vec<super::Issue> {
     let mut issues = Issues::default();
+    let spec = check_openapi_document(tf, base_dir, &mut issues);
     for (at, step) in steps_with_paths(tf) {
         check_step_patterns(step, &at, base_dir, &mut issues);
+        if let Ok(spec) = &spec {
+            check_openapi_requests(step, &at, spec.as_deref(), &mut issues);
+        }
         if let Some(bench) = &step.bench {
             check_bench_data(bench, &format!("{at}.bench"), base_dir, &mut issues);
         }
@@ -273,6 +279,45 @@ pub(super) fn pattern_issues(tf: &TestFile, base_dir: &Path) -> Vec<super::Issue
         check_bench_data(bench, "root.defaults.bench", base_dir, &mut issues);
     }
     issues.found
+}
+
+/// The OpenAPI document of the file, if it has one. One that cannot be
+/// used is reported, and what steps ask of it is then not checked.
+fn check_openapi_document(
+    tf: &TestFile,
+    base_dir: &Path,
+    issues: &mut Issues,
+) -> Result<Option<Arc<Spec>>, ()> {
+    let spec = document_path(tf.openapi.as_deref(), base_dir)
+        .map(|path| Spec::load(&path))
+        .transpose();
+    let by_default = tf.defaults.as_ref().and_then(|d| d.openapi);
+    match spec {
+        Ok(spec) => {
+            let asked = by_default.map(OpenApiAssertion::Check);
+            if let Some(problem) = request_problem(asked.as_ref(), spec.as_deref()) {
+                let at = "root.defaults.openapi";
+                issues.push(at, format!("{at} {problem}"));
+            }
+            Ok(spec)
+        }
+        Err(error) => {
+            issues.push("root.openapi", error.to_string());
+            Err(())
+        }
+    }
+}
+
+fn check_openapi_requests(step: &Step, at: &str, spec: Option<&Spec>, issues: &mut Issues) {
+    let own = step.assertions.iter().map(|a| ("assert".to_string(), a));
+    let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+    let polled = polled.map(|(key, condition)| (format!("poll.{key}"), condition));
+    for (block, assertion) in own.chain(polled) {
+        if let Some(problem) = request_problem(assertion.openapi.as_ref(), spec) {
+            let at = format!("{at}.{block}.openapi");
+            issues.push(&at, format!("{at} {problem}"));
+        }
+    }
 }
 
 /// The data file of a `bench:` block loads and has rows.
@@ -294,7 +339,9 @@ fn check_step_patterns(step: &Step, at: &str, base_dir: &Path, issues: &mut Issu
         check_assertion_patterns(assertions, &format!("{at}.assert"), base_dir, issues);
     }
     if let Some(poll) = &step.poll {
-        check_assertion_patterns(&poll.until, &format!("{at}.poll.until"), base_dir, issues);
+        for (key, condition) in poll.conditions() {
+            check_assertion_patterns(condition, &format!("{at}.poll.{key}"), base_dir, issues);
+        }
     }
     for (name, spec) in &step.capture {
         let capture_at = format!("{at}.capture.{name}");
@@ -323,7 +370,51 @@ fn check_step_patterns(step: &Step, at: &str, base_dir: &Path, issues: &mut Issu
     }
 }
 
+/// The specs an assertion would fail on whatever the response.
+fn check_assertion_specs(assertion: &Assertion, at: &str, issues: &mut Issues) {
+    use crate::assert::{certificate, duration};
+
+    let certificate = assertion.certificate.as_ref();
+    let expires_in = certificate.and_then(|c| c.expires_in.as_ref());
+    for (key, spec, problem) in [
+        (
+            "duration",
+            assertion.duration.as_ref(),
+            duration::spec_problem as fn(&str) -> Option<String>,
+        ),
+        ("ttfb", assertion.ttfb.as_ref(), duration::spec_problem),
+        (
+            "certificate.expires_in",
+            expires_in,
+            certificate::expires_in_problem,
+        ),
+    ] {
+        let Some(spec) = spec.filter(|spec| !spec.contains("{{")) else {
+            continue;
+        };
+        if let Some(problem) = problem(spec) {
+            issues.push(
+                format!("{at}.{key}"),
+                format!("invalid {key} '{spec}': {problem}"),
+            );
+        }
+    }
+    for (key, spec) in [
+        ("subject", certificate.and_then(|c| c.subject.as_ref())),
+        ("issuer", certificate.and_then(|c| c.issuer.as_ref())),
+    ] {
+        if let Some(pattern) = spec.and_then(|spec| spec.strip_prefix("matches ")) {
+            check_regex(
+                pattern.trim_matches('"'),
+                &format!("{at}.certificate.{key}"),
+                issues,
+            );
+        }
+    }
+}
+
 fn check_assertion_patterns(assertion: &Assertion, at: &str, base_dir: &Path, issues: &mut Issues) {
+    check_assertion_specs(assertion, at, issues);
     for (path, expected) in assertion.body.iter().flatten() {
         let path_at = format!("{at}.body.{path}");
         check_jsonpath(path, &path_at, issues);
@@ -417,6 +508,43 @@ fn check_schema(schema: &serde_yaml::Value, what: &str, at: &str, issues: &mut I
 mod tests {
     use crate::parser::{static_problems, Problem};
     use std::path::Path;
+
+    #[test]
+    fn specs_no_response_can_satisfy_are_reported_at_their_key() {
+        let source = r#"
+name: f
+steps:
+  - name: s
+    request: { method: GET, url: https://x }
+    assert:
+      duration: 500ms
+      ttfb: "< soon"
+      certificate:
+        expires_in: ">= 30"
+        subject: 'matches "("'
+        issuer: 'matches "ok"'
+  - name: templated
+    request: { method: GET, url: https://x }
+    assert:
+      ttfb: "< {{ env.budget }}"
+      certificate: { expires_in: "{{ env.left }}" }
+"#;
+        let problems = static_problems(source, Path::new("t.tarn.yaml"));
+        let found: Vec<(usize, &str)> = problems
+            .iter()
+            .map(|p| (p.position.unwrap().0, p.message.as_str()))
+            .collect();
+        assert_eq!(found.len(), 4, "{found:?}");
+        for ((line, message), (expected_line, expected)) in found.iter().zip([
+            (7, "invalid duration '500ms': Must start with"),
+            (8, "invalid ttfb '< soon': "),
+            (10, "invalid certificate.expires_in '>= 30': "),
+            (11, "invalid regex '(': "),
+        ]) {
+            assert_eq!(*line, expected_line, "{message}");
+            assert!(message.starts_with(expected), "{message}");
+        }
+    }
 
     fn problems(yaml: &str) -> Vec<Problem> {
         static_problems(yaml, Path::new("test.tarn.yaml"))

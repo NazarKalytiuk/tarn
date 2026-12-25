@@ -25,6 +25,7 @@ pub struct Logged {
     pub at: Instant,
     /// `GET /path?query`
     pub line: String,
+    pub authorization: String,
 }
 
 #[derive(Default)]
@@ -33,6 +34,8 @@ struct Api {
     users: AtomicU64,
     orders: AtomicU64,
     flaky: AtomicU64,
+    tokens: AtomicU64,
+    jobs: AtomicU64,
 }
 
 /// The API and a directory for test files.
@@ -45,16 +48,51 @@ pub struct Bed {
 
 impl Bed {
     pub fn new() -> Self {
+        Self::serve(None)
+    }
+
+    /// The API over HTTPS, with a self-signed certificate for `localhost`
+    /// that is valid for `days` more days and is in the file `ca.pem`.
+    pub fn https(days: i64) -> Self {
+        Self::serve(Some(days))
+    }
+
+    fn serve(certificate_days: Option<i64>) -> Self {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let api = Arc::new(Api::default());
         let app = Router::new().fallback(answer).with_state(api.clone());
-        let listener = runtime
-            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-            .unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        runtime.spawn(async move { axum::serve(listener, app).await });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = TempDir::new().unwrap();
+        let base = match certificate_days {
+            None => {
+                runtime.spawn(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, app).await
+                });
+                format!("http://127.0.0.1:{port}")
+            }
+            Some(days) => {
+                let (certificate, key) = self_signed(days);
+                std::fs::write(dir.path().join("ca.pem"), &certificate).unwrap();
+                runtime.spawn(async move {
+                    let config = axum_server::tls_rustls::RustlsConfig::from_pem(
+                        certificate.into_bytes(),
+                        key.into_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                    axum_server::from_tcp_rustls(listener, config)
+                        .unwrap()
+                        .serve(app.into_make_service())
+                        .await
+                });
+                format!("https://localhost:{port}")
+            }
+        };
         Self {
-            dir: TempDir::new().unwrap(),
+            dir,
             base,
             api,
             _runtime: runtime,
@@ -108,6 +146,20 @@ impl Bed {
     }
 }
 
+/// A certificate for `localhost` and its key, in PEM.
+fn self_signed(days: i64) -> (String, String) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let mut params = rcgen::CertificateParams::new(vec!["localhost".to_string()]).unwrap();
+    let mut name = rcgen::DistinguishedName::new();
+    name.push(rcgen::DnType::CommonName, "tarn test");
+    params.distinguished_name = name;
+    // Half an hour more, so that the whole days do not run out meanwhile.
+    let left = Duration::from_secs(days as u64 * 86_400 + 1_800);
+    params.not_after = (std::time::SystemTime::now() + left).into();
+    let key = rcgen::KeyPair::generate().unwrap();
+    (params.self_signed(&key).unwrap().pem(), key.serialize_pem())
+}
+
 pub fn read(output: Output) -> (i32, String, String) {
     (
         output.status.code().unwrap_or(-1),
@@ -121,6 +173,7 @@ async fn answer(State(api): State<Arc<Api>>, request: Request) -> Response {
     api.log.lock().unwrap().push(Logged {
         at: Instant::now(),
         line: format!("{} {}", request.method(), target),
+        authorization: header_text(request.headers(), "authorization"),
     });
     let headers = request.headers();
     let parts: Vec<&str> = target.trim_start_matches('/').split(['/', '?']).collect();
@@ -159,6 +212,37 @@ async fn answer(State(api): State<Arc<Api>>, request: Request) -> Response {
         (&Method::POST, ["orders"]) => {
             let id = api.orders.fetch_add(1, Ordering::SeqCst) + 1;
             (StatusCode::CREATED, Json(json!({"id": id}))).into_response()
+        }
+        // A new token per request, valid for the seconds in the path.
+        (&Method::POST, ["token", seconds]) => {
+            let token = format!("token-{}", api.tokens.fetch_add(1, Ordering::SeqCst) + 1);
+            let seconds: u64 = seconds.parse().unwrap();
+            Json(json!({"access_token": token, "token_type": "Bearer", "expires_in": seconds}))
+                .into_response()
+        }
+        (&Method::POST, ["refuse"]) => {
+            let body = json!({"error": "invalid_client", "error_description": "not s3cret"});
+            (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+        }
+        // A job in the states of the path, one per request; the last stays.
+        (_, ["job", states]) => {
+            let states: Vec<&str> = states.split(',').collect();
+            let seen = api.jobs.fetch_add(1, Ordering::SeqCst) as usize;
+            let state = states[seen.min(states.len() - 1)];
+            Json(json!({"state": state, "attempt": seen + 1})).into_response()
+        }
+        // Only with a token of this endpoint.
+        (_, ["secured", ..]) => {
+            if header_text(headers, "authorization").starts_with("Bearer token-") {
+                Json(json!({"ok": true})).into_response()
+            } else {
+                StatusCode::UNAUTHORIZED.into_response()
+            }
+        }
+        // How long the server says it took, with `-` for a space.
+        (_, ["timed", value]) => {
+            let value = value.replace('-', " ").replace("%22", "\"");
+            ([("server-timing", value)], Json(json!({"ok": true}))).into_response()
         }
         (_, ["compressed", encoding]) => compressed(encoding, headers),
         _ => Json(json!({"path": target})).into_response(),

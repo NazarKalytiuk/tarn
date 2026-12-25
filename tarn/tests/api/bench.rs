@@ -92,8 +92,8 @@ fn requests_that_time_out_are_timed_and_fail_a_latency_gate() {
         "100",
     ]);
     assert_eq!(code, 1, "{report}");
-    let shortest = report["failed_latency"]["min_ms"].as_u64().unwrap();
-    assert!((140..2000).contains(&shortest), "{report}");
+    let shortest = report["failed_latency"]["min_ms"].as_f64().unwrap();
+    assert!((140.0..2000.0).contains(&shortest), "{report}");
     let gates = report["gates"].as_array().unwrap();
     let latency = gates
         .iter()
@@ -288,6 +288,18 @@ fn run_ignores_the_bench_block_and_validate_checks_it() {
         ("mix: { a: 1 }", "defaults"),
         ("data: { file: gone.csv }", "gone.csv"),
         ("data: { path: x.csv }", "path"),
+        ("stages: [{ rate: 5/s, for: soon }]", "bench.stages[0]"),
+        ("stages: [{ rate: 5/s, time: 5s }]", "time"),
+        (
+            "stages: [{ rate: 5/s, for: 5s }], requests: 5",
+            "bench.stages",
+        ),
+        ("server_timing: { db: { p75: '< 5ms' } }", "p75"),
+        (
+            "server_timing: { db: { p95: 5ms } }",
+            "bench.server_timing.db.p95",
+        ),
+        ("repeat: 0", "bench.repeat"),
     ] {
         let step = one_step("/ok", &format!("    bench: {{ {block} }}\n"));
         let file = bed.file("bad.tarn.yaml", &step);
@@ -318,6 +330,14 @@ fn a_bad_flag_is_an_error_before_anything_is_sent() {
         &["--scenario", "nope"],
         &["--export", "xml=out.xml"],
         &["--export", "raw"],
+        &["--repeat", "0"],
+        &["--stages", "50/s"],
+        &["--stages", "50/s:1s,fast:1s"],
+        &["--stages", "50/s:1s", "-n", "5"],
+        &["--stages", "50/s:1s", "--rate", "5/s"],
+        &["--fail-above-p95-ms", "-1"],
+        &["--fail-above-p99-ms", "slow"],
+        &["--regression-floor", "some"],
         &["--all", "--step", "1"],
     ] {
         let (code, _, stderr) = bed.tarn(&[&["bench", &file][..], args].concat());
@@ -571,9 +591,9 @@ fn a_slow_server_shows_as_late_requests_and_growing_latency() {
     assert_eq!(rate["late"].as_u64().unwrap(), sent - 1, "{rate}");
     assert_eq!(rate["dropped"].as_u64().unwrap(), 10 - sent, "{rate}");
     assert!(rate["achieved_rps"].as_f64().unwrap() < 8.0, "{rate}");
-    let waited = report["latency"]["max_ms"].as_u64().unwrap();
-    let served = report["timings"]["total"]["median_ms"].as_u64().unwrap();
-    assert!(waited >= served + 150, "{report}");
+    let waited = report["latency"]["max_ms"].as_f64().unwrap();
+    let served = report["timings"]["total"]["median_ms"].as_f64().unwrap();
+    assert!(waited >= served + 150.0, "{report}");
 }
 
 // ---- #65: scenarios ----
@@ -749,8 +769,8 @@ fn results_come_with_a_time_series_and_a_line_per_request() {
         .sum();
     assert_eq!(sum, total);
     assert_eq!(intervals[1]["start_ms"], 200);
-    assert!(intervals[1]["p95_ms"].as_u64().unwrap() >= 40);
-    assert!(report["latency"]["p90_ms"].as_u64().unwrap() >= 40);
+    assert!(intervals[1]["p95_ms"].as_f64().unwrap() >= 40.0);
+    assert!(report["latency"]["p90_ms"].as_f64().unwrap() >= 40.0);
     assert!(
         report["latency"].get("p999_ms").is_none(),
         "too few requests"
@@ -761,9 +781,9 @@ fn results_come_with_a_time_series_and_a_line_per_request() {
     assert!(lines
         .next()
         .unwrap()
-        .starts_with("elapsed_ms,file,test,step,status,"));
+        .starts_with("elapsed_ms,file,test,step,data_row,status,"));
     assert_eq!(lines.clone().count() as u64, total);
-    assert!(lines.all(|line| line.contains(",only,200,true,")), "{raw}");
+    assert!(lines.all(|line| line.contains(",only,,200,true,")), "{raw}");
 }
 
 #[test]
@@ -772,8 +792,8 @@ fn many_requests_give_the_999th_percentile() {
     let file = bed.file("a.tarn.yaml", &one_step("/ok", ""));
     let (_, report) = bed.json(&["bench", &file, "-n", "1000", "-c", "20"]);
     let latency = &report["latency"];
-    assert!(latency["p999_ms"].as_u64() >= latency["p99_ms"].as_u64());
-    assert!(latency["p999_ms"].is_u64(), "{latency}");
+    assert!(latency["p999_ms"].as_f64() >= latency["p99_ms"].as_f64());
+    assert!(latency["p999_ms"].is_f64(), "{latency}");
 }
 
 #[test]
@@ -802,4 +822,353 @@ steps:
         !shown.contains("s3cret") && !shown.contains("p1n"),
         "{shown}"
     );
+}
+
+// ---- fractions of a millisecond ----
+
+#[test]
+fn latencies_below_a_millisecond_are_measured_and_limited() {
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", &one_step("/ok", ""));
+    let (code, report) = bed.json(&["bench", &file, "-n", "50", "-c", "1"]);
+    assert_eq!(code, 0, "{report}");
+    let latency = &report["latency"];
+    let digits = [
+        &latency["min_ms"],
+        &latency["median_ms"],
+        &latency["max_ms"],
+    ];
+    assert!(
+        digits.iter().any(|ms| ms.as_f64().unwrap().fract() != 0.0),
+        "{latency}"
+    );
+    assert!(latency["min_ms"].as_f64().unwrap() > 0.0, "{latency}");
+
+    let limit = ["--fail-above-p95-ms", "0.001"];
+    let (code, report) = bed.json(&[&["bench", &file][..], &limit].concat());
+    assert_eq!(code, 1);
+    assert_eq!(report["gates"][0]["expected"], "<= 0.001");
+    let step = one_step("/ok", "    bench: { requests: 5, p50: '< 0.001ms' }\n");
+    let file = bed.file("b.tarn.yaml", &step);
+    assert_eq!(bed.json(&["bench", &file]).0, 1);
+}
+
+#[test]
+fn a_few_milliseconds_more_are_a_regression() {
+    // The floor used to be 10 ms: five times slower passed.
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", &one_step("/sleep/{{ env.ms }}", ""));
+    let bench = |ms: &str, more: &[&str]| {
+        let ms = format!("ms={ms}");
+        let args = ["bench", &file, "-n", "20", "-c", "2", "--var", &ms];
+        bed.json(&[&args[..], more].concat()).0
+    };
+    assert_eq!(bench("2", &["--export", "json=before.json"]), 0);
+    let limit = ["--baseline", "before.json", "--fail-on-regression", "50%"];
+    assert_eq!(bench("10", &limit), 1);
+    let floor = [&limit[..], &["--regression-floor", "1s"]].concat();
+    assert_eq!(bench("10", &floor), 0);
+}
+
+// ---- repeated runs ----
+
+#[test]
+fn a_repeated_benchmark_measures_each_run_after_one_setup_and_warm_up() {
+    let bed = Bed::new();
+    let setup = "setup:\n  - name: hi\n    request: { method: POST, url: 'BASE/hi' }\n";
+    let step = one_step("/ok", &format!("    bench: {{ repeat: 3 }}\n{setup}"));
+    let file = bed.file("a.tarn.yaml", &step);
+    let args = ["-n", "4", "--warmup", "2", "--export", "raw=raw.csv"];
+    let (code, report) = bed.json(&[&["bench", &file][..], &args].concat());
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["total_requests"], 12);
+    assert_eq!(report["warmup"]["requests"], 2);
+    let runs = report["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3, "{report}");
+    assert!(runs.iter().all(|run| run["total_requests"] == 4));
+    let mut p95: Vec<f64> = runs.iter().map(|r| r["p95_ms"].as_f64().unwrap()).collect();
+    p95.sort_by(f64::total_cmp);
+    assert_eq!(
+        report["latency"]["p95_ms"], p95[1],
+        "the median of the runs"
+    );
+    let lines = bed.take_lines();
+    assert_eq!(lines.iter().filter(|line| *line == "POST /hi").count(), 1);
+    assert_eq!(lines.len(), 1 + 2 + 12);
+
+    let raw = std::fs::read_to_string(bed.path("raw.csv")).unwrap();
+    let times: Vec<u64> = raw
+        .lines()
+        .skip(1)
+        .map(|line| line.split(',').next().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(times.len(), 12, "the warm-up is left out");
+    assert!(times.is_sorted(), "one run after another: {times:?}");
+
+    let (_, report) = bed.json(&["bench", &file, "-n", "4", "--repeat", "1"]);
+    assert!(report.get("runs").is_none(), "{report}");
+}
+
+#[test]
+fn a_mix_is_repeated_as_a_whole() {
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", SCENARIO);
+    let (code, report) = bed.json(&["bench", &file, "--mix", "-n", "8", "--repeat", "2"]);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(report["total"]["runs"].as_array().unwrap().len(), 2);
+    let runs: Vec<_> = report["scenarios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["completed"].as_u64().unwrap())
+        .collect();
+    assert_eq!(runs, [4, 12], "{report}");
+}
+
+// ---- stopping early ----
+
+#[test]
+fn a_run_in_which_everything_fails_is_given_up() {
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", &one_step("/status/503", ""));
+    let args = ["bench", &file, "--duration", "60s", "--repeat", "3"];
+    let begun = std::time::Instant::now();
+    let (code, report) = bed.json(&args);
+    assert_eq!(code, 1, "{report}");
+    assert!(begun.elapsed() < Duration::from_secs(20), "{report}");
+    let stopped = report["stopped"].as_str().unwrap();
+    assert!(stopped.ends_with(" requests failed"), "{stopped}");
+    assert!(report["errors"][0].as_str().unwrap().contains("HTTP 503"));
+    assert_eq!(report["interrupted"], false);
+    let sent = report["total_requests"].as_u64().unwrap();
+    assert!((100..150).contains(&sent), "{report}");
+    assert!(report.get("runs").is_none(), "the other runs did not begin");
+
+    let (code, _, stderr) = bed.tarn(&["bench", &file, "--warmup", "60s", "-n", "5"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(stderr.contains("warm-up requests failed"), "{stderr}");
+
+    let file = bed.file(
+        "b.tarn.yaml",
+        &SCENARIO.replace("BASE/login", "BASE/status/503"),
+    );
+    let (code, text, _) = bed.tarn(&["bench", &file, "--mix", "--duration", "60s"]);
+    assert_eq!(code, 1);
+    assert!(text.contains("Stopped early"), "{text}");
+}
+
+#[test]
+fn failures_that_a_limit_allows_do_not_stop_the_run() {
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", &one_step("/status/503", ""));
+    let allowed = ["--fail-above-error-rate", "100"];
+    let (code, report) = bed.json(&[&["bench", &file, "-n", "300"][..], &allowed].concat());
+    assert_eq!((code, &report["total_requests"]), (0, &json!(300)));
+
+    // One success is enough to go on, too.
+    let file = bed.file("b.tarn.yaml", &one_step("/flaky/2", ""));
+    let (code, report) = bed.json(&["bench", &file, "-n", "300"]);
+    assert_eq!((code, &report["total_requests"]), (1, &json!(300)));
+}
+
+#[test]
+fn bail_stops_at_the_first_broken_limit() {
+    let bed = Bed::new();
+    let limits = "    bench: { bail: true, p95: '< 5ms' }\n";
+    let file = bed.file("a.tarn.yaml", &one_step("/sleep/20", limits));
+    let begun = std::time::Instant::now();
+    let (code, report) = bed.json(&["bench", &file, "--duration", "60s"]);
+    assert_eq!(code, 1, "{report}");
+    assert!(begun.elapsed() < Duration::from_secs(20), "{report}");
+    let stopped = report["stopped"].as_str().unwrap();
+    assert!(
+        stopped.starts_with("latency_p95_ms of 'only' was "),
+        "{stopped}"
+    );
+    assert!(stopped.ends_with("not < 5"), "{stopped}");
+
+    // Without it the run goes on, and so does one that keeps its limits.
+    let step = limits.replace("bail: true, ", "");
+    let file = bed.file("b.tarn.yaml", &one_step("/sleep/20", &step));
+    let args = ["bench", &file, "--duration", "1500ms"];
+    let (code, report) = bed.json(&args);
+    assert_eq!((code, report.get("stopped")), (1, None));
+    let file = bed.file("c.tarn.yaml", &one_step("/sleep/20", ""));
+    let args = [
+        "--duration",
+        "1500ms",
+        "--bail",
+        "--fail-above-p95-ms",
+        "5000",
+    ];
+    let (code, report) = bed.json(&[&["bench", &file][..], &args].concat());
+    assert_eq!((code, report.get("stopped")), (0, None), "{report}");
+}
+
+// ---- stages ----
+
+#[test]
+fn each_stage_keeps_its_rate_and_has_its_own_numbers() {
+    let bed = Bed::new();
+    let stages =
+        "    bench: { stages: [{ rate: 20/s, for: 500ms }, { rate: 60/s, for: 500ms }] }\n";
+    let file = bed.file("a.tarn.yaml", &one_step("/ok", stages));
+    assert_eq!(bed.tarn(&["validate", &file]).0, 0);
+    let (code, report) = bed.json(&["bench", &file]);
+    assert_eq!(code, 0, "{report}");
+    let stages = report["stages"].as_array().unwrap();
+    let counts: Vec<_> = stages
+        .iter()
+        .map(|s| {
+            let started = s["total_requests"].as_u64().unwrap() + s["dropped"].as_u64().unwrap();
+            (s["target_rps"].as_f64().unwrap(), started)
+        })
+        .collect();
+    assert_eq!(counts, [(20.0, 10), (60.0, 30)], "{report}");
+    assert_eq!(report["total_duration_ms"], 1000);
+    assert!(report.get("rate").is_none());
+    let spread = spread(&bed);
+    assert!(spread >= Duration::from_millis(700), "{spread:?}");
+
+    // The command line wins over the file.
+    let (_, report) = bed.json(&["bench", &file, "-n", "3"]);
+    assert_eq!(report["total_requests"], 3);
+    assert!(report.get("stages").is_none());
+}
+
+#[test]
+fn stages_show_how_much_load_the_limits_hold_for() {
+    let bed = Bed::new();
+    // One worker and 40 ms per request: 25 requests a second at most.
+    let file = bed.file("a.tarn.yaml", &one_step("/sleep/40", ""));
+    let load = ["--stages", "5/s:1s,60/s:1s,5/s:1s", "-c", "1"];
+    let limit = ["--fail-above-p95-ms", "250"];
+    let args = [&["bench", &file][..], &load, &limit].concat();
+    let (code, report) = bed.json(&args);
+    assert_eq!(code, 1, "{report}");
+    let passed: Vec<_> = report["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stage| stage["passed"].as_bool().unwrap())
+        .collect();
+    assert_eq!(passed, [true, false, true], "{report}");
+    let overloaded = &report["stages"][1];
+    assert!(overloaded["dropped"].as_u64().unwrap() > 20, "{overloaded}");
+    assert!(overloaded["late"].as_u64().unwrap() > 5, "{overloaded}");
+    let (_, text, _) = bed.tarn(&args);
+    assert!(text.contains("Passed up to 5/s"), "{text}");
+}
+
+#[test]
+fn a_mix_goes_through_the_stages_together() {
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", SCENARIO);
+    let args = ["bench", &file, "--mix", "--stages", "20/s:500ms,40/s:500ms"];
+    let (code, report) = bed.json(&args);
+    assert_eq!(code, 0, "{report}");
+    let total = report["total"]["stages"].as_array().unwrap();
+    assert_eq!(total.len(), 2);
+    for (index, stage) in total.iter().enumerate() {
+        let of_steps: u64 = report["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["stages"][index]["total_requests"].as_u64().unwrap())
+            .sum();
+        assert_eq!(stage["total_requests"], of_steps);
+    }
+
+    // A step that fails in a stage fails the stage of the whole.
+    let broken = SCENARIO.replace("BASE/orders\"", "BASE/status/500\"");
+    let file = bed.file("b.tarn.yaml", &broken);
+    let args = ["bench", &file, "--mix", "--stages", "20/s:500ms"];
+    let (code, report) = bed.json(&args);
+    assert_eq!(code, 1);
+    assert_eq!(report["total"]["stages"][0]["passed"], false, "{report}");
+    let (_, text, _) = bed.tarn(&args);
+    assert!(text.contains("No stage passed before"), "{text}");
+}
+
+// ---- #70, #71: data rows and Server-Timing ----
+
+#[test]
+fn the_raw_export_names_the_row_and_the_time_of_the_server() {
+    let bed = Bed::new();
+    bed.file(
+        "rows.csv",
+        "h\n\"db;dur=7.5,total;dur=0.001\"\napp;dur=2\nbroken;dur=x\n",
+    );
+    let data = "    bench: { data: { file: rows.csv } }\n";
+    let file = bed.file("a.tarn.yaml", &one_step("/timed/{{ data.h }}", data));
+    let args = ["-n", "4", "-c", "1", "--export", "raw=raw.csv"];
+    let (code, report) = bed.json(&[&["bench", &file][..], &args].concat());
+    assert_eq!(code, 0, "{report}");
+    let timings = &report["server_timings"];
+    assert_eq!(timings["db"]["responses"], 2, "{report}");
+    assert_eq!(timings["db"]["p95_ms"], 7.5);
+    assert_eq!(timings["app"]["median_ms"], 2.0);
+    assert!(timings.get("broken").is_none());
+    assert_eq!(timings["outside"]["responses"], 2, "where total was sent");
+
+    let mut raw = csv::Reader::from_path(bed.path("raw.csv")).unwrap();
+    let lines: Vec<std::collections::HashMap<String, String>> =
+        raw.deserialize().map(Result::unwrap).collect();
+    let column = |name: &str| lines.iter().map(|l| l[name].as_str()).collect::<Vec<_>>();
+    assert_eq!(column("data_row"), ["1", "2", "3", "1"]);
+    assert_eq!(column("st_db"), ["7.5", "", "", "7.5"]);
+    assert_eq!(column("st_app"), ["", "2", "", ""]);
+}
+
+#[test]
+fn a_metric_of_the_server_can_be_limited_and_compared() {
+    let bed = Bed::new();
+    let limit = "    bench: { requests: 5, server_timing: { db: { p95: '< 10ms' } } }\n";
+    let file = bed.file(
+        "a.tarn.yaml",
+        &one_step("/timed/db;dur={{ env.db }}", limit),
+    );
+    let bench = |ms: &str, more: &[&str]| {
+        let db = format!("db={ms}");
+        bed.json(&[&["bench", &file, "--var", &db][..], more].concat())
+    };
+    assert_eq!(bench("4", &["--export", "json=before.json"]).0, 0);
+    let (code, report) = bench("40", &[]);
+    assert_eq!(code, 1);
+    assert_eq!(report["gates"][0]["name"], "server_timing_db_p95_ms");
+    assert_eq!(report["gates"][0]["actual"], "40");
+    let compare = ["--baseline", "before.json", "--fail-on-regression", "50%"];
+    let (code, report) = bench("9", &compare);
+    assert_eq!(code, 1, "within the limit, but twice as slow: {report}");
+    let metrics = report["comparison"]["steps"][0]["metrics"].to_string();
+    assert!(metrics.contains("server_timing_db_p95_ms"), "{metrics}");
+}
+
+// ---- the page ----
+
+#[test]
+fn the_results_are_also_a_page() {
+    let bed = Bed::new();
+    let file = bed.file("a.tarn.yaml", SCENARIO);
+    let args = [
+        "bench",
+        &file,
+        "--mix",
+        "-n",
+        "8",
+        "--export",
+        "html=out/report.html",
+    ];
+    let (code, report) = bed.json(&args);
+    assert_eq!(code, 0, "{report}");
+    let page = std::fs::read_to_string(bed.path("out/report.html")).unwrap();
+    assert!(page.starts_with("<!DOCTYPE html>"));
+    let (_, data) = page.split_once("id=\"data\">").unwrap();
+    let (data, _) = data.split_once("</script>").unwrap();
+    let data: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data, report, "the same numbers as the JSON");
+
+    let (code, page, _) = bed.tarn(&["bench", &file, "--format", "html", "-n", "2"]);
+    assert_eq!(code, 0);
+    assert!(page.contains("id=\"report\""), "{page}");
 }

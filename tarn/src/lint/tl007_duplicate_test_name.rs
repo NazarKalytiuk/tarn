@@ -100,6 +100,7 @@ mod tests {
             description: None,
             tags: Vec::new(),
             openapi_operation_ids: None,
+            openapi: None,
             env: std::collections::HashMap::new(),
             redaction: None,
             defaults: None,

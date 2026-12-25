@@ -1,9 +1,11 @@
 //! Results of a benchmark and how they are shown.
 
 use super::baseline::Comparison;
-use super::engine::{RateResult, WarmupResult};
-use super::settings::{Metric, Plan};
-use super::stats::{percent, IntervalStats, LatencyStats, ResponseSize, Summary};
+use super::engine::{Ending, WarmupResult};
+use super::settings::{Metric, Percentile, Plan, Threshold};
+use super::stats::{
+    percent, IntervalStats, LatencyStats, RateResult, ResponseSize, RunStats, ServerTiming, Summary,
+};
 use colored::Colorize;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -27,6 +29,11 @@ pub struct BenchResult {
     /// request was due.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rate: Option<RateResult>,
+    /// The runs of a repeated benchmark. The percentiles and the
+    /// throughput of the result are their medians, the counts are of all
+    /// of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<RunStats>,
     pub total_requests: u64,
     pub successful: u64,
     pub failed: u64,
@@ -42,23 +49,51 @@ pub struct BenchResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failed_latency: Option<LatencyStats>,
     pub timings: TimingBreakdown,
+    /// Metrics of the `Server-Timing` header, and as `outside` the time
+    /// to the first byte that is not in the server's `total`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub server_timings: BTreeMap<String, ServerTiming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_size: Option<ResponseSize>,
     pub status_codes: BTreeMap<u16, u64>,
     pub errors: Vec<String>,
     pub gates: Vec<BenchGateResult>,
     pub passed_gates: bool,
-    /// The gates passed, and either no request failed or an error-rate
-    /// gate allows it.
+    /// The gates passed, in every stage too, and either no request failed
+    /// or an error-rate gate allows it.
     pub passed: bool,
     /// The run was stopped (Ctrl-C) before its end.
     pub interrupted: bool,
+    /// Why Tarn ended the run early: every request failed, or a limit was
+    /// broken with `bail`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
+    /// The stages that began, each with its own numbers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageResult>,
     pub intervals: Vec<IntervalStats>,
     /// Failures from the file's `teardown:` after the benchmark. They do
     /// not change the benchmark numbers but are surfaced so leaked test
     /// data is not silent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub teardown_errors: Vec<String>,
+}
+
+/// The requests that were due in one stage.
+#[derive(Debug, Clone, Serialize)]
+pub struct StageResult {
+    /// How the whole benchmark kept the rate of the stage.
+    #[serde(flatten)]
+    pub rate: RateResult,
+    pub duration_ms: u64,
+    pub total_requests: u64,
+    pub failed: u64,
+    pub error_rate: f64,
+    pub throughput_rps: f64,
+    pub latency: LatencyStats,
+    /// The limits of latencies and errors, checked for the stage alone.
+    pub gates: Vec<BenchGateResult>,
+    pub passed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -91,8 +126,19 @@ pub struct Subject {
 }
 
 impl BenchResult {
-    pub fn new(subject: Subject, plan: &Plan, summary: Summary, interrupted: bool) -> Self {
-        let mut result = Self {
+    pub fn new(subject: Subject, plan: &Plan, summary: Summary, ending: &Ending) -> Self {
+        let gates = evaluate_gates(&summary, plan);
+        let passed_gates = gates.iter().all(|gate| gate.passed);
+        let stages: Vec<StageResult> = summary
+            .stages
+            .iter()
+            .map(|(rate, summary)| StageResult::new(rate, summary, plan))
+            .collect();
+        let passed = passed_gates
+            && (summary.failed == 0 || plan.limits_error_rate())
+            && stages.iter().all(|stage| stage.passed)
+            && ending.stopped.is_none();
+        Self {
             file: subject.file,
             test: subject.test,
             step_name: subject.step_name,
@@ -102,6 +148,7 @@ impl BenchResult {
             ramp_up_ms: plan.ramp_up.map(|ramp_up| ramp_up.as_millis() as u64),
             warmup: None,
             rate: None,
+            runs: summary.runs,
             total_requests: summary.requests,
             successful: summary.requests - summary.failed,
             failed: summary.failed,
@@ -118,88 +165,115 @@ impl BenchResult {
                 connect: None,
                 tls: None,
             },
+            server_timings: summary.server_timings,
             response_size: summary.response_size,
             status_codes: summary.status_codes,
             errors: summary.errors,
-            gates: Vec::new(),
-            passed_gates: true,
-            passed: true,
-            interrupted,
+            gates,
+            passed_gates,
+            passed,
+            interrupted: ending.interrupted,
+            stopped: ending.stopped.clone(),
+            stages,
             intervals: summary.intervals,
             teardown_errors: Vec::new(),
-        };
-        result.gates = evaluate_gates(&result, plan);
-        result.passed_gates = result.gates.iter().all(|gate| gate.passed);
-        result.passed = result.passed_gates && (result.failed == 0 || plan.limits_error_rate());
-        result
+        }
+    }
+
+    /// The last stage before the first one that did not pass, and whether
+    /// there is one that did not.
+    fn highest_passed_stage(&self) -> (Option<&StageResult>, bool) {
+        let failed = self.stages.iter().position(|stage| !stage.passed);
+        let kept = failed.unwrap_or(self.stages.len());
+        (self.stages[..kept].last(), failed.is_some())
     }
 }
 
-fn evaluate_gates(result: &BenchResult, plan: &Plan) -> Vec<BenchGateResult> {
-    let latency = |ms: u64| (result.successful > 0).then_some(ms as f64);
-    plan.thresholds
-        .iter()
-        .map(|threshold| {
-            let (name, label, actual) = match threshold.metric {
-                Metric::Throughput => ("throughput_rps", "Throughput", Some(result.throughput_rps)),
-                Metric::ErrorRate => (
-                    "error_rate",
-                    "Error-rate",
-                    (result.total_requests > 0).then_some(result.error_rate),
-                ),
-                Metric::P50 => (
-                    "latency_p50_ms",
-                    "P50 latency",
-                    latency(result.latency.median_ms),
-                ),
-                Metric::P90 => (
-                    "latency_p90_ms",
-                    "P90 latency",
-                    latency(result.latency.p90_ms),
-                ),
-                Metric::P95 => (
-                    "latency_p95_ms",
-                    "P95 latency",
-                    latency(result.latency.p95_ms),
-                ),
-                Metric::P99 => (
-                    "latency_p99_ms",
-                    "P99 latency",
-                    latency(result.latency.p99_ms),
-                ),
-            };
-            let show = |value: f64| match threshold.metric {
-                Metric::Throughput | Metric::ErrorRate => format!("{value:.2}"),
-                _ => format!("{value}"),
-            };
-            let passed =
-                actual.is_some_and(|actual| threshold.comparison.holds(actual, threshold.limit));
-            BenchGateResult {
-                name: name.into(),
-                passed,
-                expected: format!(
-                    "{} {}",
-                    threshold.comparison.as_str(),
-                    show(threshold.limit)
-                ),
-                actual: actual.map_or_else(|| "no data".into(), show),
-                message: match (actual, passed, threshold.metric) {
-                    (_, true, _) => format!("{label} gate passed"),
-                    (None, _, Metric::ErrorRate) => {
-                        "No request was sent, so there is no error rate to check".into()
-                    }
-                    (None, ..) => "No request succeeded, so there is no latency to check".into(),
-                    (_, _, Metric::Throughput) => {
-                        "Throughput dropped below the configured floor".into()
-                    }
-                    (_, _, Metric::ErrorRate) => {
-                        "Error rate exceeded the configured ceiling".into()
-                    }
-                    _ => format!("{label} exceeded the configured ceiling"),
-                },
+impl StageResult {
+    fn new(rate: &RateResult, summary: &Summary, plan: &Plan) -> Self {
+        let mut gates = evaluate_gates(summary, plan);
+        // The throughput of a stage is its rate.
+        let throughput = Metric::Throughput.gate();
+        gates.retain(|gate| gate.name != throughput);
+        Self {
+            rate: rate.clone(),
+            duration_ms: summary.elapsed.as_millis() as u64,
+            total_requests: summary.requests,
+            failed: summary.failed,
+            error_rate: percent(summary.failed, summary.requests),
+            throughput_rps: summary.throughput_rps,
+            latency: summary.latency.clone(),
+            passed: gates.iter().all(|gate| gate.passed)
+                && (summary.failed == 0 || plan.limits_error_rate()),
+            gates,
+        }
+    }
+}
+
+impl LatencyStats {
+    fn percentile(&self, percentile: Percentile) -> f64 {
+        match percentile {
+            Percentile::P50 => self.median_ms,
+            Percentile::P90 => self.p90_ms,
+            Percentile::P95 => self.p95_ms,
+            Percentile::P99 => self.p99_ms,
+        }
+    }
+}
+
+fn evaluate_gates(summary: &Summary, plan: &Plan) -> Vec<BenchGateResult> {
+    let gate = |threshold: &Threshold| {
+        let metric = &threshold.metric;
+        let actual = match metric {
+            Metric::Throughput => Some(summary.throughput_rps),
+            Metric::ErrorRate => {
+                (summary.requests > 0).then(|| percent(summary.failed, summary.requests))
             }
-        })
-        .collect()
+            Metric::Latency(percentile) => {
+                (summary.requests > summary.failed).then(|| summary.latency.percentile(*percentile))
+            }
+            Metric::ServerTiming(name, percentile) => summary
+                .server_timings
+                .get(name)
+                .map(|timing| timing.stats.percentile(*percentile)),
+        };
+        let label = match metric {
+            Metric::Throughput => "Throughput".to_string(),
+            Metric::ErrorRate => "Error-rate".to_string(),
+            Metric::Latency(p) => format!("{} latency", p.name().to_uppercase()),
+            Metric::ServerTiming(name, p) => {
+                format!("{} of the server's '{name}'", p.name().to_uppercase())
+            }
+        };
+        let passed =
+            actual.is_some_and(|actual| threshold.comparison.holds(actual, threshold.limit));
+        BenchGateResult {
+            name: metric.gate(),
+            passed,
+            expected: format!(
+                "{} {}",
+                threshold.comparison.as_str(),
+                metric.show(threshold.limit)
+            ),
+            actual: actual.map_or_else(|| "no data".into(), |actual| metric.show(actual)),
+            message: match (actual, passed, metric) {
+                (_, true, _) => format!("{label} gate passed"),
+                (None, _, Metric::ErrorRate) => {
+                    "No request was sent, so there is no error rate to check".into()
+                }
+                (None, _, Metric::ServerTiming(name, _)) => {
+                    format!("No successful response had '{name}' in its Server-Timing header")
+                }
+                (None, ..) => "No request succeeded, so there is no latency to check".into(),
+                (_, _, Metric::Throughput) => {
+                    "Throughput dropped below the configured floor".into()
+                }
+                (_, _, Metric::ErrorRate) => "Error rate exceeded the configured ceiling".into(),
+                _ => format!("{label} exceeded the configured ceiling"),
+            },
+        }
+    };
+    plan.thresholds.iter().map(gate).collect()
 }
 
 /// Results of `--all`, `--scenario` and `--mix`.
@@ -336,31 +410,30 @@ pub fn render_human(result: &BenchResult) -> String {
     }
     if let Some(failed) = &result.failed_latency {
         out.push_str(&format!(
-            "\n  {}:\n    p50={}ms p95={}ms p99={}ms max={}ms\n",
+            "\n  {}:\n    {} max={}\n",
             "Time to failure".bold(),
-            failed.median_ms,
-            failed.p95_ms,
-            failed.p99_ms,
-            failed.max_ms
+            percentiles(failed),
+            format_ms(failed.max_ms)
         ));
     }
 
-    out.push_str(&format!("\n  {}:\n", "Timings".bold()));
-    let mut phases = vec![
-        ("ttfb", &result.timings.ttfb),
-        ("body-read", &result.timings.body_read),
-    ];
-    if result.rate.is_some() {
-        phases.insert(0, ("service", &result.timings.total));
+    if result.successful > 0 {
+        out.push_str(&render_timings(result));
     }
-    for (label, stats) in phases {
-        out.push_str(&format!(
-            "    {:<10} p50={}ms p95={}ms p99={}ms\n",
-            label, stats.median_ms, stats.p95_ms, stats.p99_ms
-        ));
+    if !result.server_timings.is_empty() {
+        out.push_str(&format!("\n  {}:\n", "Server timing".bold()));
+        for (name, timing) in &result.server_timings {
+            let some = if timing.responses < result.successful {
+                format!(" ({} responses)", timing.responses)
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "    {name:<10} {}{some}\n",
+                percentiles(&timing.stats)
+            ));
+        }
     }
-    out.push_str("    connect    n/a (reqwest client does not expose phase timing)\n");
-    out.push_str("    tls        n/a (reqwest client does not expose phase timing)\n");
 
     if let Some(size) = &result.response_size {
         out.push_str(&format!("\n  {}:\n", "Response size".bold()));
@@ -385,8 +458,29 @@ pub fn render_human(result: &BenchResult) -> String {
             out.push_str(&format!("    {} — {} responses\n", shown, count));
         }
     }
+    out.push_str(&render_runs(result));
+    out.push_str(&render_stages(result));
     out.push_str(&render_problems(result));
     push_list(&mut out, "Teardown failures", &result.teardown_errors);
+    out
+}
+
+/// What the latency consists of, as far as it is known.
+fn render_timings(result: &BenchResult) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("\n  {}:\n", "Timings".bold()));
+    let mut phases = vec![
+        ("ttfb", &result.timings.ttfb),
+        ("body-read", &result.timings.body_read),
+    ];
+    if result.rate.is_some() || !result.stages.is_empty() {
+        phases.insert(0, ("service", &result.timings.total));
+    }
+    for (label, stats) in phases {
+        out.push_str(&format!("    {label:<10} {}\n", percentiles(stats)));
+    }
+    out.push_str("    connect    n/a (reqwest client does not expose phase timing)\n");
+    out.push_str("    tls        n/a (reqwest client does not expose phase timing)\n");
     out
 }
 
@@ -406,6 +500,13 @@ fn render_load(result: &BenchResult) -> String {
         },
         result.error_rate
     ));
+    if !result.runs.is_empty() {
+        out.push_str(&format!(
+            "  {:<14} {}; percentiles and throughput are their medians\n",
+            "Runs:".bold(),
+            result.runs.len()
+        ));
+    }
     if let Some(warmup) = &result.warmup {
         out.push_str(&format!(
             "  {:<14} {} requests in {}, {} failed (not measured)\n",
@@ -419,10 +520,10 @@ fn render_load(result: &BenchResult) -> String {
         "  {:<14} {}{}\n",
         "Duration:".bold(),
         format_duration(result.total_duration_ms),
-        if result.interrupted {
-            " (interrupted)"
-        } else {
-            ""
+        match (result.interrupted, &result.stopped) {
+            (true, _) => " (interrupted)",
+            (_, Some(_)) => " (stopped early)",
+            _ => "",
         }
     ));
     out.push_str(&format!(
@@ -450,25 +551,119 @@ fn render_load(result: &BenchResult) -> String {
 
 fn render_latency(stats: &LatencyStats) -> String {
     let mut out = String::new();
-    let mut line = |label: colored::ColoredString, value: colored::ColoredString| {
-        out.push_str(&format!("    {:<10} {}ms\n", label, value));
+    let mut line = |label: colored::ColoredString, ms: f64| {
+        let value = format_ms(ms);
+        let value = match label.fgcolor {
+            Some(color) => value.color(color),
+            None => value.normal(),
+        };
+        out.push_str(&format!("    {label:<10} {value}\n"));
     };
-    line("min".normal(), stats.min_ms.to_string().normal());
-    line("p50".normal(), stats.median_ms.to_string().normal());
-    line("p90".normal(), stats.p90_ms.to_string().normal());
-    line("p95".yellow(), stats.p95_ms.to_string().yellow());
-    line("p99".red(), stats.p99_ms.to_string().red());
+    line("min".normal(), stats.min_ms);
+    line("p50".normal(), stats.median_ms);
+    line("p90".normal(), stats.p90_ms);
+    line("p95".yellow(), stats.p95_ms);
+    line("p99".red(), stats.p99_ms);
     if let Some(p999) = stats.p999_ms {
-        line("p99.9".red(), p999.to_string().red());
+        line("p99.9".red(), p999);
     }
-    line("max".normal(), stats.max_ms.to_string().normal());
-    line("stdev".normal(), format!("{:.2}", stats.stdev_ms).normal());
+    line("max".normal(), stats.max_ms);
+    line("stdev".normal(), stats.stdev_ms);
     out
+}
+
+/// `p50=1.24ms p95=3.10ms p99=8.05ms`.
+fn percentiles(stats: &LatencyStats) -> String {
+    format!(
+        "p50={} p95={} p99={}",
+        format_ms(stats.median_ms),
+        format_ms(stats.p95_ms),
+        format_ms(stats.p99_ms)
+    )
+}
+
+/// A line for each run of a repeated benchmark.
+fn render_runs(result: &BenchResult) -> String {
+    if result.runs.is_empty() {
+        return String::new();
+    }
+    let mut out = heading("Run", "RPS", "");
+    for (index, run) in result.runs.iter().enumerate() {
+        let ms = |ms: Option<f64>| ms.map_or("-".into(), format_ms);
+        out.push_str(&format!(
+            "    {:<10} {:>8}  {:>7}  {:>9.1}  {:>8}  {:>8}  {:>8}\n",
+            index + 1,
+            run.total_requests,
+            run.failed,
+            run.throughput_rps,
+            ms(run.p50_ms),
+            ms(run.p95_ms),
+            ms(run.p99_ms)
+        ));
+    }
+    out
+}
+
+/// A line for each stage, and how much load the limits held for.
+fn render_stages(result: &BenchResult) -> String {
+    if result.stages.is_empty() {
+        return String::new();
+    }
+    let mut out = heading("Stage", "Started/s", "     Late  Dropped  Gates");
+    for stage in &result.stages {
+        let ms = |value: f64| {
+            if stage.total_requests == stage.failed {
+                "-".to_string()
+            } else {
+                format_ms(value)
+            }
+        };
+        out.push_str(&format!(
+            "    {:<10} {:>8}  {:>7}  {:>9.1}  {:>8}  {:>8}  {:>8}  {:>7}  {:>7}  {}\n",
+            format!("{}/s", stage.rate.target_rps),
+            stage.total_requests,
+            stage.failed,
+            stage.rate.achieved_rps,
+            ms(stage.latency.median_ms),
+            ms(stage.latency.p95_ms),
+            ms(stage.latency.p99_ms),
+            stage.rate.late,
+            stage.rate.dropped,
+            verdict(stage.passed)
+        ));
+    }
+    match result.highest_passed_stage() {
+        (Some(stage), true) => {
+            out.push_str(&format!("    Passed up to {}/s\n", stage.rate.target_rps))
+        }
+        (None, true) => out.push_str("    No stage passed before the first failure\n"),
+        (_, false) => out.push_str("    Every stage passed\n"),
+    }
+    if result
+        .stages
+        .iter()
+        .any(|s| s.rate.late + s.rate.dropped > 0)
+    {
+        out.push_str(&format!(
+            "    Late or dropped: all {} workers were busy (--concurrency)\n",
+            result.concurrency
+        ));
+    }
+    out
+}
+
+fn heading(first: &str, rate: &str, more: &str) -> String {
+    let columns = format!(
+        "    {first:<10} {:>8}  {:>7}  {:>9}  {:>8}  {:>8}  {:>8}{more}",
+        "Requests", "Failed", rate, "p50", "p95", "p99"
+    );
+    format!("\n{}\n", columns.bold())
 }
 
 /// The errors and gates of one set of results.
 fn render_problems(result: &BenchResult) -> String {
     let mut out = String::new();
+    push_stopped(&mut out, result);
     push_list(&mut out, "Errors", &result.errors);
     if !result.gates.is_empty() {
         out.push_str(&format!("\n  {}:\n", "CI gates".bold()));
@@ -483,6 +678,12 @@ fn render_problems(result: &BenchResult) -> String {
         }
     }
     out
+}
+
+fn push_stopped(out: &mut String, result: &BenchResult) {
+    if let Some(reason) = &result.stopped {
+        push_list(out, "Stopped early", std::slice::from_ref(reason));
+    }
 }
 
 fn push_list(out: &mut String, title: &str, items: &[String]) {
@@ -500,6 +701,18 @@ pub(super) fn verdict(passed: bool) -> colored::ColoredString {
     } else {
         "FAIL".red()
     }
+}
+
+/// A latency with the digits that say something: `0.105ms`, `4.72ms`,
+/// `38.1ms`, `912ms`.
+pub(super) fn format_ms(ms: f64) -> String {
+    let decimals = match ms {
+        _ if ms < 1.0 => 3,
+        _ if ms < 10.0 => 2,
+        _ if ms < 100.0 => 1,
+        _ => 0,
+    };
+    format!("{ms:.decimals$}ms")
 }
 
 fn format_duration(ms: u64) -> String {
@@ -553,7 +766,7 @@ pub fn render_report(report: &BenchReport) -> String {
         .max("Step".len());
     if !rows.is_empty() {
         let header = format!(
-            "  {:<width$}  {:>8}  {:>7}  {:>9}  {:>7}  {:>7}  {:>7}  Gates",
+            "  {:<width$}  {:>8}  {:>7}  {:>9}  {:>8}  {:>8}  {:>8}  Gates",
             "Step", "Requests", "Errors", "RPS", "p50", "p95", "p99"
         );
         out.push_str(&format!("\n{}\n", header.bold()));
@@ -564,15 +777,15 @@ pub fn render_report(report: &BenchReport) -> String {
             file = &result.file;
             out.push_str(&format!("  {}\n", file.dimmed()));
         }
-        let ms = |value: u64| {
+        let ms = |value: f64| {
             if result.successful == 0 {
                 "-".to_string()
             } else {
-                format!("{value}ms")
+                format_ms(value)
             }
         };
         out.push_str(&format!(
-            "  {:<width$}  {:>8}  {:>7}  {:>9.1}  {:>7}  {:>7}  {:>7}  {}\n",
+            "  {:<width$}  {:>8}  {:>7}  {:>9.1}  {:>8}  {:>8}  {:>8}  {}\n",
             label,
             result.total_requests,
             result.failed,
@@ -589,20 +802,20 @@ pub fn render_report(report: &BenchReport) -> String {
 
     if !report.scenarios.is_empty() {
         let header = format!(
-            "  {:<width$}  {:>8}  {:>7}  {:>9}  {:>7}  {:>7}  {:>7}",
+            "  {:<width$}  {:>8}  {:>7}  {:>9}  {:>8}  {:>8}  {:>8}",
             "Scenario", "Runs", "Failed", "Weight", "p50", "p95", "p99"
         );
         out.push_str(&format!("\n{}\n", header.bold()));
         for scenario in &report.scenarios {
-            let ms = |value: u64| {
+            let ms = |value: f64| {
                 if scenario.completed == 0 {
                     "-".to_string()
                 } else {
-                    format!("{value}ms")
+                    format_ms(value)
                 }
             };
             out.push_str(&format!(
-                "  {:<width$}  {:>8}  {:>7}  {:>9}  {:>7}  {:>7}  {:>7}\n",
+                "  {:<width$}  {:>8}  {:>7}  {:>9}  {:>8}  {:>8}  {:>8}\n",
                 scenario.name,
                 scenario.runs,
                 scenario.failed,
@@ -611,6 +824,16 @@ pub fn render_report(report: &BenchReport) -> String {
                 ms(scenario.latency.p95_ms),
                 ms(scenario.latency.p99_ms),
             ));
+        }
+    }
+
+    if let Some(total) = &report.total {
+        out.push_str(&render_runs(total));
+        out.push_str(&render_stages(total));
+        push_stopped(&mut out, total);
+    } else {
+        for (label, result) in rows.iter().filter(|(_, r)| !r.stages.is_empty()) {
+            out.push_str(&format!("\n  {}{}", label.bold(), render_stages(result)));
         }
     }
 
@@ -724,6 +947,7 @@ pub fn render_csv<'a>(
 
 fn csv_record(result: &BenchResult) -> [String; 30] {
     let optional = |value: Option<u64>| value.map(|v| v.to_string()).unwrap_or_default();
+    let optional_ms = |value: Option<f64>| value.map(|v| v.to_string()).unwrap_or_default();
     let failed = result.failed_latency.as_ref();
     let size = result.response_size.as_ref();
     [
@@ -749,9 +973,9 @@ fn csv_record(result: &BenchResult) -> [String; 30] {
         result.file.clone(),
         result.test.clone().unwrap_or_default(),
         result.latency.p90_ms.to_string(),
-        optional(result.latency.p999_ms),
-        optional(failed.map(|f| f.median_ms)),
-        optional(failed.map(|f| f.p99_ms)),
+        optional_ms(result.latency.p999_ms),
+        optional_ms(failed.map(|f| f.median_ms)),
+        optional_ms(failed.map(|f| f.p99_ms)),
         optional(size.map(|s| s.wire.avg_bytes)),
         optional(size.map(|s| s.wire.max_bytes)),
         optional(size.map(|s| s.decoded.avg_bytes)),
@@ -763,7 +987,7 @@ fn csv_record(result: &BenchResult) -> [String; 30] {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::bench::stats::{Recorder, Sample};
+    use crate::bench::stats::{Recorder, Sample, Span};
     use crate::model::BenchSettings;
     use std::time::Duration;
 
@@ -774,25 +998,25 @@ pub(super) mod tests {
     /// A result of requests with these latencies; `failed` of them more
     /// took 5 seconds and failed. It lasted a second.
     pub fn result(plan: &Plan, latencies: &[u64], failed: usize) -> BenchResult {
-        let mut recorder = Recorder::new(Duration::from_secs(1), Duration::ZERO);
+        let mut recorder = Recorder::new(Duration::from_secs(1), Duration::ZERO, 0);
         for latency_ms in latencies {
             let sample = Sample {
                 status: 200,
-                latency_ms: *latency_ms,
-                service_ms: *latency_ms,
+                latency: Duration::from_millis(*latency_ms),
+                service: Duration::from_millis(*latency_ms),
                 wire_bytes: 100,
                 decoded_bytes: 2048,
                 ..Sample::default()
             };
-            recorder.record(Duration::ZERO, &sample);
+            recorder.record(Duration::ZERO, 0, &sample);
         }
         for _ in 0..failed {
             let sample = Sample {
                 error: Some("timed out".into()),
-                latency_ms: 5000,
+                latency: Duration::from_millis(5000),
                 ..Sample::default()
             };
-            recorder.record(Duration::ZERO, &sample);
+            recorder.record(Duration::ZERO, 0, &sample);
         }
         let subject = Subject {
             file: "a.tarn.yaml".into(),
@@ -801,8 +1025,12 @@ pub(super) mod tests {
             method: "GET".into(),
             url: "http://localhost".into(),
         };
-        let summary = recorder.finish(Duration::from_secs(1), plan.concurrency);
-        BenchResult::new(subject, plan, summary, false)
+        let summary = recorder.finish(&Span {
+            elapsed: Duration::from_secs(1),
+            concurrency: plan.concurrency,
+            stages: Vec::new(),
+        });
+        BenchResult::new(subject, plan, summary, &Ending::default())
     }
 
     #[test]
@@ -827,7 +1055,7 @@ pub(super) mod tests {
         assert_eq!(gate.actual, "no data");
         assert!(gate.message.contains("No request succeeded"));
         assert!(!all_failed.passed);
-        assert_eq!(all_failed.failed_latency.unwrap().median_ms, 5000);
+        assert_eq!(all_failed.failed_latency.unwrap().median_ms, 5000.0);
     }
 
     #[test]
@@ -871,7 +1099,7 @@ pub(super) mod tests {
         };
         let json: serde_json::Value = serde_json::from_str(&render_json(&report).unwrap()).unwrap();
         assert_eq!(json["total_requests"], 3);
-        assert_eq!(json["latency"]["p95_ms"], 30);
+        assert_eq!(json["latency"]["p95_ms"], 30.0);
         assert_eq!(json["status_codes"]["200"], 3);
         assert_eq!(json["response_size"]["decoded"]["avg_bytes"], 2048);
         assert_eq!(json["passed"], true);
@@ -1004,7 +1232,7 @@ pub(super) mod tests {
                 completed: 3,
                 failed: 1,
                 latency: LatencyStats {
-                    median_ms: 321,
+                    median_ms: 321.0,
                     ..LatencyStats::default()
                 },
                 cleanup_errors: vec!["step 'delete': 404".into()],
@@ -1030,5 +1258,194 @@ pub(super) mod tests {
         assert_eq!(format_bytes(3 * 1024 * 1024), "3.0 MiB");
         assert_eq!(format_duration(999), "999ms");
         assert_eq!(format_duration(1500), "1.50s");
+    }
+
+    #[test]
+    fn latencies_show_the_digits_that_say_something() {
+        for (ms, shown) in [
+            (0.0, "0.000ms"),
+            (0.105, "0.105ms"),
+            (4.721, "4.72ms"),
+            (38.14, "38.1ms"),
+            (912.4, "912ms"),
+            (5000.0, "5000ms"),
+        ] {
+            assert_eq!(format_ms(ms), shown);
+        }
+    }
+
+    /// Stages at 10, 20, ... requests per second with these latencies,
+    /// each of one successful request and `failed` more.
+    fn staged(plan: &Plan, stages: &[(u64, usize)]) -> BenchResult {
+        let second = Duration::from_secs(1);
+        let mut recorder = Recorder::new(second, Duration::ZERO, stages.len());
+        let mut rates = Vec::new();
+        for (index, (latency, failed)) in stages.iter().enumerate() {
+            let ok = Sample {
+                status: 200,
+                latency: Duration::from_millis(*latency),
+                ..Sample::default()
+            };
+            recorder.record(Duration::ZERO, index, &ok);
+            for _ in 0..*failed {
+                let error = Some("down".into());
+                recorder.record(
+                    Duration::ZERO,
+                    index,
+                    &Sample {
+                        error,
+                        ..ok.clone()
+                    },
+                );
+            }
+            let rate = RateResult {
+                target_rps: 10.0 * (index + 1) as f64,
+                achieved_rps: 10.0,
+                late: index as u64,
+                dropped: 0,
+            };
+            rates.push((second, rate));
+        }
+        let span = Span {
+            elapsed: second,
+            concurrency: 7,
+            stages: rates,
+        };
+        BenchResult::new(
+            Subject::default(),
+            plan,
+            recorder.finish(&span),
+            &Ending::default(),
+        )
+    }
+
+    #[test]
+    fn a_limit_has_to_hold_in_every_stage() {
+        let limits = plan("p50: '< 50ms'\nrps: '> 0'");
+        let broken = staged(&limits, &[(10, 0), (20, 0), (90, 0), (10, 0), (10, 0)]);
+        assert!(broken.passed_gates, "the median of all of it is low");
+        assert!(!broken.passed);
+        let passed: Vec<_> = broken.stages.iter().map(|s| s.passed).collect();
+        assert_eq!(passed, [true, true, false, true, true]);
+        let gates: Vec<_> = broken.stages[2].gates.iter().map(|g| &g.name).collect();
+        assert_eq!(gates, ["latency_p50_ms"], "the rate is given, not measured");
+        let shown = render_human(&broken);
+        for part in ["Passed up to 20/s", "all 10 workers were busy", "30/s"] {
+            assert!(shown.contains(part), "{part} in:\n{shown}");
+        }
+        assert!(staged(&limits, &[(10, 0), (20, 0)]).passed);
+    }
+
+    #[test]
+    fn a_failed_request_fails_its_stage_unless_a_limit_allows_it() {
+        let strict = staged(&plan("{}"), &[(10, 1), (10, 0)]);
+        assert_eq!(
+            (strict.stages[0].passed, strict.stages[1].passed),
+            (false, true)
+        );
+        assert!(render_human(&strict).contains("No stage passed before"));
+        let allowed = staged(&plan("error_rate: '<= 50%'"), &[(10, 1), (10, 0)]);
+        assert!(allowed.passed);
+        assert!(render_human(&allowed).contains("Every stage passed"));
+    }
+
+    #[test]
+    fn a_run_that_was_stopped_early_did_not_pass() {
+        let plan = plan("{}");
+        let summary = Recorder::default().finish(&Span::default());
+        let ending = Ending {
+            interrupted: false,
+            stopped: Some("all 100 requests failed: refused".into()),
+        };
+        let result = BenchResult::new(Subject::default(), &plan, summary, &ending);
+        assert!(!result.passed);
+        let shown = render_human(&result);
+        assert!(shown.contains("(stopped early)"), "{shown}");
+        assert!(
+            shown.contains("all 100 requests failed: refused"),
+            "{shown}"
+        );
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["stopped"], "all 100 requests failed: refused");
+    }
+
+    /// `ok` requests of which `timed` say how long the database took.
+    fn with_database(plan: &Plan, ok: usize, timed: usize) -> BenchResult {
+        let mut recorder = Recorder::default();
+        for index in 0..ok {
+            let mut sample = Sample {
+                status: 200,
+                ..Sample::default()
+            };
+            if index < timed {
+                sample.server_timings.push(("db".into(), 42.5));
+            }
+            recorder.record(Duration::ZERO, 0, &sample);
+        }
+        let summary = recorder.finish(&Span::default());
+        BenchResult::new(Subject::default(), plan, summary, &Ending::default())
+    }
+
+    #[test]
+    fn metrics_of_the_server_are_shown_and_limited() {
+        let limits =
+            plan("server_timing: { db: { p50: '< 50ms', p95: '< 42ms' }, app: { p99: '< 1s' } }");
+        let result = with_database(&limits, 3, 2);
+        let gates: Vec<_> = result
+            .gates
+            .iter()
+            .map(|g| (g.name.as_str(), g.actual.as_str(), g.passed))
+            .collect();
+        assert_eq!(
+            gates,
+            [
+                ("server_timing_db_p50_ms", "42.5", true),
+                ("server_timing_db_p95_ms", "42.5", false),
+                ("server_timing_app_p99_ms", "no data", false),
+            ]
+        );
+        assert!(
+            result.gates[2].message.contains("'app'"),
+            "{:?}",
+            result.gates[2]
+        );
+        let shown = render_human(&result);
+        assert!(shown.contains("db         p50=42.5ms"), "{shown}");
+        assert!(shown.contains("(2 responses)"), "{shown}");
+        assert!(!render_human(&with_database(&limits, 2, 2)).contains("responses)"));
+        let none = serde_json::to_value(with_database(&limits, 1, 0)).unwrap();
+        assert!(none.get("server_timings").is_none());
+    }
+
+    #[test]
+    fn the_runs_of_a_repeated_benchmark_are_listed() {
+        let summary = |latency: u64, failed: bool| {
+            let mut recorder = Recorder::default();
+            let sample = Sample {
+                error: failed.then(|| "down".into()),
+                latency: Duration::from_millis(latency),
+                ..Sample::default()
+            };
+            recorder.record(Duration::ZERO, 0, &sample);
+            recorder.finish(&Span::default())
+        };
+        let merged = Summary::merge(vec![
+            summary(10, false),
+            summary(9, true),
+            summary(30, false),
+        ]);
+        let result = BenchResult::new(Subject::default(), &plan("{}"), merged, &Ending::default());
+        let shown = render_human(&result);
+        assert!(
+            shown.contains("3; percentiles and throughput are their medians"),
+            "{shown}"
+        );
+        let runs: Vec<&str> = shown
+            .lines()
+            .skip_while(|line| !line.contains("p99"))
+            .filter(|line| line.trim().starts_with(['1', '2', '3']))
+            .collect();
+        assert!(runs.iter().any(|l| l.contains("10.0ms")), "{shown}");
+        assert!(runs.iter().any(|l| l.trim_end().ends_with('-')), "{shown}");
     }
 }

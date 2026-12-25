@@ -1,6 +1,6 @@
 # Tarn Product Strategy
 
-**Date**: 2026-04-01. **Facts reviewed**: 2026-12-09, through v0.14.1 and Tarn Studio v0.1.0. The thesis, audience, non-goals and priorities are unchanged; "What Tarn Is Strong At Now" and the risks list what has shipped since.
+**Date**: 2026-04-01. **Facts reviewed**: 2026-12-23, through v0.17.0 and Tarn Studio v0.1.0. The thesis, audience, non-goals and priorities are unchanged; "What Tarn Is Strong At Now" and the risks list what has shipped since.
 
 This is the canonical strategy document for Tarn after the competitiveness roadmap was completed.
 
@@ -62,10 +62,12 @@ Current strengths:
 - solid HTTP baseline: proxy, TLS controls, redirects, form, multipart, custom methods
 - spec-aware cookies with persistence and named jars
 - captures and transform-lite that cover common API chaining flows
-- multiple outputs, curl export, richer HTML, benchmark thresholds and exports
+- responses checked against the OpenAPI document, and `tarn coverage` for the operations without a test, so an agent knows what to write next
+- OAuth2 as an auth helper, test data from CSV and JSON files, assertions on time to first byte and the TLS certificate
+- multiple outputs, curl export, richer HTML, benchmark thresholds, load stages, and exports
 - project-level config, named environments, include params and overrides
 - VS Code extension, formatter, docs site, init templates, conformance suite
-- MCP-native workflow with machine-oriented diagnostics: 15 tools, from validate and run to fix plans and impact analysis
+- MCP-native workflow with machine-oriented diagnostics: 16 tools, from validate and run to fix plans and impact analysis
 - `tarn-lsp` language server (diagnostics, completion, hover, navigation, code lenses, formatting) for any LSP 3.17 editor
 - authoring helpers: `lint` for reliability smells, `scaffold` for skeletons, `impact` to map a code change to the tests it likely affects, `import-hurl`
 - `command:` steps for shell setup and checks, off unless a run passes `--allow-exec`
@@ -88,7 +90,7 @@ The remaining Hurl gaps are acceptable when they are off-wedge.
 
 ### Product Risks
 
-- Tarn still does not cover XPath / HTML assertions, certificate inspection, the full Hurl filter DSL, or exotic auth and libcurl-specific transport features.
+- Tarn still does not cover XPath / HTML assertions, the full Hurl filter DSL, or exotic auth and libcurl-specific transport features.
 - YAML has a real complexity ceiling. Tarn should keep adding native features selectively, not recreate a programming language in config.
 - Lua is useful as an escape hatch, but over-reliance on Lua weakens the product story and makes agent reasoning worse. `command:` steps are a second escape hatch with the same risk, plus running shell from test files; they stay opt-in per run.
 - The surface is now wide (CLI, MCP, LSP, VS Code, Studio). Each is a contract to keep in step with the runner; the docs drift tests and the CI-run examples are the guard.

@@ -425,16 +425,12 @@ impl<'a> Cursor<'a> {
                 _ => {
                     let (key, mark) = self.read_scalar_key_with_mark()?;
                     match key.as_str() {
-                        "status" => {
-                            out.insert("status".to_string(), self.location_from(&mark));
+                        "status" | "duration" | "ttfb" | "openapi" => {
+                            out.insert(key, self.location_from(&mark));
                             self.skip_node()?;
                         }
-                        "duration" => {
-                            out.insert("duration".to_string(), self.location_from(&mark));
-                            self.skip_node()?;
-                        }
-                        "redirect" => {
-                            self.walk_redirect_assertions(&mark, out)?;
+                        "redirect" | "certificate" => {
+                            self.walk_nested_assertions(&key, out)?;
                         }
                         "headers" => {
                             self.walk_header_assertions(&mark, out)?;
@@ -451,46 +447,26 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// Record `redirect.url` / `redirect.count` locations. Falls back to
-    /// the `redirect:` key marker when the nested sub-keys aren't
-    /// scalars (shouldn't normally happen).
-    fn walk_redirect_assertions(
+    /// Record a `<group>.<key>` location per key of the `redirect:` or
+    /// `certificate:` mapping, such as `redirect.url`.
+    fn walk_nested_assertions(
         &mut self,
-        fallback: &Marker,
+        group: &str,
         out: &mut HashMap<String, Location>,
     ) -> Option<()> {
-        let fallback_loc = self.location_from(fallback);
-        out.insert("redirect.url".to_string(), fallback_loc.clone());
-        out.insert("redirect.count".to_string(), fallback_loc);
-
         match self.advance()? {
             (Event::MappingStart(_, _), _) => {}
             _ => return Some(()),
         }
 
         loop {
-            match self.peek()? {
-                (Event::MappingEnd, _) => {
-                    self.advance();
-                    return Some(());
-                }
-                _ => {
-                    let (key, mark) = self.read_scalar_key_with_mark()?;
-                    match key.as_str() {
-                        "url" => {
-                            out.insert("redirect.url".to_string(), self.location_from(&mark));
-                            self.skip_node()?;
-                        }
-                        "count" => {
-                            out.insert("redirect.count".to_string(), self.location_from(&mark));
-                            self.skip_node()?;
-                        }
-                        _ => {
-                            self.skip_node()?;
-                        }
-                    }
-                }
+            if let (Event::MappingEnd, _) = self.peek()? {
+                self.advance();
+                return Some(());
             }
+            let (key, mark) = self.read_scalar_key_with_mark()?;
+            out.insert(format!("{group}.{key}"), self.location_from(&mark));
+            self.skip_node()?;
         }
     }
 

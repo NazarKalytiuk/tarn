@@ -256,6 +256,7 @@ verb prefix on one side:
 | `timeout` | Step timed out before receiving a complete response |
 | `assertion_failed` | Request succeeded, but a status/header/body/duration check failed |
 | `capture_error` | The step passed assertions, but extraction failed afterward |
+| `auth_failed` | The OAuth2 token endpoint refused the request; the message has its error |
 | `parse_error` | Invalid YAML, invalid JSONPath, or invalid config surface |
 
 ## Agent diagnosis loop

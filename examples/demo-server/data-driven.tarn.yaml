@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/NazarKalytiuk/tarn/main/schemas/v1/testfile.json
+name: Test data from a file
+description: "One test per row of a CSV file. JSON works too: an array of objects, whose values keep their types."
+tags: [cases]
+
+defaults:
+  auth:
+    oauth2:
+      token_url: "{{ env.base_url }}/oauth/token"
+      client_id: "{{ env.oauth_client_id }}"
+      client_secret: "{{ env.oauth_client_secret }}"
+
+tests:
+  create_user:
+    description: The API validates the email address
+    steps:
+      - name: "Create a user: {{ params.case }}"
+        request:
+          method: POST
+          url: "{{ env.base_url }}/users"
+          body:
+            name: Ada
+            email: "{{ params.email }}"
+        assert:
+          status: "{{ params.status | to_int }}"
+    cases:
+      file: ../payloads/user-checks.csv

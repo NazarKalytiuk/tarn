@@ -15,7 +15,7 @@
 //! ([`tarn::report::fixture_writer`]):
 //!
 //! ```text
-//! .tarn/fixtures/<hash>/<test>/<step>/_index.json
+//! .tarn/fixtures/<hash>/<test>/<step>/<millis>-<nonce>.json
 //! .tarn/fixtures/<hash>/<test>/<step>/latest-passed.json
 //! ```
 //!

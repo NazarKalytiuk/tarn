@@ -446,6 +446,23 @@ pub fn tools_list() -> Value {
                 }
             },
             {
+                "name": "tarn_coverage",
+                "description": "Report which operations and documented responses of the project's OpenAPI document (`openapi:` in `tarn.config.yaml` or a test file) a persisted run reached, and which requests and statuses the document does not have. Use it to find endpoints that still need a test. No HTTP, no test execution.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cwd": {
+                            "type": "string",
+                            "description": "Absolute path to the project root. Defaults to the workspace root captured during MCP `initialize`, or the server process's current directory."
+                        },
+                        "run_id": {
+                            "type": "string",
+                            "description": "Run identifier or alias (`last`, `prev`). Defaults to `last`."
+                        }
+                    }
+                }
+            },
+            {
                 "name": "tarn_inspect",
                 "description": "Inspect a prior run's archived report at run, file, test, or step granularity. Optional `filter_category` narrows the view to one FailureCategory. Response includes artifact paths for the run that seeded the view.",
                 "inputSchema": {

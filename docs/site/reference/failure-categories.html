@@ -82,6 +82,11 @@
                     <td><span class="tag tag--blue">capture</span></td>
                     <td>Assertions passed, but capture extraction failed</td>
                   </tr>
+                  <tr>
+                    <td><code>auth_failed</code></td>
+                    <td><span class="tag tag--red">auth</span></td>
+                    <td>The OAuth2 token endpoint refused, so the request was not sent</td>
+                  </tr>
                 </tbody>
               </table>
             </div>
@@ -156,6 +161,11 @@
               <li>Add the schema comment for IDE autocompletion</li>
             </ul>
 
+            <h2 id="auth-failed"><span class="tag tag--red" style="margin-right: 8px;">auth</span> auth_failed</h2>
+            <p><strong>What it means:</strong> The step has <code>auth: { oauth2: ... }</code>, and the token endpoint answered with an error or without a token. The step's own request was not sent.</p>
+            <p><strong>Typical example:</strong> <code>HTTP 401: invalid_client</code> for a wrong <code>client_secret</code>.</p>
+            <p><strong>How to diagnose:</strong> Read the endpoint's error in the message, then check <code>token_url</code>, <code>client_id</code>, <code>client_secret</code>, <code>grant_type</code> and <code>client_auth</code>. An endpoint that cannot be reached is a <code>connection_error</code>.</p>
+
             <h2 id="capture-error"><span class="tag tag--blue" style="margin-right: 8px;">capture</span> capture_error</h2>
             <p><strong>What it means:</strong> Assertions passed, but the response didn't contain the field or header needed for a capture extraction.</p>
             <p><strong>Typical example:</strong> JSONPath <code>$.id</code> points to a field that doesn't exist in the response body, or a header <code>set-cookie</code> isn't present.</p>
@@ -181,6 +191,7 @@
               <a class="sidebar-link" href="#timeout"><strong>timeout</strong><span>Request timeout</span></a>
               <a class="sidebar-link" href="#parse-error"><strong>parse_error</strong><span>YAML/schema errors</span></a>
               <a class="sidebar-link" href="#capture-error"><strong>capture_error</strong><span>Capture extraction failure</span></a>
+              <a class="sidebar-link" href="#auth-failed"><strong>auth_failed</strong><span>No OAuth2 token</span></a>
             </div>
             <div class="sidebar-card" style="margin-top: 12px;">
               <h3>Related</h3>

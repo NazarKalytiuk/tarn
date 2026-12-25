@@ -289,6 +289,18 @@ fn render_step(
     if let Some(ref summary) = step.response_summary {
         obj["response_summary"] = json!(summary);
     }
+    if let Some(openapi) = &step.openapi {
+        // An undocumented request is shown with its real path.
+        let operation = sanitize_string(&openapi.operation, &redaction.replacement, secret_values);
+        obj["openapi"] = json!({
+            "spec": openapi.spec,
+            "operation": operation,
+            "documented": openapi.documented,
+        });
+        if let Some(id) = &openapi.operation_id {
+            obj["openapi"]["operation_id"] = json!(id);
+        }
+    }
     if !step.captures_set.is_empty() {
         obj["captures_set"] = json!(step.captures_set);
     }
@@ -481,6 +493,12 @@ fn remediation_hints(step: &StepResult) -> Vec<String> {
         Some(ErrorCode::SkippedDependency) => {
             hints.push(
                 "This step did not execute. Fix the root-cause failure (listed in the failing assertion message) — this cascade entry will clear automatically once the upstream step passes."
+                    .to_string(),
+            );
+        }
+        Some(ErrorCode::AuthFailed) => {
+            hints.push(
+                "The token endpoint gave no access token: check `token_url`, the client credentials, `scope` and `client_auth` of `auth.oauth2`."
                     .to_string(),
             );
         }

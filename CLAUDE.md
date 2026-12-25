@@ -69,13 +69,16 @@ Key modules in `src/`:
 - **runner.rs** - Orchestrator: load file -> resolve env -> run setup -> run tests -> run teardown
 - **http.rs** - Request execution via reqwest (blocking initially)
 - **capture.rs** - JSONPath + header extraction from responses for variable chaining between steps (type-preserving)
+- **oauth2.rs** - `auth: { oauth2: ... }`: gets, shares, renews and refreshes tokens (`RunOptions.tokens`)
+- **openapi/** - the API's OpenAPI document: `document.rs` (files, `$ref`), `paths.rs` (URL matching), `schema.rs` (to JSON Schema), `contract.rs` (`assert.openapi`), `coverage.rs` (`tarn coverage`)
+- **data_file.rs** - rows of CSV / JSON files for `cases: { file }` and `bench.data`
 - **cookie.rs** - Automatic cookie jar: captures Set-Cookie, sends Cookie on subsequent requests
-- **assert/** - Assertion modules: status, headers, body (JSONPath), duration, types
+- **assert/** - Assertion modules: status, headers, body (JSONPath), duration (`duration`, `ttfb`), certificate, redirect, types
 - **report/** - Output formatters: human, json, junit, tap, html, curl
 - **builtin.rs** - Built-in functions: `$uuid` (alias for `$uuid_v4`), `$uuid_v4`, `$uuid_v7`, `$random_hex(n)`, `$random_int(min,max)`, `$timestamp`, `$now_iso`, `$run_id` (one per file run), plus the faker corpus (`$email`, `$first_name`, `$last_name`, `$name`, `$username`, `$phone`, `$word`, `$words(n)`, `$sentence`, `$slug`, `$alpha(n)`, `$alnum(n)`, `$choice(a, b, …)`, `$bool`, `$ipv4`, `$ipv6`). Seedable via `TARN_FAKER_SEED` or `tarn.config.yaml: faker.seed`.
 - **faker.rs** - Process-wide seed source routed through `with_rng(...)`. Tests use `faker::reset_for_test(Some(seed))` for per-thread determinism.
 - **config.rs** - Optional `tarn.config.yaml` parsing
-- **bench/** - `tarn bench`: `settings.rs` (`bench:` blocks, flags, limits), `engine.rs` (async load), `stats.rs`, `report.rs`, `baseline.rs`, `data.rs`
+- **bench/** - `tarn bench`: `settings.rs` (`bench:` blocks, flags, limits), `engine.rs` (async load), `stats.rs`, `server_timing.rs`, `report.rs`, `html/` (the page), `raw.rs` (a CSV line per request), `baseline.rs`, `data.rs`
 - **main.rs** - CLI entry point using clap (derive)
 
 ## Key Crates
@@ -107,12 +110,12 @@ steps:
       status: 200
 ```
 
-Full format supports: `env`, `defaults`, `setup`, `teardown`, `after_each`, `tests` (with `steps`), `capture`, `defer`, `bench`, `cookies`, `form`, `multipart`, `include`, `auth`, polling, and rich assertions. Use `README.md`, `docs/INDEX.md`, and `schemas/v1/testfile.json` as the canonical surface reference.
+Full format supports: `env`, `defaults`, `setup`, `teardown`, `after_each`, `tests` (with `steps`), `capture`, `defer`, `bench`, `cookies`, `form`, `multipart`, `include`, `auth` (bearer, basic, api_key, oauth2), `cases` (inline or from a file), `openapi`, polling, and rich assertions. Use `README.md`, `docs/INDEX.md`, and `schemas/v1/testfile.json` as the canonical surface reference.
 
 ## Exit Codes
 
 - 0: all tests passed
-- 1: one or more tests failed
+- 1: one or more tests failed (a token endpoint that refuses an `oauth2` request included)
 - 2: configuration/parse error
 - 3: a request got no response (connection refused, DNS, TLS, request timeout, too many redirects); capture misses and unmet `poll:` conditions are 1
 - 130: the run was interrupted (SIGINT / SIGTERM); steps not started are `skipped_due_to_interrupt`, teardowns still run

@@ -8,8 +8,7 @@
 //! The heavy lifting (alias normalisation, field reordering, schema
 //! directive preservation) already lives in [`crate::parser::format_str`] —
 //! this module exists so callers no longer have to know about that
-//! function's `Path` argument or its [`crate::error::TarnError`] return
-//! shape. That keeps the CLI and the LSP on **one** implementation with
+//! function's [`crate::error::TarnError`] return shape. That keeps the CLI and the LSP on **one** implementation with
 //! **two** call sites, exactly as NAZ-302 requires.
 //!
 //! # Error contract
@@ -43,16 +42,6 @@ use std::path::Path;
 use crate::error::TarnError;
 use crate::model::Location;
 use crate::parser;
-
-/// Synthetic path used when the caller only has an in-memory buffer.
-///
-/// The parser uses this path for two things: include resolution (a broken
-/// relative include would resolve against the buffer's directory) and
-/// error messages. An in-memory LSP buffer has neither a directory nor a
-/// meaningful filename, so we synthesize `<buffer>` — error messages
-/// render it verbatim, which matches what stdin-style tools do in other
-/// ecosystems (`prettier --stdin-filepath`, `rustfmt --emit=stdout`).
-const BUFFER_PATH: &str = "<buffer>";
 
 /// Structured error returned by [`format_document`] when a document is
 /// parse-able but fails the schema validation the formatter runs before
@@ -105,10 +94,11 @@ impl std::error::Error for FormatError {}
 /// | **unparseable YAML**     | `Ok(source.to_string())` + warn log   |
 /// | schema-invalid YAML      | `Err(FormatError)`                    |
 ///
-/// The function is pure with respect to the filesystem — it reads no
-/// files, writes no files, and never looks at environment variables. The
-/// only side effect is the `eprintln!` warning on the unparseable branch.
-pub fn format_document(source: &str) -> Result<String, FormatError> {
+/// `path` is the file `source` belongs to. It is not read (an editor's
+/// buffer may differ from it), but the files `source` names are: an
+/// `include:` and the file of `cases:` are relative to it. Nothing is
+/// written.
+pub fn format_document(source: &str, path: &Path) -> Result<String, FormatError> {
     // Empty input: skip the parser entirely. `serde_yaml::from_str("")`
     // returns `Value::Null`, which the normaliser then round-trips to
     // `"null\n"` — not what the user wants when they format an empty
@@ -144,7 +134,7 @@ pub fn format_document(source: &str) -> Result<String, FormatError> {
         return Ok(source.to_string());
     }
 
-    match parser::format_str(source, Path::new(BUFFER_PATH)) {
+    match parser::format_str(source, path) {
         Ok(formatted) => Ok(formatted),
         Err(err) => Err(tarn_error_to_format_error(err)),
     }
@@ -252,6 +242,29 @@ fn tarn_error_to_format_error(err: TarnError) -> FormatError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn format_document(source: &str) -> Result<String, FormatError> {
+        super::format_document(source, Path::new("t.tarn.yaml"))
+    }
+
+    #[test]
+    fn files_the_document_names_are_relative_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("s.yaml"),
+            "steps:\n  - name: s\n    request: { method: GET, url: http://x }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("c.csv"), "id\n1\n").unwrap();
+        let path = dir.path().join("t.tarn.yaml");
+        for source in [
+            "name: f\n\nsteps:\n  - include: s.yaml\n",
+            "name: f\n\ntests:\n  t:\n    steps:\n      - name: s\n        request:\n          method: GET\n          url: \"http://x/{{ params.id }}\"\n    cases:\n      file: c.csv\n",
+        ] {
+            assert_eq!(super::format_document(source, &path).unwrap(), source);
+            assert!(format_document(source).is_err(), "not next to its files");
+        }
+    }
 
     /// A canonical, already-formatted test file. Field order matches the
     /// `TOP_LEVEL_FIELDS` / `STEP_FIELDS` arrays in `parser.rs`, so

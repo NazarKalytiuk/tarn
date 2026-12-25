@@ -85,6 +85,7 @@
   "No fix plan available. Run a test that fails to populate remediation hints here.": "No fix plan available. Run a test that fails to populate remediation hints here.",
   "No headers.": "No headers.",
   "No inline vars": "No inline vars",
+  "No OAuth2 token": "No OAuth2 token",
   "No previous Tarn run to repeat.": "No previous Tarn run to repeat.",
   "No remediation hints available ({0}).": "No remediation hints available ({0}).",
   "No remediation hints available.": "No remediation hints available.",

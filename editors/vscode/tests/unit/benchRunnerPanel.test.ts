@@ -49,6 +49,21 @@ describe("benchResultSchema", () => {
     expect(result.status_codes?.["200"]).toBe(5);
   });
 
+  it("accepts the fields and fractions of Tarn 0.17", () => {
+    const sample = JSON.parse(SAMPLE_BENCH_JSON);
+    const result = parseBenchResult(
+      JSON.stringify({
+        ...sample,
+        latency: { ...sample.latency, median_ms: 0.105 },
+        runs: [{ total_requests: 5, failed: 0, throughput_rps: 6, p50_ms: null }],
+        stages: [{ target_rps: 50, passed: true }],
+        server_timings: { db: { responses: 5, median_ms: 1.5 } },
+        stopped: "all 100 requests failed",
+      }),
+    );
+    expect(result.latency.median_ms).toBe(0.105);
+  });
+
   it("accepts reports missing optional fields", () => {
     const minimal = {
       step_name: "s",
@@ -142,6 +157,8 @@ describe("formatters", () => {
     expect(formatNumber(1234)).toBe("1234");
     expect(formatNumber(12.3)).toBe("12.3");
     expect(formatNumber(1.23)).toBe("1.23");
+    expect(formatNumber(0.105)).toBe("0.105");
+    expect(formatNumber(0)).toBe("0.00");
     expect(formatNumber(NaN)).toBe("–");
   });
 
@@ -166,6 +183,12 @@ describe("renderBar", () => {
     expect(html).toContain("p95");
     expect(html).toContain("200 ms");
     expect(html).toContain('style="width: 50%"');
+  });
+
+  it("tells latencies below a millisecond apart", () => {
+    expect(renderBar("p50", 0.105, 0.21)).toContain("0.105 ms");
+    expect(renderBar("p50", 0.105, 0.21)).toContain('style="width: 50%"');
+    expect(renderBar("p50", 0, 0)).toContain('style="width: 0%"');
   });
 
   it("escapes HTML in labels", () => {

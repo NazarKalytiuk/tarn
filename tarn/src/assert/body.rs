@@ -783,6 +783,23 @@ fn assert_schema(label: &str, path: &str, actual: &Value, schema: &Value) -> Ass
             )
         }
     };
+    match schema_violations(&validator, actual) {
+        None => AssertionResult::pass(label, "matches the schema", "matches the schema"),
+        Some(listed) => AssertionResult::fail(
+            label,
+            "matches the schema",
+            listed.clone(),
+            format!("JSONPath {path} does not match the schema: {listed}"),
+        ),
+    }
+}
+
+/// The first violations of a schema with where in `actual` each one is;
+/// `None` when it matches.
+pub(crate) fn schema_violations(
+    validator: &jsonschema::Validator,
+    actual: &Value,
+) -> Option<String> {
     let violations: Vec<String> = validator
         .iter_errors(actual)
         .map(|error| {
@@ -796,7 +813,7 @@ fn assert_schema(label: &str, path: &str, actual: &Value, schema: &Value) -> Ass
         })
         .collect();
     if violations.is_empty() {
-        return AssertionResult::pass(label, "matches the schema", "matches the schema");
+        return None;
     }
     let mut listed = violations
         .iter()
@@ -810,12 +827,7 @@ fn assert_schema(label: &str, path: &str, actual: &Value, schema: &Value) -> Ass
             violations.len() - SCHEMA_ERRORS_SHOWN
         ));
     }
-    AssertionResult::fail(
-        label,
-        "matches the schema",
-        listed.clone(),
-        format!("JSONPath {path} does not match the schema: {listed}"),
-    )
+    Some(listed)
 }
 
 /// `exists_where` / `not_exists_where` / `contains_object` assertion.

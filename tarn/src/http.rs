@@ -5,12 +5,17 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Response from an HTTP request.
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: u16,
+    /// Method of the request this responds to: the request's own, or
+    /// `GET` when a redirect turned it into one.
+    pub method: String,
+    /// The certificate the server presented (DER); `None` over plain HTTP.
+    pub certificate: Option<Vec<u8>>,
     pub url: String,
     pub redirect_count: u32,
     pub headers: HashMap<String, String>,
@@ -26,13 +31,18 @@ pub struct HttpResponse {
     pub timings: ResponseTimings,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ResponseTimings {
-    pub total_ms: u64,
-    pub ttfb_ms: u64,
-    pub body_read_ms: u64,
-    pub connect_ms: Option<u64>,
-    pub tls_ms: Option<u64>,
+    /// From the send to the response headers, redirects included.
+    pub ttfb: Duration,
+    pub body_read: Duration,
+}
+
+impl ResponseTimings {
+    /// From the send to the end of the response.
+    pub fn total(&self) -> Duration {
+        self.ttfb + self.body_read
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -45,7 +55,7 @@ pub struct RequestTransportOptions {
     pub decompress: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct HttpClient {
     config: HttpTransportConfig,
     inner: reqwest::blocking::Client,
@@ -217,10 +227,13 @@ fn apply_transport_config<B>(
 where
     B: TransportConfigurable,
 {
-    let builder =
-        apply_proxy_to_builder(builder.redirect(reqwest::redirect::Policy::none()), config)?;
+    let builder = builder
+        .redirect(reqwest::redirect::Policy::none())
+        // Makes the server's certificate available to `assert.certificate`.
+        .tls_info(true);
+    let builder = apply_proxy_to_builder(builder, config)?;
     let builder = if let Some(connect_timeout) = connect_timeout_ms {
-        builder.connect_timeout(std::time::Duration::from_millis(connect_timeout))
+        builder.connect_timeout(Duration::from_millis(connect_timeout))
     } else {
         builder
     };
@@ -326,7 +339,8 @@ trait TransportConfigurable: Sized {
     fn proxy(self, proxy: reqwest::Proxy) -> Self;
     fn no_proxy(self) -> Self;
     fn redirect(self, policy: reqwest::redirect::Policy) -> Self;
-    fn connect_timeout(self, timeout: std::time::Duration) -> Self;
+    fn tls_info(self, tls_info: bool) -> Self;
+    fn connect_timeout(self, timeout: Duration) -> Self;
     fn add_root_certificate(self, cert: reqwest::Certificate) -> Self;
     fn identity(self, identity: reqwest::Identity) -> Self;
     fn danger_accept_invalid_certs(self, accept_invalid_certs: bool) -> Self;
@@ -346,7 +360,11 @@ impl TransportConfigurable for reqwest::blocking::ClientBuilder {
         self.redirect(policy)
     }
 
-    fn connect_timeout(self, timeout: std::time::Duration) -> Self {
+    fn tls_info(self, tls_info: bool) -> Self {
+        self.tls_info(tls_info)
+    }
+
+    fn connect_timeout(self, timeout: Duration) -> Self {
         self.connect_timeout(timeout)
     }
 
@@ -380,7 +398,11 @@ impl TransportConfigurable for reqwest::ClientBuilder {
         self.redirect(policy)
     }
 
-    fn connect_timeout(self, timeout: std::time::Duration) -> Self {
+    fn tls_info(self, tls_info: bool) -> Self {
+        self.tls_info(tls_info)
+    }
+
+    fn connect_timeout(self, timeout: Duration) -> Self {
         self.connect_timeout(timeout)
     }
 
@@ -627,7 +649,7 @@ pub fn send(
         let mut builder = request_client.request(hop.method.clone(), hop.url.clone());
         builder = apply_http_version(builder, client.config.http_version);
         if let Some(ms) = options.timeout_ms {
-            builder = builder.timeout(std::time::Duration::from_millis(ms));
+            builder = builder.timeout(Duration::from_millis(ms));
         }
         let body = if hop.body_dropped {
             RequestBody::Empty
@@ -638,8 +660,8 @@ pub fn send(
 
         let response = builder.send().map_err(|e| enhance_http_error(url, &e))?;
         if !hop.follow(response.status(), response.headers(), options, &mut cookies)? {
-            let ttfb_ms = start.elapsed().as_millis() as u64;
-            return parse_response(response, ttfb_ms, hop.redirects, options.decompress);
+            let ttfb = start.elapsed();
+            return parse_response(response, &hop, ttfb, options.decompress);
         }
         // Drain the redirect body so the connection can be reused.
         let _ = response.bytes();
@@ -682,7 +704,7 @@ pub async fn send_async(
             None => builder,
         };
         if let Some(ms) = options.timeout_ms {
-            builder = builder.timeout(std::time::Duration::from_millis(ms));
+            builder = builder.timeout(Duration::from_millis(ms));
         }
         let body = if hop.body_dropped {
             &OwnedBody::Empty
@@ -701,28 +723,30 @@ pub async fn send_async(
             continue;
         }
 
-        let ttfb_ms = start.elapsed().as_millis() as u64;
+        let ttfb = start.elapsed();
         let final_url = response.url().to_string();
         let status = response.status().as_u16();
         let (headers, raw_headers) = collect_headers(response.headers());
+        let certificate = server_certificate(response.extensions().get());
         let body_start = Instant::now();
         let body_bytes = response
             .bytes()
             .await
             .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
             .to_vec();
-        let body_read_ms = body_start.elapsed().as_millis() as u64;
+        let body_read = body_start.elapsed();
         return build_response(
             ResponseParts {
                 status,
+                method: hop.method.to_string(),
+                certificate,
                 url: final_url,
                 redirect_count: hop.redirects,
                 headers,
                 raw_headers,
                 body_bytes,
             },
-            ttfb_ms,
-            body_read_ms,
+            ResponseTimings { ttfb, body_read },
             options.decompress,
         );
     }
@@ -931,33 +955,42 @@ pub fn execute_multipart_request(
 /// Parse a reqwest response into our HttpResponse.
 fn parse_response(
     response: reqwest::blocking::Response,
-    ttfb_ms: u64,
-    redirect_count: u32,
+    hop: &Hop<'_>,
+    ttfb: Duration,
     decode: bool,
 ) -> Result<HttpResponse, TarnError> {
     let final_url = response.url().to_string();
     let status = response.status().as_u16();
     let (headers, raw_headers) = collect_headers(response.headers());
+    let certificate = server_certificate(response.extensions().get());
 
     let body_start = Instant::now();
     let body_bytes = response
         .bytes()
         .map_err(|e| TarnError::Http(format!("Failed to read response body: {}", e)))?
         .to_vec();
-    let body_read_ms = body_start.elapsed().as_millis() as u64;
+    let body_read = body_start.elapsed();
     build_response(
         ResponseParts {
             status,
+            method: hop.method.to_string(),
+            certificate,
             url: final_url,
-            redirect_count,
+            redirect_count: hop.redirects,
             headers,
             raw_headers,
             body_bytes,
         },
-        ttfb_ms,
-        body_read_ms,
+        ResponseTimings { ttfb, body_read },
         decode,
     )
+}
+
+/// The certificate the server presented, in DER, when the response came
+/// over TLS.
+fn server_certificate(tls: Option<&reqwest::tls::TlsInfo>) -> Option<Vec<u8>> {
+    tls.and_then(|info| info.peer_certificate())
+        .map(<[u8]>::to_vec)
 }
 
 type HeaderMaps = (HashMap<String, String>, Vec<(String, String)>);
@@ -979,6 +1012,8 @@ fn collect_headers(header_map: &reqwest::header::HeaderMap) -> HeaderMaps {
 /// What a transport hands back before the body is decoded.
 struct ResponseParts {
     status: u16,
+    method: String,
+    certificate: Option<Vec<u8>>,
     url: String,
     redirect_count: u32,
     headers: HashMap<String, String>,
@@ -990,12 +1025,13 @@ struct ResponseParts {
 /// set, and reading it as JSON when it parses and as a string otherwise.
 fn build_response(
     parts: ResponseParts,
-    ttfb_ms: u64,
-    body_read_ms: u64,
+    timings: ResponseTimings,
     decode: bool,
 ) -> Result<HttpResponse, TarnError> {
     let ResponseParts {
         status,
+        method,
+        certificate,
         url,
         redirect_count,
         headers,
@@ -1008,7 +1044,6 @@ fn build_response(
     } else {
         body_bytes
     };
-    let total_ms = ttfb_ms.saturating_add(body_read_ms);
     let body: serde_json::Value = if body_bytes.is_empty() {
         serde_json::Value::Null
     } else {
@@ -1017,6 +1052,8 @@ fn build_response(
     };
     Ok(HttpResponse {
         status,
+        method,
+        certificate,
         url,
         redirect_count,
         headers,
@@ -1024,14 +1061,8 @@ fn build_response(
         body_bytes,
         wire_bytes,
         body,
-        duration_ms: total_ms,
-        timings: ResponseTimings {
-            total_ms,
-            ttfb_ms,
-            body_read_ms,
-            connect_ms: None,
-            tls_ms: None,
-        },
+        duration_ms: timings.total().as_millis() as u64,
+        timings,
     })
 }
 

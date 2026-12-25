@@ -2,59 +2,77 @@ use crate::assert::types::AssertionResult;
 
 /// Assert response duration against a spec like "< 500ms" or "<= 1000ms".
 pub fn assert_duration(spec: &str, actual_ms: u64) -> AssertionResult {
-    match parse_duration_spec(spec) {
-        Ok((op, threshold_ms)) => {
-            let passes = match op {
-                DurationOp::Lt => actual_ms < threshold_ms,
-                DurationOp::Lte => actual_ms <= threshold_ms,
-                DurationOp::Gt => actual_ms > threshold_ms,
-                DurationOp::Gte => actual_ms >= threshold_ms,
-            };
+    assert_time("duration", "Response time", spec, actual_ms)
+}
 
-            if passes {
-                AssertionResult::pass("duration", spec, format!("{}ms", actual_ms))
-            } else {
-                AssertionResult::fail(
-                    "duration",
-                    spec,
-                    format!("{}ms", actual_ms),
-                    format!("Response time {}ms does not satisfy {}", actual_ms, spec),
-                )
-            }
+/// Assert the time to the first byte: from sending the request to the
+/// headers of the response, redirects included.
+pub fn assert_ttfb(spec: &str, actual_ms: u64) -> AssertionResult {
+    assert_time("ttfb", "Time to first byte", spec, actual_ms)
+}
+
+fn assert_time(label: &str, what: &str, spec: &str, actual_ms: u64) -> AssertionResult {
+    let actual = format!("{actual_ms}ms");
+    match parse_duration_spec(spec) {
+        Ok((op, threshold_ms)) if op.holds(actual_ms, threshold_ms) => {
+            AssertionResult::pass(label, spec, actual)
+        }
+        Ok(_) => {
+            let message = format!("{what} {actual} does not satisfy {spec}");
+            AssertionResult::fail(label, spec, actual, message)
         }
         Err(msg) => AssertionResult::fail(
-            "duration",
+            label,
             spec,
-            format!("{}ms", actual_ms),
-            format!("Invalid duration spec \"{}\": {}", spec, msg),
+            actual,
+            format!("Invalid {label} spec \"{spec}\": {msg}"),
         ),
     }
 }
 
-#[derive(Debug, PartialEq)]
-enum DurationOp {
+/// What is wrong with the spec of a `duration` or `ttfb` assertion.
+pub(crate) fn spec_problem(spec: &str) -> Option<String> {
+    parse_duration_spec(spec).err()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum DurationOp {
     Lt,
     Lte,
     Gt,
     Gte,
 }
 
+impl DurationOp {
+    /// Split `>= 30d` into its operator and the rest.
+    pub(super) fn split(spec: &str) -> Result<(Self, &str), String> {
+        let spec = spec.trim();
+        let (op, rest) = if let Some(rest) = spec.strip_prefix("<=") {
+            (DurationOp::Lte, rest)
+        } else if let Some(rest) = spec.strip_prefix('<') {
+            (DurationOp::Lt, rest)
+        } else if let Some(rest) = spec.strip_prefix(">=") {
+            (DurationOp::Gte, rest)
+        } else if let Some(rest) = spec.strip_prefix('>') {
+            (DurationOp::Gt, rest)
+        } else {
+            return Err("Must start with <, <=, >, or >=".into());
+        };
+        Ok((op, rest.trim()))
+    }
+
+    pub(super) fn holds<T: PartialOrd>(self, actual: T, threshold: T) -> bool {
+        match self {
+            DurationOp::Lt => actual < threshold,
+            DurationOp::Lte => actual <= threshold,
+            DurationOp::Gt => actual > threshold,
+            DurationOp::Gte => actual >= threshold,
+        }
+    }
+}
+
 fn parse_duration_spec(spec: &str) -> Result<(DurationOp, u64), String> {
-    let spec = spec.trim();
-
-    let (op, rest) = if let Some(rest) = spec.strip_prefix("<=") {
-        (DurationOp::Lte, rest)
-    } else if let Some(rest) = spec.strip_prefix("<") {
-        (DurationOp::Lt, rest)
-    } else if let Some(rest) = spec.strip_prefix(">=") {
-        (DurationOp::Gte, rest)
-    } else if let Some(rest) = spec.strip_prefix(">") {
-        (DurationOp::Gt, rest)
-    } else {
-        return Err("Must start with <, <=, >, or >=".into());
-    };
-
-    let rest = rest.trim();
+    let (op, rest) = DurationOp::split(spec)?;
 
     // Parse the number and unit
     let (num_str, unit) = if let Some(stripped) = rest.strip_suffix("ms") {
@@ -144,6 +162,37 @@ mod tests {
     }
 
     // --- Assertion results ---
+
+    #[test]
+    fn ttfb_results_carry_their_own_label_and_wording() {
+        let passed = assert_ttfb("< 200ms", 199);
+        assert!(passed.passed);
+        assert_eq!(passed.assertion, "ttfb");
+
+        let failed = assert_ttfb("< 200ms", 200);
+        assert!(!failed.passed);
+        assert_eq!(
+            (failed.expected.as_str(), failed.actual.as_str()),
+            ("< 200ms", "200ms")
+        );
+        assert_eq!(
+            failed.message,
+            "Time to first byte 200ms does not satisfy < 200ms"
+        );
+
+        let invalid = assert_ttfb("fast", 1);
+        assert!(!invalid.passed);
+        assert_eq!(
+            invalid.message,
+            "Invalid ttfb spec \"fast\": Must start with <, <=, >, or >="
+        );
+    }
+
+    #[test]
+    fn spec_problem_is_none_for_a_valid_spec() {
+        assert_eq!(spec_problem("<= 1s"), None);
+        assert!(spec_problem("< soon").unwrap().contains("soon"));
+    }
 
     #[test]
     fn lt_pass() {

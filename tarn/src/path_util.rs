@@ -1,6 +1,6 @@
 //! Cross-platform path string helpers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Render `path` with forward-slash separators on every platform.
 ///
@@ -13,10 +13,36 @@ pub fn to_forward_slash(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// The one spelling of a file or directory: absolute, without `..` and
+/// symbolic links. One that does not exist is only made absolute.
+pub fn canonical(path: &Path) -> PathBuf {
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return crate::project::absolute_path(path);
+    };
+    // Windows answers `\\?\C:\dir`, which few other programs read.
+    let text = canonical.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => canonical,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+
+    #[test]
+    fn canonical_is_the_same_for_every_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("f"), "").unwrap();
+        let direct = canonical(&dir.path().join("f"));
+        assert_eq!(canonical(&dir.path().join("a/../f")), direct);
+        assert!(direct.is_absolute());
+        assert!(!direct.to_string_lossy().starts_with(r"\\?\"));
+        let missing = dir.path().join("missing");
+        assert_eq!(canonical(&missing), missing);
+    }
 
     #[test]
     fn unix_path_passes_through_unchanged() {

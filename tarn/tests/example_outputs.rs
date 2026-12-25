@@ -79,7 +79,7 @@ fn example_outputs() {
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.ends_with(".json") && n != "_index.json" && !n.ends_with(".tmp"))
+        .find(|n| n.ends_with(".json") && n != "latest-passed.json")
         .expect("history file");
     let raw = std::fs::read_to_string(step_dir.join(&history)).unwrap();
     eprintln!("=== example fixture JSON ({}) ===\n{raw}", history);

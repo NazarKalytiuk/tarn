@@ -29,7 +29,7 @@ The `plugin/skills/tarn-api-testing/` directory is the canonical home for the Ta
 ## Available Tools
 
 - Run: `tarn_run`, `tarn_run_agent`, `tarn_rerun_failed`
-- Read a run (no HTTP): `tarn_last_root_causes`, `tarn_last_failures`, `tarn_report`, `tarn_inspect`, `tarn_get_run_artifacts`, `tarn_pack_context`, `tarn_fix_plan`
+- Read a run (no HTTP): `tarn_last_root_causes`, `tarn_last_failures`, `tarn_report`, `tarn_coverage`, `tarn_inspect`, `tarn_get_run_artifacts`, `tarn_pack_context`, `tarn_fix_plan`
 - Author: `tarn_validate`, `tarn_lint`, `tarn_list`, `tarn_scaffold`, `tarn_impact`
 
 `plugin/skills/tarn-api-testing/references/mcp-integration.md` documents each tool's parameters and `tarn_run`'s response.
@@ -79,6 +79,12 @@ Treat `allow_exec` as a per-run consent: an agent should never set it implicitly
 Failures land in two new categories:
 - `skipped_by_policy` — benign skip; the step has `passed: true` and the run stays green if nothing else failed.
 - `command_failed` — non-zero exit, signal kill, or a non-optional `stdout_regex` miss; treated like a regular step failure for exit-code purposes.
+
+## Finding what has no test
+
+When the project names its OpenAPI document (`openapi:` in `tarn.config.yaml`), `tarn_coverage` reads a finished run and returns the operations and documented responses it reached and those it did not, under `documents[].details[]`. A loop for filling the gaps: `tarn_run` the whole suite, `tarn_coverage`, `tarn_scaffold` with `mode: "openapi"` for an uncovered `operation_id`, complete the skeleton, and run again. `undocumented_requests` and `undocumented_statuses` show where the document is behind the API.
+
+A step whose OAuth2 token endpoint refuses fails with `failure_category: auth_failed`: fix the credentials, not the test.
 
 ## Fields That Matter Most
 

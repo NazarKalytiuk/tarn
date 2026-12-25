@@ -311,6 +311,43 @@ async fn login(State(state): State<AppState>, Json(body): Json<LoginRequest>) ->
     (StatusCode::OK, Json(serde_json::json!({"token": token}))).into_response()
 }
 
+#[derive(Debug, Deserialize)]
+struct TokenRequest {
+    grant_type: String,
+    client_id: Option<String>,
+}
+
+/// An OAuth2 token endpoint. Any client gets a token, whether it names
+/// itself in an `Authorization: Basic` header or in the form.
+async fn oauth_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(request): Form<TokenRequest>,
+) -> impl IntoResponse {
+    let refuse = |status: StatusCode, error: &str| {
+        (status, Json(serde_json::json!({ "error": error }))).into_response()
+    };
+    if request.grant_type != "client_credentials" {
+        return refuse(StatusCode::BAD_REQUEST, "unsupported_grant_type");
+    }
+    let has_basic = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Basic "));
+    if !has_basic && request.client_id.is_none() {
+        return refuse(StatusCode::UNAUTHORIZED, "invalid_client");
+    }
+    let client = request.client_id.unwrap_or_else(|| "client".into());
+    let token = Uuid::new_v4().to_string();
+    state.tokens.lock().unwrap().insert(token.clone(), client);
+    Json(serde_json::json!({
+        "access_token": token,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    }))
+    .into_response()
+}
+
 fn extract_token(headers: &HeaderMap) -> Option<String> {
     headers
         .get("authorization")
@@ -619,6 +656,7 @@ pub fn create_app() -> Router {
         .route("/form-echo", post(echo_form))
         .route("/html-error", get(html_error_page))
         .route("/auth/login", post(login))
+        .route("/oauth/token", post(oauth_token))
         .route("/users", post(create_user))
         .route("/users", get(list_users))
         .route("/users/{id}", get(get_user))
@@ -677,6 +715,40 @@ mod tests {
         // Another key has its own counter.
         let (status, _) = send(&app, get_request("/flaky?key=b&fail=1")).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn oauth_token_opens_the_api_and_is_refused_without_a_client() {
+        let app = create_app();
+        let ask = |form: &'static str, basic: bool| {
+            let mut request = Request::post("/oauth/token")
+                .header("content-type", "application/x-www-form-urlencoded");
+            if basic {
+                request = request.header("authorization", "Basic YTpi");
+            }
+            request.body(Body::from(form)).unwrap()
+        };
+        for (form, basic) in [
+            ("grant_type=client_credentials", true),
+            ("grant_type=client_credentials&client_id=a", false),
+        ] {
+            let (status, body) = send(&app, ask(form, basic)).await;
+            assert_eq!(status, StatusCode::OK);
+            let users = Request::get("/users")
+                .header(
+                    "authorization",
+                    format!("Bearer {}", body["access_token"].as_str().unwrap()),
+                )
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(send(&app, users).await.0, StatusCode::OK);
+        }
+        let (status, body) = send(&app, ask("grant_type=client_credentials", false)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"], "invalid_client");
+        let (status, body) = send(&app, ask("grant_type=password", true)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "unsupported_grant_type");
     }
 
     #[tokio::test]

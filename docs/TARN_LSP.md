@@ -363,8 +363,7 @@ Inferred types follow the JSON-to-Tarn mapping `number | string | boolean | arra
 ```text
 <workspace-root>/.tarn/fixtures/<file-path-hash>/<test-slug>/<step-index>/
   latest-passed.json     # the step's most recent passing response
-  <millis>-<nonce>.json  # rolling history (the latest N per step)
-  _index.json            # history manifest, oldest first
+  <millis>-<nonce>.json  # rolling history (the latest N per step), sorted by name
 ```
 
 `latest-passed.json` is tried first, then the newest history entry. Setup, teardown and a file's flat `steps:` use the sentinel test slugs from `tarn::fixtures`. As a fallback the reader still accepts the older per-file sidecar, `<file>.tarn.yaml.last-run/<test-slug>/<step-slug>.response.json`. Unit and integration tests substitute an `InMemoryResponseSource`, so they never depend on a recorded run.
@@ -406,7 +405,7 @@ Both affordances share the same library primitive: `tarn::jsonpath::evaluate_pat
 
 - a key in an `assert.body` mapping (e.g. `"$.data[0].id"`)
 - the value of a `capture.<name>.jsonpath: "…"` entry or the shorthand `capture.<name>: "$.foo"`
-- the value of a `poll.until.jsonpath: "…"` entry (when the shape exists)
+- a key in a condition of a `poll:` (`until`, `fail_when`)
 
 **Lookup.** The hover locates the enclosing step via the `tarn::outline` walker, derives a `(test, step)` identifier pair, and asks the same `RecordedResponseSource` trait the scaffold-assert code action uses (NAZ-304). The default disk reader reads the step's fixture under `.tarn/fixtures/` (see *Recorded responses* above). When no response is available the hover still renders a heading (`JSONPath literal: \`$.data[0].id\``) plus a graceful "no recorded response" footer — it never errors.
 

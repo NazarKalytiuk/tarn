@@ -15,11 +15,12 @@ use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use tarn::assert::types::{FileResult, StepResult, TestResult};
 use tarn::fixtures::{file_path_hash, slugify_name};
 use tarn::model::TestFile;
 use tarn::report::fixture_writer::{self, FixtureWriteConfig};
-use tarn::runner::{self, RunOptions};
+use tarn::report::progress::{ProgressReporter, ReportContext};
+use tarn::runner::{self, RunObservers, RunOptions, Selection};
 use tempfile::TempDir;
 
 struct AppState {
@@ -188,9 +189,6 @@ fn retention_caps_history_to_configured_value() {
     // Run the file five times — each run writes one fixture to the
     // same step directory, exercising the retention pruner.
     for _ in 0..5 {
-        // Tiny delay so the millisecond-precision filename doesn't
-        // collide across runs on very fast CI machines.
-        std::thread::sleep(Duration::from_millis(5));
         let r = runner::run_file(&tf, &file_path_str, &env, &[], &opts).unwrap();
         assert!(r.passed);
     }
@@ -205,7 +203,7 @@ fn retention_caps_history_to_configured_value() {
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n != "latest-passed.json" && n != "_index.json" && !n.ends_with(".tmp"))
+        .filter(|n| n != "latest-passed.json")
         .collect();
     assert_eq!(
         entries.len(),
@@ -270,4 +268,88 @@ tests:
         Some(500),
         "fixture must retain the 500 status"
     );
+}
+
+/// Looks for the fixtures of every step when it hears that the file is
+/// finished, as an editor that follows a run does.
+struct ReadsFixturesAtTheEnd {
+    root: std::path::PathBuf,
+    found: Mutex<Vec<(&'static str, usize, bool)>>,
+}
+
+impl ProgressReporter for ReadsFixturesAtTheEnd {
+    fn file_started(&self, _: &str, _: &str) {}
+    fn setup_finished(&self, _: &[StepResult], _: &ReportContext) {}
+    fn test_finished(&self, _: &TestResult, _: &ReportContext) {}
+    fn teardown_finished(&self, _: &[StepResult], _: &ReportContext) {}
+    fn file_finished(&self, file: &FileResult) {
+        for (test, step) in [
+            ("setup", 0),
+            ("t", 0),
+            ("t", 49),
+            ("t <teardown>", 0),
+            ("teardown", 0),
+        ] {
+            let path = Path::new(&file.file);
+            let there = fixture_writer::read_newest_fixture(&self.root, path, test, step).is_some();
+            self.found.lock().unwrap().push((test, step, there));
+        }
+    }
+}
+
+#[test]
+fn fixtures_of_every_phase_are_on_disk_when_the_file_is_finished() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_path_buf();
+    let step = format!(
+        "{{ name: s, request: {{ method: GET, url: \"{}/users\" }} }}",
+        start_server(0)
+    );
+    let yaml = format!(
+        "name: x\nsetup: [{step}]\nteardown: [{step}]\ntests:\n  t:\n    teardown: [{step}]\n    steps: [{}]\n",
+        vec![step.as_str(); 50].join(", ")
+    );
+    let file = root.join("a.tarn.yaml");
+    std::fs::write(&file, &yaml).unwrap();
+    let test_file: TestFile = serde_yaml::from_str(&yaml).unwrap();
+    let reporter = ReadsFixturesAtTheEnd {
+        root: root.clone(),
+        found: Mutex::default(),
+    };
+
+    runner::run_file_with_observers(
+        &test_file,
+        &file.to_string_lossy(),
+        &HashMap::new(),
+        Selection::default(),
+        &mk_options(&root, true, 5),
+        &mut HashMap::new(),
+        &RunObservers::new().with_progress(Some(&reporter)),
+    )
+    .unwrap();
+
+    assert_eq!(
+        *reporter.found.lock().unwrap(),
+        [
+            ("setup", 0, true),
+            ("t", 0, true),
+            ("t", 49, true),
+            ("t <teardown>", 0, true),
+            ("teardown", 0, true),
+        ]
+    );
+}
+
+#[test]
+fn a_dry_run_records_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().to_path_buf();
+    let (file_path, tf) = write_test_file(&root, "http://127.0.0.1:1");
+    let opts = RunOptions {
+        dry_run: true,
+        ..mk_options(&root, true, 5)
+    };
+    let env = HashMap::from([("base_url".to_string(), "http://127.0.0.1:1".to_string())]);
+    runner::run_file(&tf, &file_path.to_string_lossy(), &env, &[], &opts).unwrap();
+    assert!(!root.join(".tarn").exists());
 }
