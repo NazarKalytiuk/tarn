@@ -309,9 +309,10 @@ fn check_openapi_document(
 }
 
 fn check_openapi_requests(step: &Step, at: &str, spec: Option<&Spec>, issues: &mut Issues) {
-    let own = step.assertions.as_ref().map(|a| (a, "assert"));
-    let until = step.poll.as_ref().map(|poll| (&poll.until, "poll.until"));
-    for (assertion, block) in own.into_iter().chain(until) {
+    let own = step.assertions.iter().map(|a| ("assert".to_string(), a));
+    let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+    let polled = polled.map(|(key, condition)| (format!("poll.{key}"), condition));
+    for (block, assertion) in own.chain(polled) {
         if let Some(problem) = request_problem(assertion.openapi.as_ref(), spec) {
             let at = format!("{at}.{block}.openapi");
             issues.push(&at, format!("{at} {problem}"));
@@ -338,7 +339,9 @@ fn check_step_patterns(step: &Step, at: &str, base_dir: &Path, issues: &mut Issu
         check_assertion_patterns(assertions, &format!("{at}.assert"), base_dir, issues);
     }
     if let Some(poll) = &step.poll {
-        check_assertion_patterns(&poll.until, &format!("{at}.poll.until"), base_dir, issues);
+        for (key, condition) in poll.conditions() {
+            check_assertion_patterns(condition, &format!("{at}.poll.{key}"), base_dir, issues);
+        }
     }
     for (name, spec) in &step.capture {
         let capture_at = format!("{at}.capture.{name}");

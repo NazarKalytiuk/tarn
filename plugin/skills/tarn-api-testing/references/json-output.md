@@ -159,9 +159,9 @@ In a file with an OpenAPI document, an answered step also has `openapi`: `{"spec
 
 | Category | Error Codes | Description |
 |----------|-------------|-------------|
-| `assertion_failed` | `assertion_mismatch`, `poll_condition_not_met` | HTTP succeeded, assertion mismatch |
+| `assertion_failed` | `assertion_mismatch` | HTTP succeeded, assertion mismatch, or `poll.fail_when` was met |
 | `connection_error` | `connection_refused`, `dns_resolution_failed`, `tls_verification_failed`, `network_error` | Could not reach server |
-| `timeout` | `request_timed_out` | Request exceeded timeout |
+| `timeout` | `request_timed_out`, `poll_condition_not_met` | Request exceeded timeout, or polling reached its bound |
 | `parse_error` | `parse_error`, `validation_failed`, `configuration_error` | Invalid YAML, JSONPath, or config |
 | `capture_error` | `capture_extraction_failed` | JSONPath extraction failed |
 | `unresolved_template` | `interpolation_failed` | `{{ capture.x }}` or `{{ env.x }}` not resolved |
@@ -171,7 +171,7 @@ In a file with an OpenAPI document, an answered step also has `openapi`: `{"spec
 | Code | Category | Meaning |
 |------|----------|---------|
 | `assertion_mismatch` | assertion_failed | Expected vs actual value differs |
-| `poll_condition_not_met` | assertion_failed | Polling exhausted max_attempts |
+| `poll_condition_not_met` | timeout | Polling reached `max_attempts` or `timeout` |
 | `capture_extraction_failed` | capture_error | JSONPath matched nothing |
 | `request_timed_out` | timeout | Exceeded step or default timeout |
 | `connection_refused` | connection_error | Server not accepting connections |

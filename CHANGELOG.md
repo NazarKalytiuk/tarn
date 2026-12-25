@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- `poll: { fail_when: ... }`: assertions that stop the polling and fail the step as soon as all of them pass. A job that ends in `failed` fails the test at once, not after the last attempt.
+
 ### Changed
 
 - `tarn run` records fixtures (`.tarn/fixtures/`) with fewer disk operations and on a thread of their own, so the next step does not wait for the disk. A file of 200 steps against an API that answers in 5 ms takes as long as with `--no-fixtures`; before, it took a third longer.
@@ -10,6 +14,7 @@
 ### Fixed
 
 - Two runs of the same file at the same time could lose entries of each other's fixture history, and the lost files were never removed.
+- A template in `poll.until` that does not resolve (`{{ capture.typo }}`) was compared as text: the step polled until its bound, and with `not_eq` it passed. It now fails the step before the request is sent, as in `assert:`.
 
 ## 0.17.0 — OpenAPI contracts and coverage, OAuth2, test data from files, benchmark stages
 

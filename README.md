@@ -1372,6 +1372,9 @@ steps:
       until:
         body:
           "$.status": "completed"
+      fail_when:
+        body:
+          "$.status": "failed"
       interval: "2s"
       max_attempts: 15
     assert:
@@ -1381,6 +1384,8 @@ steps:
 ```
 
 `poll.until` uses the same assertion syntax. The step re-executes every `interval` until the `until` condition passes or a bound is reached: `max_attempts`, or `timeout`, the longest the polling may take in all (`timeout: 30s`: no attempt starts once waiting for it would pass 30 seconds). Set either or both. A poll that runs out reports how many attempts it made, how long they took and the last response.
+
+`poll.fail_when` is optional and also uses the assertion syntax. It names the state from which `until` cannot be reached any more: as soon as a response passes all of its assertions, polling stops and the step fails (`failure_category: assertion_failed`), instead of waiting for the bound. For several such states use `"$.status": { matches: "^(failed|cancelled)$" }`. It is checked before `until`, so a response that meets both fails the step.
 
 ## Lua Scripting
 

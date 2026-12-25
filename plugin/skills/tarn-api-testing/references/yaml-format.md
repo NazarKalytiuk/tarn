@@ -296,12 +296,15 @@ poll:
   until:                           # assertions that must pass
     body:
       "$.status": "completed"
+  fail_when:                       # optional; when all pass, stop and fail the step
+    body:
+      "$.status": "failed"
   interval: "2s"                   # time between attempts
   max_attempts: 10                 # max tries
   timeout: 1m                      # and/or: longest the polling may take in all
 ```
 
-Set `max_attempts`, `timeout`, or both.
+Set `max_attempts`, `timeout`, or both. Set `fail_when` whenever the API has a state the job cannot recover from, so the test fails at once and not after the last attempt. It is checked before `until`.
 
 ## Redaction Config
 

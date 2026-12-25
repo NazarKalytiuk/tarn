@@ -727,6 +727,12 @@
           "$ref": "#/$defs/Assertion",
           "description": "Assertions that must pass for polling to stop"
         },
+        "fail_when": {
+          "$ref": "#/$defs/Assertion",
+          "description": "Assertions that end the polling at once and fail the step when all of them pass, for a state that `until` cannot be reached from any more. Checked before `until`.",
+          "minProperties": 1,
+          "examples": [{ "body": { "$.status": "failed" } }]
+        },
         "interval": {
           "type": "string",
           "description": "Time between attempts",

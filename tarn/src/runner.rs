@@ -2189,7 +2189,9 @@ fn unresolved_template_step(
     // Assertion expectations are interpolated with the same context; an
     // unresolved `{{ capture.x }}` there would otherwise be compared as
     // literal text, which silently passes `not_eq` / `not_contains`.
-    if let Some(ref assertion) = step.assertions {
+    // The same goes for the conditions of a `poll:`.
+    let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+    for assertion in step.assertions.iter().chain(polled.map(|(_, c)| c)) {
         raw.extend(interpolate_assertion_checked(assertion, ctx).1);
     }
     if raw.is_empty() {
@@ -3291,7 +3293,7 @@ fn read_body_file(full_path: &Path) -> Result<Vec<u8>, TarnError> {
 }
 
 /// The JSON Schemas a step's `schema_file:` body assertions name (in
-/// `assert:` and `poll.until:`), read relative to the test file before
+/// `assert:` and the conditions of `poll:`), read relative to the test file before
 /// the request is sent, so a missing or broken file fails the step
 /// without sending it. Keyed by the path as written; the content is used
 /// as it is, without templates.
@@ -3301,11 +3303,8 @@ pub(crate) struct SchemaFiles(HashMap<String, serde_yaml::Value>);
 impl SchemaFiles {
     pub(crate) fn load(step: &Step, base_dir: &Path) -> Result<Self, TarnError> {
         let mut files = HashMap::new();
-        let assertions = step
-            .assertions
-            .iter()
-            .chain(step.poll.as_ref().map(|poll| &poll.until));
-        for assertion in assertions {
+        let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+        for assertion in step.assertions.iter().chain(polled.map(|(_, c)| c)) {
             for spec in assertion.body.iter().flat_map(|body| body.values()) {
                 let Some(path) = spec
                     .as_mapping()
@@ -3892,7 +3891,8 @@ fn check_response(
     stamp_assertion_locations(step, results)
 }
 
-/// Execute a step with polling: re-execute until `poll.until` assertions pass.
+/// Execute a step with polling: re-execute until `poll.until` assertions
+/// pass, or fail the step as soon as those of `poll.fail_when` do.
 fn run_step_poll(
     step: &Step,
     poll: &PollConfig,
@@ -4020,14 +4020,17 @@ fn run_step_poll(
             &request.ctx,
         );
 
-        // Check poll.until condition
-        let until_interpolated =
-            schema_files.apply(interpolate_assertion(&poll.until, &request.ctx));
-        let mut until_results = assert::run_assertions(&until_interpolated, &response);
         if let Some(contract) = file.contract {
             *observed = Some(contract.observe(None, &response).0);
-            until_results.extend(contract.check_until(&poll.until, &response));
         }
+        let check = |condition: &Assertion| {
+            let interpolated = schema_files.apply(interpolate_assertion(condition, &request.ctx));
+            let mut results = assert::run_assertions(&interpolated, &response);
+            let contract = file.contract;
+            results.extend(contract.and_then(|c| c.check_condition(condition, &response)));
+            results
+        };
+        let until_results = check(&poll.until);
         let until_passed = until_results.iter().all(|a| a.passed);
 
         // Snapshot this attempt in case it turns out to be the final one.
@@ -4045,8 +4048,16 @@ fn run_step_poll(
                 body: Some(response.body.clone()),
             },
             request_info: request_info.clone(),
-            until_results: until_results.clone(),
+            until_results,
         };
+
+        // Before `until`: a response that is both is a failure.
+        let fail_when = poll.fail_when.as_ref().map(check).unwrap_or_default();
+        if !fail_when.is_empty() && fail_when.iter().all(|a| a.passed) {
+            let elapsed_ms = elapsed_ms_since(poll_started);
+            return Ok(poll_stopped_step(step, snapshot, &fail_when, elapsed_ms));
+        }
+
         if first_snapshot.is_none() {
             first_snapshot = Some(snapshot.clone());
         }
@@ -4168,7 +4179,7 @@ fn run_step_poll(
     }
 
     // Wall-clock time spent polling, attempts and intervals included.
-    let elapsed_ms = poll_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    let elapsed_ms = elapsed_ms_since(poll_started);
 
     // Polling timed out. Build a diagnostic that captures the final
     // observed state plus a first-vs-last progress comparison so users
@@ -4211,24 +4222,14 @@ fn run_step_poll(
         "condition met",
         format!("not met after {attempts} attempts"),
         format!(
-            "Polling timed out after {attempts} attempts in {} ({}). Last response: HTTP {} {}.",
+            "Polling timed out after {attempts} attempts in {} ({}). Last response: HTTP {}.",
             crate::duration::format_ms(elapsed_ms),
             poll_limits(poll),
-            last.response_status,
             last.response_summary
         ),
     ));
 
-    // Surface the final attempt's per-predicate results so the report
-    // includes the actual value at each asserted JSONPath. We only carry
-    // over failures — predicates that happened to match on the last
-    // attempt would otherwise look confusing ("passed" assertions under
-    // a timeout).
-    for res in last.until_results.iter().filter(|r| !r.passed) {
-        let mut decorated = res.clone();
-        decorated.assertion = format!("poll final: {}", res.assertion);
-        assertion_results.push(decorated);
-    }
+    assertion_results.extend(last.unmet());
 
     // First-vs-last comparison: when the actual value changed between
     // attempts, the system is making progress but not reaching the
@@ -4267,23 +4268,41 @@ fn run_step_poll(
         }
     }
 
-    Ok(StepResult {
-        name: step.name.clone(),
-        description: step.description.clone(),
-        debug: step.debug,
-        passed: false,
-        duration_ms: elapsed_ms,
-        assertion_results,
-        request_info: Some(last.request_info),
-        response_info: Some(last.response_info),
-        error_category: Some(FailureCategory::Timeout),
-        response_status: Some(last.response_status),
-        response_summary: Some(last.response_summary),
-        captures_set: vec![],
-        location: step.location.clone(),
-        response_shape_mismatch: None,
-        ..Default::default()
-    })
+    let category = FailureCategory::Timeout;
+    Ok(last.failed_step(step, category, assertion_results, elapsed_ms))
+}
+
+fn elapsed_ms_since(started: std::time::Instant) -> u64 {
+    started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// The result of a polling step whose `fail_when` conditions, `met`, all
+/// passed on the attempt of `last`.
+fn poll_stopped_step(
+    step: &Step,
+    last: PollSnapshot,
+    met: &[AssertionResult],
+    elapsed_ms: u64,
+) -> StepResult {
+    let attempt = last.attempt_index + 1;
+    let met: Vec<String> = met
+        .iter()
+        .map(|a| format!("{} is {}", a.assertion, a.actual))
+        .collect();
+    let mut assertion_results = vec![AssertionResult::fail(
+        "poll",
+        "`fail_when` not met",
+        format!("met on attempt {attempt}"),
+        format!(
+            "Polling stopped on attempt {attempt} after {}: `fail_when` is met ({}). Last response: HTTP {}.",
+            crate::duration::format_ms(elapsed_ms),
+            met.join(", "),
+            last.response_summary
+        ),
+    )];
+    assertion_results.extend(last.unmet());
+    let category = FailureCategory::AssertionFailed;
+    last.failed_step(step, category, assertion_results, elapsed_ms)
 }
 
 /// Per-attempt state we need to carry across iterations so that a poll
@@ -4304,6 +4323,44 @@ struct PollSnapshot {
     /// this attempt; their `actual` field is the observed value at each
     /// JSONPath.
     until_results: Vec<AssertionResult>,
+}
+
+impl PollSnapshot {
+    /// The `until` conditions this attempt did not meet, for the report
+    /// to show the actual value of each. Those it met are left out: a
+    /// passed assertion under a failed poll would look confusing.
+    fn unmet(&self) -> impl Iterator<Item = AssertionResult> + '_ {
+        let unmet = self.until_results.iter().filter(|r| !r.passed);
+        unmet.cloned().map(|mut result| {
+            result.assertion = format!("poll final: {}", result.assertion);
+            result
+        })
+    }
+
+    /// The result of a poll that failed with this as its last attempt.
+    fn failed_step(
+        self,
+        step: &Step,
+        category: FailureCategory,
+        assertion_results: Vec<AssertionResult>,
+        elapsed_ms: u64,
+    ) -> StepResult {
+        StepResult {
+            name: step.name.clone(),
+            description: step.description.clone(),
+            debug: step.debug,
+            passed: false,
+            duration_ms: elapsed_ms,
+            assertion_results,
+            request_info: Some(self.request_info),
+            response_info: Some(self.response_info),
+            error_category: Some(category),
+            response_status: Some(self.response_status),
+            response_summary: Some(self.response_summary),
+            location: step.location.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 /// Run Lua script after HTTP step if `script:` field is present.

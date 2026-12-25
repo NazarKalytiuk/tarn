@@ -660,6 +660,9 @@ where
 pub struct PollConfig {
     /// Assertions that must pass for polling to stop
     pub until: Assertion,
+    /// Assertions that end the polling and fail the step as soon as all
+    /// of them pass: a state `until` cannot be reached from any more.
+    pub fail_when: Option<Assertion>,
     /// Time between attempts (e.g., "2s", "500ms")
     pub interval: String,
     /// Maximum number of polling attempts
@@ -667,6 +670,14 @@ pub struct PollConfig {
     /// Longest the polling may take in all (e.g. "30s"): no attempt
     /// starts after it would be exceeded.
     pub timeout: Option<String>,
+}
+
+impl PollConfig {
+    /// `until` and `fail_when`, if it is set, each with its key.
+    pub fn conditions(&self) -> impl Iterator<Item = (&'static str, &Assertion)> {
+        let fail_when = self.fail_when.as_ref().map(|c| ("fail_when", c));
+        std::iter::once(("until", &self.until)).chain(fail_when)
+    }
 }
 
 /// How the wait between retries grows, from `retry_delay`.
@@ -1113,6 +1124,33 @@ pub struct Assertion {
 
     /// Body assertions via JSONPath
     pub body: Option<IndexMap<String, serde_yaml::Value>>,
+}
+
+impl Assertion {
+    /// Whether it says nothing about the response, so that any response
+    /// passes: `{}`, `{ body: {} }`, `{ openapi: false }`.
+    pub fn checks_nothing(&self) -> bool {
+        let Assertion {
+            status,
+            duration,
+            ttfb,
+            redirect,
+            certificate,
+            openapi,
+            headers,
+            body,
+        } = self;
+        status.is_none()
+            && duration.is_none()
+            && ttfb.is_none()
+            && redirect
+                .as_ref()
+                .is_none_or(|r| r.url.is_none() && r.count.is_none())
+            && certificate.is_none()
+            && matches!(openapi, None | Some(OpenApiAssertion::Check(false)))
+            && headers.as_ref().is_none_or(|h| h.is_empty())
+            && body.as_ref().is_none_or(|b| b.is_empty())
+    }
 }
 
 /// What a response header must be.

@@ -182,6 +182,7 @@ const FILE_FIELD_FIELDS: &[(&str, &str)] = &[
 ];
 const POLL_FIELDS: &[(&str, &str)] = &[
     ("until", "until"),
+    ("fail_when", "fail_when"),
     ("interval", "interval"),
     ("max_attempts", "max_attempts"),
     ("timeout", "timeout"),
@@ -882,7 +883,7 @@ fn normalize_capture_map_value(value: &mut serde_yaml::Value) {
 fn normalize_poll_value(value: &mut serde_yaml::Value) {
     if let serde_yaml::Value::Mapping(map) = value {
         normalize_known_mapping_in_place(map, POLL_FIELDS, |key, value| {
-            if key == "until" {
+            if matches!(key, "until" | "fail_when") {
                 normalize_assertion_value(value);
             }
         });
@@ -1792,8 +1793,10 @@ fn check_poll(value: &serde_yaml::Value, context: &str, issues: &mut Issues) {
     let Some(poll) = issues.known_mapping(value, POLL_FIELDS, context) else {
         return;
     };
-    if let Some(until) = mapping_value(poll, "until") {
-        check_assertion(until, &format!("{context}.until"), issues);
+    for key in ["until", "fail_when"] {
+        if let Some(condition) = mapping_value(poll, key) {
+            check_assertion(condition, &format!("{context}.{key}"), issues);
+        }
     }
 }
 
@@ -2363,12 +2366,23 @@ fn check_step_values(step: &Step, at: &str, issues: &mut Issues) {
                 ),
             );
         }
-        check_status(
-            poll.until.status.as_ref(),
-            &field("poll.until.status"),
-            &format!("{at}.poll.until.status"),
-            issues,
-        );
+        if poll.fail_when.as_ref().is_some_and(|c| c.checks_nothing()) {
+            issues.push(
+                format!("{at}.poll.fail_when"),
+                format!(
+                    "{} checks nothing, so every response would fail the step",
+                    field("poll.fail_when")
+                ),
+            );
+        }
+        for (key, condition) in poll.conditions() {
+            check_status(
+                condition.status.as_ref(),
+                &field(&format!("poll.{key}.status")),
+                &format!("{at}.poll.{key}.status"),
+                issues,
+            );
+        }
     }
     if let Some(assertions) = &step.assertions {
         check_status(
@@ -3953,6 +3967,43 @@ tests:
             (poll.max_attempts, poll.timeout.as_deref()),
             (None, Some("30s"))
         );
+    }
+
+    #[test]
+    fn poll_fail_when_is_an_assertion_that_has_to_check_something() {
+        let file = |fail_when: &str| {
+            parse_yaml(&format!(
+                "name: p\nsteps:\n  - name: s\n    request: {{ method: GET, url: http://x }}\n    poll:\n      until: {{ status: 200 }}\n      interval: 1s\n      timeout: 30s\n      fail_when: {fail_when}\n"
+            ))
+        };
+        let tf = file("{ body: { $.state: failed } }").unwrap();
+        let conditions: Vec<_> = tf.steps[0].poll.as_ref().unwrap().conditions().collect();
+        assert_eq!(conditions.len(), 2);
+        assert_eq!((conditions[0].0, conditions[1].0), ("until", "fail_when"));
+        assert_eq!(conditions[1].1.body.as_ref().unwrap()["$.state"], "failed");
+
+        for nothing in [
+            "{}",
+            "{ body: {} }",
+            "{ headers: {} }",
+            "{ redirect: {} }",
+            "{ openapi: false }",
+        ] {
+            let err = file(nothing).unwrap_err().to_string();
+            assert!(
+                err.contains("step 's' poll.fail_when checks nothing"),
+                "{nothing}: {err}"
+            );
+        }
+        for (wrong, expected) in [
+            ("", "fail_when"),
+            ("{ status: ok }", "poll.fail_when.status"),
+            ("{ body: { $.a: { equals: 1 } } }", "Did you mean 'eq'?"),
+            ("{ boddy: { $.a: 1 } }", "Did you mean 'body'?"),
+        ] {
+            let err = file(wrong).unwrap_err().to_string();
+            assert!(err.contains(expected), "{wrong}: {err}");
+        }
     }
 
     #[test]

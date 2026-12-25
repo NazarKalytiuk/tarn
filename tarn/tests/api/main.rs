@@ -6,4 +6,5 @@ mod cases;
 mod cleanup;
 mod oauth2;
 mod openapi;
+mod poll;
 mod support;

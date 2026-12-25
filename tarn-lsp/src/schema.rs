@@ -928,6 +928,11 @@ mod tests {
         assert!(names.contains(&"until"));
         assert!(names.contains(&"interval"));
         assert!(names.contains(&"max_attempts"));
+        assert!(names.contains(&"fail_when"));
+
+        path.push(PathSegment::Key("fail_when".into()));
+        let kids = children_at_schema_path(cache, &path);
+        assert!(kids.iter().any(|f| f.name == "body"));
     }
 
     #[test]

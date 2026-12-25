@@ -35,6 +35,7 @@ struct Api {
     orders: AtomicU64,
     flaky: AtomicU64,
     tokens: AtomicU64,
+    jobs: AtomicU64,
 }
 
 /// The API and a directory for test files.
@@ -222,6 +223,13 @@ async fn answer(State(api): State<Arc<Api>>, request: Request) -> Response {
         (&Method::POST, ["refuse"]) => {
             let body = json!({"error": "invalid_client", "error_description": "not s3cret"});
             (StatusCode::UNAUTHORIZED, Json(body)).into_response()
+        }
+        // A job in the states of the path, one per request; the last stays.
+        (_, ["job", states]) => {
+            let states: Vec<&str> = states.split(',').collect();
+            let seen = api.jobs.fetch_add(1, Ordering::SeqCst) as usize;
+            let state = states[seen.min(states.len() - 1)];
+            Json(json!({"state": state, "attempt": seen + 1})).into_response()
         }
         // Only with a token of this endpoint.
         (_, ["secured", ..]) => {

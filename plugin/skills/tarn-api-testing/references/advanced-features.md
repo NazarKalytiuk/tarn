@@ -99,6 +99,9 @@ Wait for async operations:
     until:
       body:
         "$.status": "completed"
+    fail_when:                     # optional: stop and fail at once
+      body:
+        "$.status": "failed"
     interval: "2s"
     max_attempts: 10
 ```

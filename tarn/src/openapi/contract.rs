@@ -84,8 +84,8 @@ impl Contract {
         let defaults = OpenApiAssertion::Check(by_default);
         let mut asked = vec![("defaults".to_string(), &defaults)];
         for (_, step) in crate::lint::walk_steps(test_file, "") {
-            let until = step.poll.as_ref().map(|poll| &poll.until);
-            let assertions = step.assertions.iter().chain(until);
+            let polled = step.poll.iter().flat_map(|poll| poll.conditions());
+            let assertions = step.assertions.iter().chain(polled.map(|(_, c)| c));
             asked.extend(
                 assertions
                     .filter_map(|a| a.openapi.as_ref())
@@ -141,14 +141,14 @@ impl Contract {
         (observed, result)
     }
 
-    /// The check `until:` of a `poll:` asks for, if it does.
-    pub fn check_until(
+    /// The check a condition of a `poll:` asks for, if it does.
+    pub fn check_condition(
         &self,
-        until: &Assertion,
+        condition: &Assertion,
         response: &HttpResponse,
     ) -> Option<AssertionResult> {
-        until.openapi.as_ref()?;
-        self.observe(Some(until), response).1
+        condition.openapi.as_ref()?;
+        self.observe(Some(condition), response).1
     }
 
     fn find(&self, own: Option<&OpenApiAssertion>, response: &HttpResponse) -> Found {

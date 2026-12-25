@@ -29,5 +29,8 @@ steps:
         status: 200
         body:
           "$.state": ready
+      fail_when:
+        body:
+          "$.state": failed
       interval: 2s
       max_attempts: 15
