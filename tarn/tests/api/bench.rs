@@ -855,19 +855,31 @@ fn latencies_below_a_millisecond_are_measured_and_limited() {
 
 #[test]
 fn a_few_milliseconds_more_are_a_regression() {
-    // The floor used to be 10 ms: five times slower passed.
+    // The floor used to be 10 ms: five times slower passed. The server
+    // says how long it took, as a timer cannot: that of Windows ticks
+    // every 15.6 ms, so sleeps of 2 ms and of 10 ms may take the same.
     let bed = Bed::new();
-    let file = bed.file("a.tarn.yaml", &one_step("/sleep/{{ env.ms }}", ""));
+    let file = bed.file("a.tarn.yaml", &one_step("/timed/db;dur={{ env.ms }}", ""));
     let bench = |ms: &str, more: &[&str]| {
         let ms = format!("ms={ms}");
-        let args = ["bench", &file, "-n", "20", "-c", "2", "--var", &ms];
-        bed.json(&[&args[..], more].concat()).0
+        let args = ["bench", &file, "-n", "5", "--var", &ms];
+        bed.json(&[&args[..], more].concat())
     };
-    assert_eq!(bench("2", &["--export", "json=before.json"]), 0);
+    assert_eq!(bench("2", &["--export", "json=before.json"]).0, 0);
     let limit = ["--baseline", "before.json", "--fail-on-regression", "50%"];
-    assert_eq!(bench("10", &limit), 1);
+    let regressed = |report: &Value| {
+        let metrics = &report["comparison"]["steps"][0]["metrics"];
+        let mut metrics = metrics.as_array().unwrap().iter();
+        let p50 = metrics.find(|m| m["name"] == "server_timing_db_p50_ms");
+        p50.unwrap()["regressed"].clone()
+    };
+    let (code, report) = bench("10", &limit);
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(regressed(&report), true, "{report}");
     let floor = [&limit[..], &["--regression-floor", "1s"]].concat();
-    assert_eq!(bench("10", &floor), 0);
+    let (code, report) = bench("10", &floor);
+    assert_eq!(code, 0, "{report}");
+    assert_eq!(regressed(&report), false, "{report}");
 }
 
 // ---- repeated runs ----
